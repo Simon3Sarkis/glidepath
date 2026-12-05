@@ -299,8 +299,53 @@ public class ScanService
             string[] dirs;
             try { dirs = Directory.GetDirectories(root); } catch { continue; }
             foreach (string d in dirs)
-                yield return (new ScannedGame { Id = "folder-" + Hash(d), Store = "Folder", Name = PrettyName(Path.GetFileName(d)), InstallDir = d }, null);
+                foreach (var (dir, exe) in GameFolders(d, 0))
+                    yield return (new ScannedGame { Id = "folder-" + Hash(dir), Store = "Folder", Name = PrettyName(Path.GetFileName(dir)), InstallDir = dir }, exe);
         }
+    }
+
+    /// <summary>
+    /// A folder of games ("Games\Emulation", "Games\Extra") is opened up: each of its sub-folders with a game in it
+    /// becomes a game of its own, up to two levels down. Anything else is one game. (GitHub issue #3)
+    /// </summary>
+    static IEnumerable<(string dir, string? exe)> GameFolders(string dir, int level, string? exe = null)
+    {
+        var subs = level < 2 ? CollectionGames(dir) : null;
+        if (subs == null) { yield return (dir, exe); yield break; }
+        foreach (var (sub, subExe) in subs)
+            foreach (var x in GameFolders(sub, level + 1, subExe)) yield return x;
+    }
+
+    /// <summary>Folder names that are parts of one game, never a game of their own.</summary>
+    static readonly HashSet<string> BuildDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "bin32", "bin64", "binaries", "x64", "x86", "win32", "win64", "amd64", "game", "app", "release", "retail", "ship", "shipping",
+        "engine", "data", "dx11", "dx12", "vulkan", "launcher",
+    };
+
+    /// <summary>Sub-folders that hold a different game each; or null when the folder is one game.</summary>
+    static List<(string dir, string exe)>? CollectionGames(string dir)
+    {
+        try
+        {
+            // a game keeps its exe (or Unreal's starter exe) at the top, or has Unreal's layout
+            if (Directory.EnumerateFiles(dir, "*.exe").Any()) return null;
+            if (Directory.Exists(Path.Combine(dir, "Engine")) || Directory.EnumerateFiles(dir, "*.uproject").Any()) return null;
+            var games = new List<(string, string)>();
+            var exeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string sub in Directory.EnumerateDirectories(dir))
+            {
+                string n = Path.GetFileName(sub);
+                if (BuildDirs.Contains(n)) return null;   // x64\ and x86\ builds of one game
+                if (SkipDirs.Contains(n)) continue;
+                string? exe = FindMainExe(sub, null);
+                if (exe == null) continue;
+                games.Add((sub, exe));
+                exeNames.Add(Path.GetFileName(exe));
+            }
+            return games.Count >= 2 && exeNames.Count >= 2 ? games : null;
+        }
+        catch { return null; }
     }
 
     static string Hash(string s)

@@ -196,7 +196,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void CardMenuHide_Click(object sender, RoutedEventArgs e)
     {
-        if (Tagged(sender) is not { } g) return;
+        if (Tagged(sender) is { } g) ToggleHidden(g);
+    }
+
+    void ToggleHidden(GameEntry g)
+    {
         g.IsHidden = !g.IsHidden;
         _settings.Current.HiddenGames.RemoveAll(id => string.Equals(id, g.Id, StringComparison.OrdinalIgnoreCase));
         if (g.IsHidden) _settings.Current.HiddenGames.Add(g.Id);
@@ -320,7 +324,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _ => "Copies the Glidepath DLL again. Your settings are kept.",
         };
         MenuUninstall.IsEnabled = g.IsInstalled;
-        MenuRemoveGame.Visibility = g.IsCustom ? Visibility.Visible : Visibility.Collapsed;
+        MenuRemoveGame.Header = g.IsCustom ? "Remove from library" : g.HideMenuText;
         ConflictList.ItemsSource = Warnings(g);
         CheckCrashAfterOptimize(g);
         NotInstalledNote.Visibility = g.IsInstalled ? Visibility.Collapsed : Visibility.Visible;
@@ -805,6 +809,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void RemoveGame_Click(object sender, RoutedEventArgs e)
     {
+        if (_game is { IsCustom: false } shown)   // found by the scan: hide it (it would only be found again)
+        {
+            bool hiding = !shown.IsHidden;
+            if (hiding && !ConfirmLeave()) return;
+            ToggleHidden(shown);
+            if (hiding) { _rows.Clear(); _game = null; ShowPage(Page.Library); }
+            else MenuRemoveGame.Header = shown.HideMenuText;
+            return;
+        }
         if (_game is not { IsCustom: true } g) return;
         if (MessageBox.Show(this, $"Remove {g.Name} from the library?\n\nNothing in the game's folder is changed.", "Remove from library",
                             MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
