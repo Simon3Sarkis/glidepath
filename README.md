@@ -124,6 +124,7 @@ HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/` there as `gli
 | The First Berserker: Khazan | Unreal Engine 4 |
 | RESIDENT EVIL 4 (Remake) | RE Engine |
 | CONTROL Resonant | Northlight |
+| Alan Wake 2 | Northlight |
 | WILD HEARTS | Katana Engine |
 
 Other DirectX 12 games show up in the library by themselves and get a general setup (if

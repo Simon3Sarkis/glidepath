@@ -233,6 +233,28 @@
       "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too."
     },
     {
+      "id": "alan-wake-2",
+      "name": "Alan Wake 2",
+      "engine": "Northlight",
+      "exeName": "AlanWake2.exe",
+      "relativeBinDir": "",
+      "folderHints": [
+        "AlanWake2",
+        "Alan Wake 2"
+      ],
+      "proxyDll": "winmm.dll",
+      "defaultProfile": "AlanWake2.ini",
+      "variants": [
+        {
+          "label": "Standard (recommended)",
+          "file": "AlanWake2.ini"
+        }
+      ],
+      "recipesFile": null,
+      "githubRepo": "Simon3Sarkis/glidepath",
+      "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them."
+    },
+    {
       "id": "wild-hearts",
       "name": "WILD HEARTS",
       "engine": "Katana",
