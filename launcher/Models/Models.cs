@@ -112,7 +112,7 @@ public class GameEntry : Observable
     /// <summary>DirectX 12 gets everything, DirectX 11 (0.6.2) the cap, stats and benchmarks; unknown counts as maybe.</summary>
     public bool CanUseGlidepath => Api is "D3D12" or "D3D11or12" or "D3D11" or "Unknown";
     public bool HasAntiCheat => AntiCheat.Length > 0;
-    /// <summary>Known to run in DirectX 12 (the default library list); "Unknown" can still be installed from All games.</summary>
+    /// <summary>Known to run in DirectX 12 (shown in the library list).</summary>
     public bool IsDx12 => Api is "D3D12" or "D3D11or12";
 
     public string ApiText => Api switch

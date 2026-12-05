@@ -237,13 +237,11 @@
                                          ToolTip="Games that use DirectX 12 (or may), so Glidepath can work in them."/>
                             <RadioButton x:Name="FilterInstalled" Style="{StaticResource FilterChip}" GroupName="filter" Tag="installed" Checked="Filter_Checked"
                                          ToolTip="Games that have Glidepath installed."/>
-                            <RadioButton x:Name="FilterAll" Style="{StaticResource FilterChip}" GroupName="filter" Tag="all" Checked="Filter_Checked"
-                                         ToolTip="Every game found on this PC: DirectX 11 games too (frame rate cap, stats and benchmarks; the stutter fixes are DirectX 12 only), and Vulkan games Glidepath can't help."/>
                             <RadioButton x:Name="FilterHidden" Style="{StaticResource FilterChip}" GroupName="filter" Tag="hidden" Checked="Filter_Checked"
                                          ToolTip="Games you hid. Right-click one to show it again."/>
                         </WrapPanel>
                         <Button Grid.Column="1" Style="{StaticResource InfoButton}" Click="Info_Click" VerticalAlignment="Center"
-                                Tag="How games are found|Glidepath reads the game lists of Steam, Epic, GOG, Ubisoft Connect, the EA app, Battle.net, Rockstar and Xbox, and looks inside common game folders (X:\Games, Epic Games, GOG Games) and the folders you add in App settings.&#x0a;&#x0a;For each game it reads the game's program to tell its engine (Unreal Engine 4 or 5, Unity, RE Engine…) and whether it uses DirectX 12. Glidepath's stutter fixes work in DirectX 12 games, so the first tab shows those. In DirectX 11 games (under All games) it gives the frame rate cap, stats and benchmarks.&#x0a;&#x0a;Games with a ready-made Glidepath setup get it; every other game gets a general setup for its engine.&#x0a;&#x0a;Missing a game? Use + in the top bar and pick its .exe. Right-click a game to hide it."
+                                Tag="How games are found|Glidepath reads the game lists of Steam, Epic, GOG, Ubisoft Connect, the EA app, Battle.net, Rockstar and Xbox, and looks inside common game folders (X:\Games, Epic Games, GOG Games) and the folders you add in App settings.&#x0a;&#x0a;For each game it reads the game's program to tell its engine (Unreal Engine 4 or 5, Unity, RE Engine…) and whether it uses DirectX 12. Only DirectX 12 games are shown here.&#x0a;&#x0a;Games with a ready-made Glidepath setup get it; every other game gets a general setup for its engine.&#x0a;&#x0a;Missing a game? Use + in the top bar and pick its .exe. Right-click a game to hide it."
                                 ToolTip="How games are found"/>
                     </Grid>
 

@@ -129,7 +129,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.6.6";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.6.7";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -145,7 +145,7 @@ extern const int VT_GetResourceAllocationInfo, VT_CreateCommittedResource, VT_Cr
     VT_CreatePlacedResource2, VT_CreateReservedResource2, VT_Present, VT_Present1,
     VT_CreateCommandQueue, VT_CreateCommandQueue1, VT_Q_ExecuteCommandLists, VT_Q_Signal, VT_Q_Wait,
     VT_CreateGraphicsPipelineState, VT_CreateComputePipelineState, VT_CreateCommandAllocator,
-    VT_CreatePipelineLibrary, VT_CreatePipelineState, VT_CreateRootSignature;
+    VT_CreatePipelineLibrary, VT_CreatePipelineState, VT_CreateRootSignature, VT_A_QueryVideoMemoryInfo;
 }
 
 // ----------------------------------------------------------------------------
@@ -188,6 +188,8 @@ struct Config
     int  subZeroedUavTex  = 0;   // GLIDEPATH: [Fix] ZeroedGpuWrittenTextures - zero-filled GPU-written textures into the ZEROED pool
     int  subZeroed        = 0;   // GLIDEPATH: [Fix] SuballocateZeroed (read at launch) - zero-filled requests get their own pool
     int  subNotResident   = 0;   // GLIDEPATH: [Fix] SuballocateNotResident (read at launch) - also pool CREATE_NOT_RESIDENT (0x800) requests into resident blocks
+    int  deferVirtualFree = 0;   // GLIDEPATH: [Fix] DeferVirtualFree (read at launch) - offload VirtualFree(MEM_RELEASE) to a background thread
+    int  adjustVramReport = 1;   // GLIDEPATH: [Fix] AdjustVramReport (read at launch) - subtract reusable free pool slack from QueryVideoMemoryInfo
     int  raiseCopyQueue = 1;
     int  crashInfo = 1;
     int  fakeVramMB = 0;   // [Advanced] FakeVramMB: testing - leave the game about this much of the card (FillVram)
@@ -228,6 +230,12 @@ struct PoolTest
 static PoolTest g_pt;
 static void PoolTestStart(const char* gameDir);
 static DWORD WINAPI PoolTestTimer(LPVOID);
+static void VfStatsLog();
+static void VfActivate();
+static void VfDisable();
+static void HookAdapterVram(IDXGIAdapter3* a);
+static void VramReportStatsLog();
+static UINT64 SubPoolFreeGpuBytes();
 
 // Test builds (build.bat test, TEST_BUILD) go to playtesters: the ini is five
 // keys with neutral names in one [Settings] section (everything else keeps
@@ -628,6 +636,8 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.subZeroed        = GetPrivateProfileIntA(fix, "SuballocateZeroed", fb.subZeroed, ini) ? 1 : 0;
     c.subZeroedUavTex  = GetPrivateProfileIntA(fix, "ZeroedGpuWrittenTextures", fb.subZeroedUavTex, ini) ? 1 : 0;
     c.subNotResident   = GetPrivateProfileIntA(fix, "SuballocateNotResident", fb.subNotResident, ini) ? 1 : 0;
+    c.deferVirtualFree = GetPrivateProfileIntA(fix, "DeferVirtualFree", fb.deferVirtualFree, ini) ? 1 : 0;
+    c.adjustVramReport = GetPrivateProfileIntA(fix, "AdjustVramReport", fb.adjustVramReport, ini) ? 1 : 0;
     c.raiseCopyQueue   = GetPrivateProfileIntA(fix, "RaiseCopyQueue", fb.raiseCopyQueue, ini) ? 1 : 0;
     c.crashInfo        = GetPrivateProfileIntA(adv, "CrashInfo", fb.crashInfo, ini);
     c.fakeVramMB       = GetPrivateProfileIntA(adv, "FakeVramMB", fb.fakeVramMB, ini);
@@ -1383,6 +1393,8 @@ static HRESULT STDMETHODCALLTYPE h_CCA(ID3D12Device* d, D3D12_COMMAND_LIST_TYPE 
 // one of the game's calls, and holds no reference to the device.
 // ----------------------------------------------------------------------------
 typedef HRESULT (WINAPI* PFN_CreateDXGIFactory2)(UINT, REFIID, void**);
+typedef HRESULT (STDMETHODCALLTYPE* PFN_QueryVideoMemoryInfo)(IDXGIAdapter3*, UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*);
+static PFN_QueryVideoMemoryInfo o_QueryVideoMemoryInfo = NULL;
 static LUID g_adapterLuid;
 static volatile LONG g_adapterKnown = 0;   // 1 once PatchDevice has the LUID
 static IDXGIAdapter3* volatile g_adapter = NULL;
@@ -1416,6 +1428,7 @@ static void OpenAdapter()
             Log("graphics memory: %ls, %llu MB on the card | %s", d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20), drv);
             _snprintf_s(g_cardName, sizeof(g_cardName), _TRUNCATE, "%ls, %llu MB", d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20));
             g_adapter = a;
+            if (g_cfg.adjustVramReport) HookAdapterVram(a);
         }
         fac->Release();
     }
@@ -1428,7 +1441,9 @@ static void OpenAdapter()
 static bool MemoryInfo(bool local, DXGI_QUERY_VIDEO_MEMORY_INFO& m)
 {
     IDXGIAdapter3* a = g_adapter;
-    if (!a || FAILED(a->QueryVideoMemoryInfo(0, local ? DXGI_MEMORY_SEGMENT_GROUP_LOCAL : DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &m)))
+    DXGI_MEMORY_SEGMENT_GROUP seg = local ? DXGI_MEMORY_SEGMENT_GROUP_LOCAL : DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL;
+    HRESULT hr = !a ? E_FAIL : (o_QueryVideoMemoryInfo ? o_QueryVideoMemoryInfo(a, 0, seg, &m) : a->QueryVideoMemoryInfo(0, seg, &m));
+    if (FAILED(hr))
         return false;
 #ifdef SUB_BUDGET_TEST_MB
     if (local) m.Budget = (UINT64)SUB_BUDGET_TEST_MB << 20;
@@ -3309,6 +3324,8 @@ static void OnFrame()
                 Log2("RESIDENCY: %ld MakeResident/Evict/Enqueue calls on pooled resources skipped (blocks already resident) | "
                      "%ld paging requests with only pooled resources passed on in order (%ld signalled from the CPU)",
                     g_sub.residencySkipped, g_enqCarried, g_enqCpuSignals);
+            VfStatsLog();
+            VramReportStatsLog();
             LONG asked = 0;
             for (int i = 0; i < 5; ++i) asked += g_sub.prioAsked[i];
             if (asked || g_sub.prioOthers || g_sub.prioChanged || g_prioCalls)
@@ -3561,7 +3578,7 @@ typedef LONG (NTAPI* PFN_NtTerminateProcess)(HANDLE, LONG);
 static PFN_NtTerminateProcess o_NtTerminateProcess = NULL;
 static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
-    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) SafeModeNoteExit((DWORD)status);
+    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
 }
 
@@ -5569,6 +5586,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     // GLIDEPATH: the pipeline preload starts as soon as the device is there
     if (o_CPS && o_CRS) PsoDeviceReady(dev, o_CPS, o_CRS);
     else Log("SHADERS: CreatePipelineState or CreateRootSignature not hooked - no recording or preload");
+    if (g_cfg.deferVirtualFree) VfActivate();
     if (strncmp(how, "fallback", 8) == 0) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
 
     dev->AddRef();
@@ -6363,6 +6381,260 @@ static bool HookExport(const char* dll, const char* fn, void* detour, void** ori
     return s == MH_OK;
 }
 
+// ----------------------------------------------------------------------------
+// Deferred VirtualFree(MEM_RELEASE) ([Fix] DeferVirtualFree)
+// ----------------------------------------------------------------------------
+// UE4/UE5's FMallocBinned2 frees large OS allocations (>32 KB) by calling
+// VirtualFree(ptr, 0, MEM_RELEASE) synchronously on GameThread and RenderThread
+// during level unloads and GC. On multi-core Windows 11 with a large resident
+// working set, every MEM_RELEASE takes the kernel VAD lock and triggers cross-core
+// TLB shootdowns (Stellar Blade traversal capture: 20-60 ms per frame in
+// ntdll!ZwFreeVirtualMemory on GameThread & RenderThread). Offloading MEM_RELEASE
+// to a dedicated background thread removes those stalls while draining immediately
+// if any caller ever passes a non-NULL address to VirtualAlloc(MEM_RESERVE).
+typedef BOOL   (WINAPI* PFN_VirtualFree)(LPVOID, SIZE_T, DWORD);
+typedef LPVOID (WINAPI* PFN_VirtualAlloc)(LPVOID, SIZE_T, DWORD, DWORD);
+static PFN_VirtualFree  o_VirtualFree  = NULL;
+static PFN_VirtualAlloc o_VirtualAlloc = NULL;
+
+static const UINT VF_CAP = 4096;   // power of 2
+struct DeferVfState
+{
+    SRWLOCK            lock    = SRWLOCK_INIT;
+    CONDITION_VARIABLE cv      = CONDITION_VARIABLE_INIT;
+    CONDITION_VARIABLE drainCv = CONDITION_VARIABLE_INIT;
+    LPVOID             buf[VF_CAP] = {};
+    UINT               head = 0, tail = 0, count = 0, inFlight = 0;
+    volatile LONG      active  = 0;
+    volatile LONG      started = 0;
+    volatile LONG      pending = 0;
+    DWORD              workerTid = 0;
+    volatile LONG64    deferred = 0, syncFallback = 0, drains = 0, failed = 0;
+};
+static DeferVfState g_vf;
+
+static void VfDisable() { InterlockedExchange(&g_vf.active, 0); }
+
+static void VfDrain()
+{
+    InterlockedIncrement64(&g_vf.drains);
+    AcquireSRWLockExclusive(&g_vf.lock);
+    WakeConditionVariable(&g_vf.cv);
+    while (g_vf.count > 0 || g_vf.inFlight > 0)
+        SleepConditionVariableSRW(&g_vf.drainCv, &g_vf.lock, 5, 0);
+    ReleaseSRWLockExclusive(&g_vf.lock);
+}
+
+static DWORD WINAPI VfWorker(LPVOID)
+{
+    SetThreadDescription(GetCurrentThread(), L"Glidepath VirtualFree");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    LPVOID batch[64];
+    for (;;)
+    {
+        UINT n = 0;
+        AcquireSRWLockExclusive(&g_vf.lock);
+        while (g_vf.count == 0)
+            SleepConditionVariableSRW(&g_vf.cv, &g_vf.lock, INFINITE, 0);
+        while (n < 64 && g_vf.count > 0)
+        {
+            batch[n++] = g_vf.buf[g_vf.head];
+            g_vf.head = (g_vf.head + 1) & (VF_CAP - 1);
+            --g_vf.count;
+        }
+        g_vf.inFlight += n;
+        ReleaseSRWLockExclusive(&g_vf.lock);
+
+        for (UINT i = 0; i < n; ++i)
+        {
+            if (o_VirtualFree && !o_VirtualFree(batch[i], 0, MEM_RELEASE))
+                InterlockedIncrement64(&g_vf.failed);
+        }
+
+        AcquireSRWLockExclusive(&g_vf.lock);
+        g_vf.inFlight -= n;
+        if (g_vf.count == 0 && g_vf.inFlight == 0)
+        {
+            InterlockedExchange(&g_vf.pending, 0);
+            WakeAllConditionVariable(&g_vf.drainCv);
+        }
+        else
+        {
+            InterlockedExchange(&g_vf.pending, (LONG)(g_vf.count + g_vf.inFlight));
+        }
+        ReleaseSRWLockExclusive(&g_vf.lock);
+    }
+}
+
+static BOOL WINAPI h_VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
+{
+    if (!g_vf.active || dwFreeType != MEM_RELEASE || dwSize != 0 || !lpAddress ||
+        (((UINT_PTR)lpAddress & 0xFFFFu) != 0) || GetCurrentThreadId() == g_vf.workerTid)
+        return o_VirtualFree(lpAddress, dwSize, dwFreeType);
+
+    bool queued = false, wake = false;
+    AcquireSRWLockExclusive(&g_vf.lock);
+    if (g_vf.active && g_vf.count < VF_CAP)
+    {
+        g_vf.buf[g_vf.tail] = lpAddress;
+        g_vf.tail = (g_vf.tail + 1) & (VF_CAP - 1);
+        ++g_vf.count;
+        wake = (g_vf.inFlight == 0 && g_vf.count == 1);
+        InterlockedExchange(&g_vf.pending, (LONG)(g_vf.count + g_vf.inFlight));
+        queued = true;
+    }
+    ReleaseSRWLockExclusive(&g_vf.lock);
+    if (queued)
+    {
+        if (wake) WakeConditionVariable(&g_vf.cv);
+        InterlockedIncrement64(&g_vf.deferred);
+        return TRUE;
+    }
+    InterlockedIncrement64(&g_vf.syncFallback);
+    return o_VirtualFree(lpAddress, dwSize, dwFreeType);
+}
+
+static LPVOID WINAPI h_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect)
+{
+    if (lpAddress && (flAllocationType & MEM_RESERVE) && g_vf.pending > 0 && GetCurrentThreadId() != g_vf.workerTid)
+        VfDrain();
+    return o_VirtualAlloc(lpAddress, dwSize, flAllocationType, flProtect);
+}
+
+static void VfActivate()
+{
+    if (InterlockedExchange(&g_vf.started, 1) != 0) return;
+    DWORD tid = 0;
+    HANDLE t = CreateThread(NULL, 0, VfWorker, NULL, 0, &tid);
+    if (!t) { Log("VIRTUALFREE: failed to start background worker - staying off"); return; }
+    g_vf.workerTid = tid;
+    CloseHandle(t);
+    bool okF = HookExport("KERNELBASE.dll", "VirtualFree", (void*)h_VirtualFree, (void**)&o_VirtualFree, "deferred VirtualFree");
+    bool okA = HookExport("KERNELBASE.dll", "VirtualAlloc", (void*)h_VirtualAlloc, (void**)&o_VirtualAlloc, "VirtualAlloc drain guard");
+    if (okF && okA)
+    {
+        InterlockedExchange(&g_vf.active, 1);
+        Log("VIRTUALFREE: deferred MEM_RELEASE ON (queue %u, background worker tid %lu)", VF_CAP, (unsigned long)tid);
+    }
+    else
+    {
+        Log("VIRTUALFREE: hook failed - staying off");
+    }
+}
+
+static void VfStatsLog()
+{
+    if (g_vf.deferred || g_vf.drains || g_vf.syncFallback || g_vf.failed)
+        Log2("VIRTUALFREE: deferred %lld, sync fallback %lld, drains %lld, failed %lld",
+             g_vf.deferred, g_vf.syncFallback, g_vf.drains, g_vf.failed);
+}
+
+// ----------------------------------------------------------------------------
+// VRAM slack adjustment (IDXGIAdapter3::QueryVideoMemoryInfo)
+// ----------------------------------------------------------------------------
+// Windows counts free, immediately reusable pages inside Glidepath's DEFAULT /
+// ZEROED / ZEROED_SM heaps as CurrentUsage. Engines that size texture streaming
+// off QueryVideoMemoryInfo (e.g. RE Engine in RE4 Remake) see 500-1000+ MB of
+// phantom VRAM load and prematurely down-mip textures (e.g. opening/closing the
+// inventory). Subtracting 75% of genuinely free reusable pool bytes (never dead
+// unrecycled ZEROED bytes, leaving a 25% fragmentation buffer) gives the game
+// an honest view of live VRAM while Glidepath's own MemoryInfo() calls
+// o_QueryVideoMemoryInfo directly and always enforces the true Windows budget.
+static UINT64 SubPoolFreeGpuBytes()
+{
+    UINT64 pages = 0;
+    for (int i = 0; i < POOL_COUNT; ++i)
+    {
+        if (g_sub.pools[i].type != D3D12_HEAP_TYPE_DEFAULT) continue;
+        LONG64 f = g_sub.pools[i].freePages;
+        if (f > 0) pages += (UINT64)f;
+    }
+    return pages * (UINT64)SUB_PAGE;
+}
+
+static SRWLOCK         g_vramAdapLock = SRWLOCK_INIT;
+static struct { IDXGIAdapter3* ptr; bool match; } g_vramAdapCache[8] = {};
+static int             g_vramAdapN = 0;
+static volatile LONG   g_vramHooked = 0;
+static volatile LONG64 g_vramAdjCalls = 0, g_vramAdjSub = 0, g_vramAdjSeen = 0, g_vramAdjBudget = 0;
+
+static bool AdapterMatchesGame(IDXGIAdapter3* self)
+{
+    if (!self || !g_adapterKnown) return false;
+    AcquireSRWLockShared(&g_vramAdapLock);
+    for (int i = 0; i < g_vramAdapN; ++i)
+    {
+        if (g_vramAdapCache[i].ptr == self)
+        {
+            bool m = g_vramAdapCache[i].match;
+            ReleaseSRWLockShared(&g_vramAdapLock);
+            return m;
+        }
+    }
+    ReleaseSRWLockShared(&g_vramAdapLock);
+    DXGI_ADAPTER_DESC1 d = {};
+    bool match = SUCCEEDED(self->GetDesc1(&d)) &&
+                 d.AdapterLuid.LowPart == g_adapterLuid.LowPart &&
+                 d.AdapterLuid.HighPart == g_adapterLuid.HighPart;
+    AcquireSRWLockExclusive(&g_vramAdapLock);
+    bool exists = false;
+    for (int i = 0; i < g_vramAdapN; ++i) if (g_vramAdapCache[i].ptr == self) { exists = true; break; }
+    if (!exists)
+    {
+        int idx = g_vramAdapN < 8 ? g_vramAdapN++ : 7;
+        g_vramAdapCache[idx] = { self, match };
+    }
+    ReleaseSRWLockExclusive(&g_vramAdapLock);
+    return match;
+}
+
+static HRESULT STDMETHODCALLTYPE h_QueryVideoMemoryInfo(IDXGIAdapter3* self, UINT nodeIndex,
+                                                        DXGI_MEMORY_SEGMENT_GROUP seg,
+                                                        DXGI_QUERY_VIDEO_MEMORY_INFO* info)
+{
+    HRESULT hr = o_QueryVideoMemoryInfo(self, nodeIndex, seg, info);
+    if (SUCCEEDED(hr) && info && seg == DXGI_MEMORY_SEGMENT_GROUP_LOCAL &&
+        g_sub.on && g_sub.tierOk && AdapterMatchesGame(self))
+    {
+        UINT64 freeBytes = SubPoolFreeGpuBytes();
+        UINT64 adj = (freeBytes * 3) / 4;   // 75% of free reusable pages (25% fragmentation margin)
+        if (adj > 0)
+        {
+            info->CurrentUsage = info->CurrentUsage > adj ? info->CurrentUsage - adj : 0;
+            InterlockedIncrement64(&g_vramAdjCalls);
+            InterlockedExchange64(&g_vramAdjSub, (LONG64)adj);
+            InterlockedExchange64(&g_vramAdjSeen, (LONG64)info->CurrentUsage);
+            InterlockedExchange64(&g_vramAdjBudget, (LONG64)info->Budget);
+        }
+    }
+    return hr;
+}
+
+static void HookAdapterVram(IDXGIAdapter3* a)
+{
+    if (!a || InterlockedExchange(&g_vramHooked, 1) != 0) return;
+    void* target = (*(void***)a)[VT_A_QueryVideoMemoryInfo];
+    if (!target) return;
+    MH_STATUS s;
+    {
+        HookLock lock;
+        s = MH_CreateHook(target, (void*)h_QueryVideoMemoryInfo, (void**)&o_QueryVideoMemoryInfo);
+        if (s == MH_OK) s = MH_EnableHook(target);
+    }
+    char mod[MAX_PATH]; UINT_PTR base;
+    ModuleOf(target, mod, sizeof(mod), &base);
+    Log("VRAM report (IDXGIAdapter3::QueryVideoMemoryInfo) %s (%s+0x%llX)",
+        s == MH_OK ? "hooked" : MH_StatusToString(s),
+        strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod, (unsigned long long)((UINT_PTR)target - base));
+}
+
+static void VramReportStatsLog()
+{
+    if (g_vramAdjCalls)
+        Log2("VRAM REPORT: %lld QueryVideoMemoryInfo calls adjusted (last: subtracted %.0f MB free pool slack -> game sees %.0f of %.0f MB)",
+             g_vramAdjCalls, g_vramAdjSub / 1048576.0, g_vramAdjSeen / 1048576.0, g_vramAdjBudget / 1048576.0);
+}
+
 // The d3d12.dll the game will load, and whether it's a replacement (SCSKiller's, a wrapper's: I16).
 static bool LogD3D12File()
 {
@@ -6502,7 +6774,8 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("config: AutoCap = %d | TimerResolution = %d | FrameTimes = %d", g_cfg.autoCap, g_cfg.timerRes, g_cfg.frameTimes);
     Log("config: RaiseCopyQueue = %d | SuballocateGpuWrittenTextures = %d | SuballocateZeroed = %d", g_cfg.raiseCopyQueue,
         g_cfg.subGpuTextures, g_cfg.subZeroed);
-    Log("config: ZeroedGpuWrittenTextures = %d | SuballocateNotResident = %d", g_cfg.subZeroedUavTex, g_cfg.subNotResident);
+    Log("config: ZeroedGpuWrittenTextures = %d | SuballocateNotResident = %d | DeferVirtualFree = %d",
+        g_cfg.subZeroedUavTex, g_cfg.subNotResident, g_cfg.deferVirtualFree);
     Log("config: Probe = %d | CrashInfo = %d | [Engine] %d setting%s", g_cfg.probe, g_cfg.crashInfo, g_cfg.nEngine, g_cfg.nEngine == 1 ? "" : "s");
     if (g_cfg.fakeVramMB || g_cfg.debugLayer)
         Log("config: TESTING - FakeVramMB = %d | DebugLayer = %d", g_cfg.fakeVramMB, g_cfg.debugLayer);

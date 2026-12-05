@@ -757,6 +757,7 @@ extern const int VT_CreateCommandList, VT_L_Close, VT_L_Reset, VT_L_ClearState, 
     VT_PL_StorePipeline;
 }
 bool GpPatchSlot(void** vt, int idx, void* detour, void** orig);   // glidepath.cpp
+bool GpHookCode(void* target, void* detour, void** orig);          // glidepath.cpp
 
 
 struct AsyncPso;
@@ -786,9 +787,10 @@ struct AsyncPso final : ID3D12PipelineState
     bool compute = false;
     // what the game stores on it (kept here: the real one may not exist yet)
     SRWLOCK pdLock = SRWLOCK_INIT;
-    struct PD { GUID g; std::vector<BYTE> data; IUnknown* unk; };
+    struct PD { GUID g; std::vector<BYTE> data; IUnknown* unk; bool isUnk; };
     struct DeferredStore { ID3D12PipelineLibrary* lib; std::wstring name; };
     std::vector<PD> pd;
+    UINT64 pdGen = 0;
     std::vector<DeferredStore> stores;
 
     ~AsyncPso()
@@ -827,68 +829,86 @@ struct AsyncPso final : ID3D12PipelineState
         if (r == 0) delete this;
         return (ULONG)r;
     }
-    // GLIDEPATH 0.4.1: objects attached with SetPrivateDataInterface live on the REAL
-    // pipeline. Mods that wrap D3D12 (RE4RS) attach their own objects to pipelines and
-    // expect D3D12's own handling of them; kept on a stand-in, replacing one crashed RE4
-    // inside D3D12Core (2026-12-01). So that call waits for the real pipeline and passes
-    // it on. Names and plain data stay on the stand-in (no wait) and are looked up on the
-    // real pipeline first once it exists.
+    // GLIDEPATH 0.6.7: defer both SetPrivateData and SetPrivateDataInterface on the stand-in
+    // while compiling, then replay all of them onto `real` before publishing state = 1.
+    // Waiting synchronously in SetPrivateDataInterface blocked 94% of stand-ins (981/1039) when
+    // wrapper mods like RE4RS attach an IUnknown tracking object to every created pipeline.
     HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID g, UINT* size, void* data) override
     {
         if (!size) return E_INVALIDARG;
-        if (state == 1 && real)
-        {
-            UINT keep = *size;
-            HRESULT hr = real->GetPrivateData(g, size, data);
-            if (hr != DXGI_ERROR_NOT_FOUND) return hr;
-            *size = keep;
-        }
+        ID3D12PipelineState* r = NULL;
         AcquireSRWLockShared(&pdLock);
-        HRESULT hr = DXGI_ERROR_NOT_FOUND;
-        for (auto& e : pd)
+        if (state == 1 && real) { r = real; r->AddRef(); }
+        else
         {
-            if (e.g != g) continue;
-            UINT need = e.unk ? (UINT)sizeof(IUnknown*) : (UINT)e.data.size();
-            if (!data) { *size = need; hr = S_OK; break; }
-            if (*size < need) { *size = need; hr = DXGI_ERROR_MORE_DATA; break; }
-            if (e.unk) { *(IUnknown**)data = e.unk; e.unk->AddRef(); }
-            else memcpy(data, e.data.data(), need);
-            *size = need; hr = S_OK; break;
+            HRESULT hr = DXGI_ERROR_NOT_FOUND;
+            for (auto& e : pd)
+            {
+                if (e.g != g) continue;
+                if ((e.isUnk && !e.unk) || (!e.isUnk && e.data.empty())) break;
+                UINT need = e.isUnk ? (UINT)sizeof(IUnknown*) : (UINT)e.data.size();
+                if (!data) { *size = need; hr = S_OK; break; }
+                if (*size < need) { *size = need; hr = DXGI_ERROR_MORE_DATA; break; }
+                if (e.isUnk) { *(IUnknown**)data = e.unk; e.unk->AddRef(); }
+                else memcpy(data, e.data.data(), need);
+                *size = need; hr = S_OK; break;
+            }
+            ReleaseSRWLockShared(&pdLock);
+            if (hr == DXGI_ERROR_NOT_FOUND) *size = 0;
+            return hr;
         }
         ReleaseSRWLockShared(&pdLock);
-        if (hr == DXGI_ERROR_NOT_FOUND) *size = 0;
+        HRESULT hr = r->GetPrivateData(g, size, data);
+        r->Release();
         return hr;
     }
-    HRESULT Put(REFGUID g, UINT size, const void* data, IUnknown* unk)
+    IUnknown* PutLocked(REFGUID g, UINT size, const void* data, IUnknown* unk, bool isUnk)
     {
-        if (unk) unk->AddRef();
+        if (isUnk && unk) unk->AddRef();
         IUnknown* old = NULL;
-        AcquireSRWLockExclusive(&pdLock);
         size_t i = 0;
         while (i < pd.size() && pd[i].g != g) ++i;
         if (i < pd.size()) { old = pd[i].unk; pd.erase(pd.begin() + i); }
-        if (unk || (data && size)) pd.push_back({ g, unk ? std::vector<BYTE>() : std::vector<BYTE>((const BYTE*)data, (const BYTE*)data + size), unk });
-        ReleaseSRWLockExclusive(&pdLock);
-        if (old) old->Release();
-        return S_OK;
+        pd.push_back({ g, (!isUnk && data && size) ? std::vector<BYTE>((const BYTE*)data, (const BYTE*)data + size) : std::vector<BYTE>(), isUnk ? unk : NULL, isUnk });
+        ++pdGen;
+        return old;
     }
     HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID g, UINT size, const void* data) override
     {
-        HRESULT hr = Put(g, size, data, NULL);
-        if (ID3D12PipelineState* r = (state == 1 ? real : NULL)) r->SetPrivateData(g, size, data);
-        return hr;
+        ID3D12PipelineState* r = NULL;
+        IUnknown* old = NULL;
+        AcquireSRWLockExclusive(&pdLock);
+        if (state == 1 && real) { r = real; r->AddRef(); }
+        else old = PutLocked(g, size, data, NULL, false);
+        ReleaseSRWLockExclusive(&pdLock);
+        if (old) old->Release();
+        if (r) { HRESULT hr = r->SetPrivateData(g, size, data); r->Release(); return hr; }
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID g, const IUnknown* unk) override
     {
         InterlockedIncrement(&s_aPrivate);
-        if (ID3D12PipelineState* r = Wait()) return r->SetPrivateDataInterface(g, unk);
-        return Put(g, 0, NULL, const_cast<IUnknown*>(unk));
+        ID3D12PipelineState* r = NULL;
+        IUnknown* old = NULL;
+        AcquireSRWLockExclusive(&pdLock);
+        if (state == 1 && real) { r = real; r->AddRef(); }
+        else old = PutLocked(g, 0, NULL, const_cast<IUnknown*>(unk), true);
+        ReleaseSRWLockExclusive(&pdLock);
+        if (old) old->Release();
+        if (r) { HRESULT hr = r->SetPrivateDataInterface(g, unk); r->Release(); return hr; }
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetName(LPCWSTR name) override
     {
         if (!name) return E_INVALIDARG;
-        Put(WKPDID_D3DDebugObjectNameW, (UINT)((wcslen(name) + 1) * sizeof(wchar_t)), name, NULL);
-        if (ID3D12PipelineState* r = (state == 1 ? real : NULL)) r->SetName(name);
+        ID3D12PipelineState* r = NULL;
+        IUnknown* old = NULL;
+        AcquireSRWLockExclusive(&pdLock);
+        if (state == 1 && real) { r = real; r->AddRef(); }
+        else old = PutLocked(WKPDID_D3DDebugObjectNameW, (UINT)((wcslen(name) + 1) * sizeof(wchar_t)), name, NULL, false);
+        ReleaseSRWLockExclusive(&pdLock);
+        if (old) old->Release();
+        if (r) { HRESULT hr = r->SetName(name); r->Release(); return hr; }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void** pp) override
@@ -911,21 +931,26 @@ ID3D12Pageable* PsoRealPageable(ID3D12Pageable* p)
     return a->state == 1 ? a->real : NULL;
 }
 typedef HRESULT (STDMETHODCALLTYPE* PFN_PLStore)(ID3D12PipelineLibrary*, LPCWSTR, ID3D12PipelineState*);
-struct PlibOrig { void* vt; PFN_PLStore Store; };
-static PlibOrig s_plOrig[4];
-static volatile LONG s_npl;
+static const int MAX_PL_HOOKS = 4;
+static void*       s_plTargets[MAX_PL_HOOKS];
+static PFN_PLStore o_plStore[MAX_PL_HOOKS];
+static volatile LONG s_nplCode;
 static SRWLOCK s_plLock = SRWLOCK_INIT;
+// Fallback vtable path if MinHook fails on a StorePipeline stub
+struct PlibOrig { void* vt; PFN_PLStore Store; };
+static PlibOrig s_plOrig[MAX_PL_HOOKS];
+static volatile LONG s_nplVt;
 static inline PFN_PLStore PLOrig(const ID3D12PipelineLibrary* l)
 {
     void* vt = *(void* const*)l;
-    for (LONG i = 1; i < s_npl; ++i) if (s_plOrig[i].vt == vt) return s_plOrig[i].Store;
+    for (LONG i = 1; i < s_nplVt; ++i) if (s_plOrig[i].vt == vt) return s_plOrig[i].Store;
     return s_plOrig[0].Store;
 }
-static HRESULT STDMETHODCALLTYPE h_PLStorePipeline(ID3D12PipelineLibrary* lib, LPCWSTR name, ID3D12PipelineState* pso)
+static HRESULT PLStoreBody(ID3D12PipelineLibrary* lib, LPCWSTR name, ID3D12PipelineState* pso, PFN_PLStore orig)
 {
-    if (!IsProxy(pso)) return PLOrig(lib)(lib, name, pso);
+    if (!IsProxy(pso)) return orig(lib, name, pso);
     AsyncPso* a = static_cast<AsyncPso*>(pso);
-    if (a->state == 1 && a->real) return PLOrig(lib)(lib, name, a->real);
+    if (a->state == 1 && a->real) return orig(lib, name, a->real);
     if (a->state == 2) return S_OK;
     ID3D12PipelineState* ready = NULL;
     AcquireSRWLockExclusive(&a->pdLock);
@@ -936,7 +961,16 @@ static HRESULT STDMETHODCALLTYPE h_PLStorePipeline(ID3D12PipelineLibrary* lib, L
         a->stores.push_back({ lib, name ? name : L"" });
     }
     ReleaseSRWLockExclusive(&a->pdLock);
-    return ready ? PLOrig(lib)(lib, name, ready) : S_OK;
+    return ready ? orig(lib, name, ready) : S_OK;
+}
+template <int I> static HRESULT STDMETHODCALLTYPE h_MPLStore(ID3D12PipelineLibrary* lib, LPCWSTR name, ID3D12PipelineState* pso)
+{
+    return PLStoreBody(lib, name, pso, o_plStore[I]);
+}
+static void* const PL_STORE_DETOURS[MAX_PL_HOOKS] = { (void*)h_MPLStore<0>, (void*)h_MPLStore<1>, (void*)h_MPLStore<2>, (void*)h_MPLStore<3> };
+static HRESULT STDMETHODCALLTYPE h_PLStorePipeline(ID3D12PipelineLibrary* lib, LPCWSTR name, ID3D12PipelineState* pso)
+{
+    return PLStoreBody(lib, name, pso, PLOrig(lib));
 }
 void PsoHookPipelineLibrary(void* libObj)
 {
@@ -944,18 +978,35 @@ void PsoHookPipelineLibrary(void* libObj)
     ID3D12PipelineLibrary* pl = NULL;
     if (FAILED(((IUnknown*)libObj)->QueryInterface(IID_PPV_ARGS(&pl))) || !pl) return;
     void** vt = *(void***)pl;
+    void* target = vt[VT_PL_StorePipeline];
     AcquireSRWLockExclusive(&s_plLock);
-    bool have = false;
-    for (LONG i = 0; i < s_npl; ++i) if (s_plOrig[i].vt == vt) { have = true; break; }
-    if (!have && s_npl < 4)
+    bool hooked = false;
+    for (LONG i = 0; i < s_nplCode; ++i) if (s_plTargets[i] == target) { hooked = true; break; }
+    if (!hooked && s_nplCode < MAX_PL_HOOKS)
     {
-        LONG idx = s_npl;
-        s_plOrig[idx].vt = vt;
-        s_plOrig[idx].Store = (PFN_PLStore)vt[VT_PL_StorePipeline];
-        InterlockedExchange(&s_npl, idx + 1);
-        void* orig = NULL;
-        if (GpPatchSlot(vt, VT_PL_StorePipeline, (void*)h_PLStorePipeline, &orig))
-            PLOG("SHADERS: hooked ID3D12PipelineLibrary::StorePipeline for stand-in safety");
+        LONG idx = s_nplCode;
+        if (GpHookCode(target, PL_STORE_DETOURS[idx], (void**)&o_plStore[idx]))
+        {
+            s_plTargets[idx] = target;
+            InterlockedExchange(&s_nplCode, idx + 1);
+            hooked = true;
+            PLOG("SHADERS: hooked ID3D12PipelineLibrary::StorePipeline (code) for stand-in safety");
+        }
+    }
+    if (!hooked)
+    {
+        bool have = false;
+        for (LONG i = 0; i < s_nplVt; ++i) if (s_plOrig[i].vt == vt) { have = true; break; }
+        if (!have && s_nplVt < MAX_PL_HOOKS)
+        {
+            LONG idx = s_nplVt;
+            s_plOrig[idx].vt = vt;
+            s_plOrig[idx].Store = (PFN_PLStore)target;
+            InterlockedExchange(&s_nplVt, idx + 1);
+            void* orig = NULL;
+            if (GpPatchSlot(vt, VT_PL_StorePipeline, (void*)h_PLStorePipeline, &orig))
+                PLOG("SHADERS: hooked ID3D12PipelineLibrary::StorePipeline (vtable) for stand-in safety");
+        }
     }
     ReleaseSRWLockExclusive(&s_plLock);
     pl->Release();
@@ -985,7 +1036,6 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
     for (size_t off = 0; off < a->size; )
     {
         UINT type = *(const UINT*)(p + off);
-        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { if (!s_asyncCompute) return false; a->compute = true; }   // [Shaders] AsyncCompute
         SubInfo si;
         if (!Info(type, si) || off + si.off + si.innerSize > a->size) return false;
         const BYTE* in = p + off + si.off;
@@ -1024,7 +1074,14 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
             D3D12_SHADER_BYTECODE sb = *(const D3D12_SHADER_BYTECODE*)in;
             if (sb.pShaderBytecode && sb.BytecodeLength)
             {
-                if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS) hasMesh = true;
+                // Only treat a stream as compute when CS actually has bytecode: RE Engine includes
+                // an empty CS = { NULL, 0 } subobject inside every graphics/mesh pipeline stream.
+                if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS)
+                {
+                    if (!s_asyncCompute) return false;
+                    a->compute = true;
+                }
+                else if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS) hasMesh = true;
                 a->blobs.emplace_back((const BYTE*)sb.pShaderBytecode, (const BYTE*)sb.pShaderBytecode + sb.BytecodeLength);
                 sb.pShaderBytecode = a->blobs.back().data();
             }
@@ -1148,26 +1205,47 @@ static DWORD WINAPI AsyncWorker(LPVOID)
         HRESULT hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
         if (SUCCEEDED(hr) && real)
         {
-            // Copy all plain SetPrivateData entries (names and wrapper-mod custom GUIDs) onto real
-            // before exposing it. Read a->pd directly (never a->GetPrivateData, which waits).
-            std::vector<std::pair<GUID, std::vector<BYTE>>> pds;
-            AcquireSRWLockShared(&a->pdLock);
-            for (auto& e : a->pd)
-                if (!e.unk && !e.data.empty()) pds.emplace_back(e.g, e.data);
-            ReleaseSRWLockShared(&a->pdLock);
-            for (auto& e : pds) real->SetPrivateData(e.first, (UINT)e.second.size(), e.second.data());
-            Hold(a->key, real, true);
-            InterlockedExchangePointer((void* volatile*)&a->real, real);
-            InterlockedExchange(&a->state, 1);
+            // Replay all deferred SetPrivateData and SetPrivateDataInterface entries onto real
+            // before publishing a->real and state = 1. Re-check pdGen under pdLock so any concurrent
+            // mutation while replaying is never lost, and transfer ownership cleanly so real holds
+            // the single authoritative reference.
             std::vector<AsyncPso::DeferredStore> stores;
-            AcquireSRWLockExclusive(&a->pdLock);
-            stores.swap(a->stores);
-            ReleaseSRWLockExclusive(&a->pdLock);
+            for (;;)
+            {
+                std::vector<AsyncPso::PD> snap;
+                UINT64 gen = 0;
+                AcquireSRWLockShared(&a->pdLock);
+                gen = a->pdGen;
+                snap = a->pd;
+                for (auto& e : snap) if (e.unk) e.unk->AddRef();
+                ReleaseSRWLockShared(&a->pdLock);
+                for (auto& e : snap)
+                {
+                    if (e.isUnk) real->SetPrivateDataInterface(e.g, e.unk);
+                    else real->SetPrivateData(e.g, (UINT)e.data.size(), e.data.empty() ? NULL : e.data.data());
+                    if (e.unk) e.unk->Release();
+                }
+                std::vector<AsyncPso::PD> trash;
+                bool published = false;
+                AcquireSRWLockExclusive(&a->pdLock);
+                if (a->pdGen == gen)
+                {
+                    InterlockedExchangePointer((void* volatile*)&a->real, real);
+                    InterlockedExchange(&a->state, 1);
+                    trash.swap(a->pd);
+                    stores.swap(a->stores);
+                    published = true;
+                }
+                ReleaseSRWLockExclusive(&a->pdLock);
+                for (auto& e : trash) if (e.unk) e.unk->Release();
+                if (published) break;
+            }
+            Hold(a->key, real, true);
             for (auto& st : stores)
             {
                 if (st.lib)
                 {
-                    if (PFN_PLStore fn = PLOrig(st.lib)) fn(st.lib, st.name.c_str(), real);
+                    st.lib->StorePipeline(st.name.c_str(), real);
                     st.lib->Release();
                 }
             }
@@ -1255,15 +1333,28 @@ typedef void (STDMETHODCALLTYPE* PFN_ExecInd)(CL*, ID3D12CommandSignature*, UINT
 typedef void (STDMETHODCALLTYPE* PFN_Mesh)(CL*, UINT, UINT, UINT);
 typedef void (STDMETHODCALLTYPE* PFN_Dispatch)(CL*, UINT, UINT, UINT);
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CCL)(ID3D12Device*, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**);
-// The command list types can each have their own code in D3D12Core (direct, bundle,
-// compute): every vtable patched keeps its own originals, found by the list's vtable.
+static const int MAX_CL_HOOKS = 4;
+// MinHook code-hook slots per command-list method (up to 4 unique D3D12Core target functions per method).
+// Code-hooking the underlying D3D12Core entry points ensures even wrapper mods / saved function pointers /
+// CreateCommandList1 lists cannot bypass stand-in unwrapping.
+static void*          s_tClose[MAX_CL_HOOKS];     static PFN_Close      o_mClose[MAX_CL_HOOKS];     static int s_nClose;
+static void*          s_tReset[MAX_CL_HOOKS];     static PFN_Reset      o_mReset[MAX_CL_HOOKS];     static int s_nReset;
+static void*          s_tClear[MAX_CL_HOOKS];     static PFN_ClearState o_mClear[MAX_CL_HOOKS];     static int s_nClear;
+static void*          s_tDraw[MAX_CL_HOOKS];      static PFN_Draw       o_mDraw[MAX_CL_HOOKS];      static int s_nDraw;
+static void*          s_tDrawIdx[MAX_CL_HOOKS];   static PFN_DrawIdx    o_mDrawIdx[MAX_CL_HOOKS];   static int s_nDrawIdx;
+static void*          s_tSetPSO[MAX_CL_HOOKS];    static PFN_SetPSO     o_mSetPSO[MAX_CL_HOOKS];    static int s_nSetPSO;
+static void*          s_tExecInd[MAX_CL_HOOKS];   static PFN_ExecInd    o_mExecInd[MAX_CL_HOOKS];   static int s_nExecInd;
+static void*          s_tMesh[MAX_CL_HOOKS];      static PFN_Mesh       o_mMesh[MAX_CL_HOOKS];      static int s_nMesh;
+static void*          s_tDispatch[MAX_CL_HOOKS];  static PFN_Dispatch   o_mDispatch[MAX_CL_HOOKS];  static int s_nDispatch;
+
+// Fallback vtable-patch state (used only if MinHook fails on a specific stub)
 struct ListOrig
 {
     void* vt;
     PFN_Close Close; PFN_Reset Reset; PFN_ClearState ClearState; PFN_Draw Draw; PFN_DrawIdx DrawIdx;
     PFN_SetPSO SetPSO; PFN_ExecInd ExecInd; PFN_Mesh Mesh; PFN_Dispatch Dispatch;
 };
-static ListOrig s_lo[4];
+static ListOrig s_lo[MAX_CL_HOOKS];
 static volatile LONG s_nlo;
 static PFN_CCL o_CCL;
 static inline const ListOrig& LO(const CL* l)
@@ -1290,40 +1381,37 @@ static ID3D12PipelineState* Settle(CL* l, ID3D12PipelineState* p, bool* skip)
     return r;
 }
 
-static void STDMETHODCALLTYPE h_LSetPSO(CL* l, ID3D12PipelineState* p)
+static inline void DoSetPSO(CL* l, ID3D12PipelineState* p, PFN_SetPSO orig)
 {
-    bool skip;
-    ID3D12PipelineState* r = Settle(l, p, &skip);
-    if (!skip) LO(l).SetPSO(l, r);
+    bool skip; ID3D12PipelineState* r = Settle(l, p, &skip);
+    if (!skip) orig(l, r);
 }
-static HRESULT STDMETHODCALLTYPE h_LReset(CL* l, ID3D12CommandAllocator* al, ID3D12PipelineState* p)
+static inline HRESULT DoReset(CL* l, ID3D12CommandAllocator* al, ID3D12PipelineState* p, PFN_Reset orig)
 {
     SkipClear(l);
-    bool skip;
-    ID3D12PipelineState* r = Settle(l, p, &skip);
-    if (!skip) return LO(l).Reset(l, al, r);
-    HRESULT hr = LO(l).Reset(l, al, NULL);
+    bool skip; ID3D12PipelineState* r = Settle(l, p, &skip);
+    if (!skip) return orig(l, al, r);
+    HRESULT hr = orig(l, al, NULL);
     if (FAILED(hr)) SkipClear(l);
     return hr;
 }
-static void STDMETHODCALLTYPE h_LClearState(CL* l, ID3D12PipelineState* p)
+static inline void DoClearState(CL* l, ID3D12PipelineState* p, PFN_ClearState orig)
 {
-    bool skip;
-    ID3D12PipelineState* r = Settle(l, p, &skip);
-    LO(l).ClearState(l, skip ? NULL : r);
+    bool skip; ID3D12PipelineState* r = Settle(l, p, &skip);
+    orig(l, skip ? NULL : r);
 }
-static HRESULT STDMETHODCALLTYPE h_LClose(CL* l) { SkipClear(l); return LO(l).Close(l); }
-static void STDMETHODCALLTYPE h_LDraw(CL* l, UINT a, UINT b, UINT c, UINT d)
-{
-    if (Skipping(l)) { InterlockedIncrement64(&s_aDrawsSkipped); return; }
-    LO(l).Draw(l, a, b, c, d);
-}
-static void STDMETHODCALLTYPE h_LDrawIdx(CL* l, UINT a, UINT b, UINT c, INT d, UINT e)
+static inline HRESULT DoClose(CL* l, PFN_Close orig) { SkipClear(l); return orig(l); }
+static inline void DoDraw(CL* l, UINT a, UINT b, UINT c, UINT d, PFN_Draw orig)
 {
     if (Skipping(l)) { InterlockedIncrement64(&s_aDrawsSkipped); return; }
-    LO(l).DrawIdx(l, a, b, c, d, e);
+    orig(l, a, b, c, d);
 }
-static void STDMETHODCALLTYPE h_LExecInd(CL* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 ao, ID3D12Resource* c, UINT64 co)
+static inline void DoDrawIdx(CL* l, UINT a, UINT b, UINT c, INT d, UINT e, PFN_DrawIdx orig)
+{
+    if (Skipping(l)) { InterlockedIncrement64(&s_aDrawsSkipped); return; }
+    orig(l, a, b, c, d, e);
+}
+static inline void DoExecInd(CL* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 ao, ID3D12Resource* c, UINT64 co, PFN_ExecInd orig)
 {
     if (Skipping(l)) { InterlockedIncrement64(&s_aDrawsSkipped); return; }
     if (s_asyncCompute && s_asyncGuard)
@@ -1332,18 +1420,49 @@ static void STDMETHODCALLTYPE h_LExecInd(CL* l, ID3D12CommandSignature* s, UINT 
         if (!hold && s_aGuardUntil) { LARGE_INTEGER t; QueryPerformanceCounter(&t); hold = t.QuadPart < s_aGuardUntil; }
         if (hold) { InterlockedIncrement64(&s_aIndirectHeld); return; }
     }
-    LO(l).ExecInd(l, s, n, a, ao, c, co);
+    orig(l, s, n, a, ao, c, co);
 }
-static void STDMETHODCALLTYPE h_LDispatch(CL* l, UINT x, UINT y, UINT z)
+static inline void DoDispatch(CL* l, UINT x, UINT y, UINT z, PFN_Dispatch orig)
 {
     if (Skipping(l)) { InterlockedIncrement64(&s_aDispatchSkipped); return; }
-    LO(l).Dispatch(l, x, y, z);
+    orig(l, x, y, z);
 }
-static void STDMETHODCALLTYPE h_LMesh(CL* l, UINT x, UINT y, UINT z)
+static inline void DoMesh(CL* l, UINT x, UINT y, UINT z, PFN_Mesh orig)
 {
     if (Skipping(l)) { InterlockedIncrement64(&s_aDrawsSkipped); return; }
-    LO(l).Mesh(l, x, y, z);
+    orig(l, x, y, z);
 }
+
+template <int I> static void    STDMETHODCALLTYPE h_MSetPSO(CL* l, ID3D12PipelineState* p) { DoSetPSO(l, p, o_mSetPSO[I]); }
+template <int I> static HRESULT STDMETHODCALLTYPE h_MReset(CL* l, ID3D12CommandAllocator* al, ID3D12PipelineState* p) { return DoReset(l, al, p, o_mReset[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MClear(CL* l, ID3D12PipelineState* p) { DoClearState(l, p, o_mClear[I]); }
+template <int I> static HRESULT STDMETHODCALLTYPE h_MClose(CL* l) { return DoClose(l, o_mClose[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MDraw(CL* l, UINT a, UINT b, UINT c, UINT d) { DoDraw(l, a, b, c, d, o_mDraw[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MDrawIdx(CL* l, UINT a, UINT b, UINT c, INT d, UINT e) { DoDrawIdx(l, a, b, c, d, e, o_mDrawIdx[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MExecInd(CL* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 ao, ID3D12Resource* c, UINT64 co) { DoExecInd(l, s, n, a, ao, c, co, o_mExecInd[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MDispatch(CL* l, UINT x, UINT y, UINT z) { DoDispatch(l, x, y, z, o_mDispatch[I]); }
+template <int I> static void    STDMETHODCALLTYPE h_MMesh(CL* l, UINT x, UINT y, UINT z) { DoMesh(l, x, y, z, o_mMesh[I]); }
+
+static void* const DET_SETPSO[4]   = { (void*)h_MSetPSO<0>,   (void*)h_MSetPSO<1>,   (void*)h_MSetPSO<2>,   (void*)h_MSetPSO<3> };
+static void* const DET_RESET[4]    = { (void*)h_MReset<0>,    (void*)h_MReset<1>,    (void*)h_MReset<2>,    (void*)h_MReset<3> };
+static void* const DET_CLEAR[4]    = { (void*)h_MClear<0>,    (void*)h_MClear<1>,    (void*)h_MClear<2>,    (void*)h_MClear<3> };
+static void* const DET_CLOSE[4]    = { (void*)h_MClose<0>,    (void*)h_MClose<1>,    (void*)h_MClose<2>,    (void*)h_MClose<3> };
+static void* const DET_DRAW[4]     = { (void*)h_MDraw<0>,     (void*)h_MDraw<1>,     (void*)h_MDraw<2>,     (void*)h_MDraw<3> };
+static void* const DET_DRAWIDX[4]  = { (void*)h_MDrawIdx<0>,  (void*)h_MDrawIdx<1>,  (void*)h_MDrawIdx<2>,  (void*)h_MDrawIdx<3> };
+static void* const DET_EXECIND[4]  = { (void*)h_MExecInd<0>,  (void*)h_MExecInd<1>,  (void*)h_MExecInd<2>,  (void*)h_MExecInd<3> };
+static void* const DET_DISPATCH[4] = { (void*)h_MDispatch<0>, (void*)h_MDispatch<1>, (void*)h_MDispatch<2>, (void*)h_MDispatch<3> };
+static void* const DET_MESH[4]     = { (void*)h_MMesh<0>,     (void*)h_MMesh<1>,     (void*)h_MMesh<2>,     (void*)h_MMesh<3> };
+
+static void    STDMETHODCALLTYPE h_LSetPSO(CL* l, ID3D12PipelineState* p) { DoSetPSO(l, p, LO(l).SetPSO); }
+static HRESULT STDMETHODCALLTYPE h_LReset(CL* l, ID3D12CommandAllocator* al, ID3D12PipelineState* p) { return DoReset(l, al, p, LO(l).Reset); }
+static void    STDMETHODCALLTYPE h_LClearState(CL* l, ID3D12PipelineState* p) { DoClearState(l, p, LO(l).ClearState); }
+static HRESULT STDMETHODCALLTYPE h_LClose(CL* l) { return DoClose(l, LO(l).Close); }
+static void    STDMETHODCALLTYPE h_LDraw(CL* l, UINT a, UINT b, UINT c, UINT d) { DoDraw(l, a, b, c, d, LO(l).Draw); }
+static void    STDMETHODCALLTYPE h_LDrawIdx(CL* l, UINT a, UINT b, UINT c, INT d, UINT e) { DoDrawIdx(l, a, b, c, d, e, LO(l).DrawIdx); }
+static void    STDMETHODCALLTYPE h_LExecInd(CL* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 ao, ID3D12Resource* c, UINT64 co) { DoExecInd(l, s, n, a, ao, c, co, LO(l).ExecInd); }
+static void    STDMETHODCALLTYPE h_LDispatch(CL* l, UINT x, UINT y, UINT z) { DoDispatch(l, x, y, z, LO(l).Dispatch); }
+static void    STDMETHODCALLTYPE h_LMesh(CL* l, UINT x, UINT y, UINT z) { DoMesh(l, x, y, z, LO(l).Mesh); }
+
 static HRESULT STDMETHODCALLTYPE h_CCL(ID3D12Device* d, UINT mask, D3D12_COMMAND_LIST_TYPE t, ID3D12CommandAllocator* al,
                                       ID3D12PipelineState* p, REFIID riid, void** pp)
 {
@@ -1361,7 +1480,7 @@ static HRESULT STDMETHODCALLTYPE h_CCL(ID3D12Device* d, UINT mask, D3D12_COMMAND
             if (!SkipSet(cl) && a->state != 2)
             {
                 r = RealOf(p, true);
-                if (r) LO(cl).SetPSO(cl, r);
+                if (r) cl->SetPipelineState(r);
             }
             cl->Release();
         }
@@ -1369,12 +1488,47 @@ static HRESULT STDMETHODCALLTYPE h_CCL(ID3D12Device* d, UINT mask, D3D12_COMMAND
     return hr;
 }
 
-// Hooks every command list vtable the device hands out (direct, bundle, compute).
+template <class PFN>
+static bool HookListMethod(void** vt, int idx, void* targets[MAX_CL_HOOKS], PFN origs[MAX_CL_HOOKS], int& count,
+                           void* const detours[MAX_CL_HOOKS], void* vtDet, PFN* vtOrigSlot, int& codeHooks, int& vtHooks)
+{
+    void* target = vt[idx];
+    if (!target) return true;
+    for (int i = 0; i < count; ++i)
+        if (targets[i] == target) return true;   // already code-hooked across vtables
+    if (count < MAX_CL_HOOKS)
+    {
+        if (GpHookCode(target, detours[count], (void**)&origs[count]))
+        {
+            targets[count] = target;
+            ++count;
+            ++codeHooks;
+            return true;
+        }
+    }
+    void* orig = NULL;
+    *vtOrigSlot = (PFN)target;
+    if (GpPatchSlot(vt, idx, vtDet, &orig)) { ++vtHooks; return true; }
+    return false;
+}
+
+// Hooks every command list vtable the device hands out (direct, bundle, compute, CreateCommandList1).
 static bool AsyncInstall(ID3D12Device* dev)
 {
-    void* vts[4] = {};
-    bool mesh[4] = {};
+    void* vts[MAX_CL_HOOKS] = {};
+    bool mesh[MAX_CL_HOOKS] = {};
     int nvt = 0;
+    auto addList = [&](ID3D12GraphicsCommandList* l)
+    {
+        void* vt = *(void**)l;
+        for (int i = 0; i < nvt; ++i) if (vts[i] == vt) return;
+        if (nvt < MAX_CL_HOOKS)
+        {
+            ID3D12GraphicsCommandList6* l6 = NULL;
+            if (SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l6)))) { mesh[nvt] = true; l6->Release(); }
+            vts[nvt++] = vt;
+        }
+    };
     D3D12_COMMAND_LIST_TYPE types[3] = { D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_BUNDLE, D3D12_COMMAND_LIST_TYPE_COMPUTE };
     for (auto t : types)
     {
@@ -1382,49 +1536,60 @@ static bool AsyncInstall(ID3D12Device* dev)
         if (SUCCEEDED(dev->CreateCommandAllocator(t, IID_PPV_ARGS(&al))) &&
             SUCCEEDED(dev->CreateCommandList(0, t, al, NULL, IID_PPV_ARGS(&l))) && l)
         {
-            void* vt = *(void**)l;
-            bool have = false;
-            for (int i = 0; i < nvt; ++i) have |= vts[i] == vt;
-            if (!have && nvt < 4)
-            {
-                ID3D12GraphicsCommandList6* l6 = NULL;
-                if (SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l6)))) { mesh[nvt] = true; l6->Release(); }
-                vts[nvt++] = vt;
-            }
+            addList(l);
             l->Close();
         }
         if (l) l->Release();
         if (al) al->Release();
     }
+    ID3D12Device4* dev4 = NULL;
+    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dev4))) && dev4)
+    {
+        for (auto t : types)
+        {
+            ID3D12GraphicsCommandList* l = NULL;
+            if (SUCCEEDED(dev4->CreateCommandList1(0, t, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&l))) && l)
+            {
+                addList(l);
+                l->Release();
+            }
+        }
+        dev4->Release();
+    }
     if (!nvt) { PLOG("SHADERS: couldn't make a command list - stand-ins stay off"); return false; }
+    int codeHooks = 0, vtHooks = 0;
     for (int i = 0; i < nvt; ++i)
     {
         void** vt = (void**)vts[i];
         ListOrig& o = s_lo[i];
         o.vt = vt;
-        struct { int idx; void* det; void** orig; } s[] = {
-            { VT_L_Close, (void*)h_LClose, (void**)&o.Close }, { VT_L_Reset, (void*)h_LReset, (void**)&o.Reset },
-            { VT_L_ClearState, (void*)h_LClearState, (void**)&o.ClearState },
-            { VT_L_DrawInstanced, (void*)h_LDraw, (void**)&o.Draw }, { VT_L_DrawIndexedInstanced, (void*)h_LDrawIdx, (void**)&o.DrawIdx },
-            { VT_L_SetPipelineState, (void*)h_LSetPSO, (void**)&o.SetPSO }, { VT_L_ExecuteIndirect, (void*)h_LExecInd, (void**)&o.ExecInd },
-            { VT_L_DispatchMesh, (void*)h_LMesh, (void**)&o.Mesh },
-            { s_asyncCompute ? VT_L_Dispatch : -1, (void*)h_LDispatch, (void**)&o.Dispatch },
-        };
-        // the originals first, so a detour never runs without its original
-        for (auto& x : s) if (x.idx >= 0 && (x.idx != VT_L_DispatchMesh || mesh[i])) *x.orig = vt[x.idx];
         InterlockedExchange(&s_nlo, i + 1);
-        for (auto& x : s)
-        {
-            if (x.idx < 0 || (x.idx == VT_L_DispatchMesh && !mesh[i])) continue;
-            void* orig = NULL;
-            if (!GpPatchSlot(vt, x.idx, x.det, &orig)) { PLOG("SHADERS: couldn't hook the command lists - stand-ins stay off"); return false; }
-        }
+        bool ok = true;
+        ok &= HookListMethod(vt, VT_L_Close, s_tClose, o_mClose, s_nClose, DET_CLOSE, (void*)h_LClose, &o.Close, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_Reset, s_tReset, o_mReset, s_nReset, DET_RESET, (void*)h_LReset, &o.Reset, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_ClearState, s_tClear, o_mClear, s_nClear, DET_CLEAR, (void*)h_LClearState, &o.ClearState, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_DrawInstanced, s_tDraw, o_mDraw, s_nDraw, DET_DRAW, (void*)h_LDraw, &o.Draw, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_DrawIndexedInstanced, s_tDrawIdx, o_mDrawIdx, s_nDrawIdx, DET_DRAWIDX, (void*)h_LDrawIdx, &o.DrawIdx, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_SetPipelineState, s_tSetPSO, o_mSetPSO, s_nSetPSO, DET_SETPSO, (void*)h_LSetPSO, &o.SetPSO, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_ExecuteIndirect, s_tExecInd, o_mExecInd, s_nExecInd, DET_EXECIND, (void*)h_LExecInd, &o.ExecInd, codeHooks, vtHooks);
+        if (mesh[i])
+            ok &= HookListMethod(vt, VT_L_DispatchMesh, s_tMesh, o_mMesh, s_nMesh, DET_MESH, (void*)h_LMesh, &o.Mesh, codeHooks, vtHooks);
+        if (s_asyncCompute)
+            ok &= HookListMethod(vt, VT_L_Dispatch, s_tDispatch, o_mDispatch, s_nDispatch, DET_DISPATCH, (void*)h_LDispatch, &o.Dispatch, codeHooks, vtHooks);
+        if (!ok) { PLOG("SHADERS: couldn't hook the command lists - stand-ins stay off"); return false; }
     }
-    void* dorig = NULL;
-    o_CCL = (PFN_CCL)(*(void***)dev)[VT_CreateCommandList];
-    if (!GpPatchSlot(*(void***)dev, VT_CreateCommandList, (void*)h_CCL, &dorig)) return false;
-    PLOG("SHADERS: stand-in pipelines ON%s - %d command list type%s hooked, %d compile threads",
-         s_asyncCompute ? " (compute too)" : "", nvt, nvt == 1 ? "" : "s", s_asyncThreads);
+    void* cclTarget = (*(void***)dev)[VT_CreateCommandList];
+    bool cclCode = GpHookCode(cclTarget, (void*)h_CCL, (void**)&o_CCL);
+    if (cclCode) { ++codeHooks; }
+    else
+    {
+        void* dorig = NULL;
+        o_CCL = (PFN_CCL)cclTarget;
+        if (!GpPatchSlot(*(void***)dev, VT_CreateCommandList, (void*)h_CCL, &dorig)) return false;
+        ++vtHooks;
+    }
+    PLOG("SHADERS: stand-in pipelines ON%s - %d command list type%s hooked (%d code, %d vtable), %d compile threads",
+         s_asyncCompute ? " (compute too)" : "", nvt, nvt == 1 ? "" : "s", codeHooks, vtHooks, s_asyncThreads);
     return true;
 }
 
@@ -2608,13 +2773,13 @@ static void AheadLearnCompute(const std::string& key, const BYTE* cs, size_t csL
         UINT type = *(const UINT*)&key[q];
         UINT32 len = *(const UINT32*)&key[q + 4];
         if (q + 8 + len > key.size()) return;
-        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { csStart = q; csEnd = q + 8 + len; }
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS && len >= 20 && *(const UINT32*)&key[q + 8 + 16]) { csStart = q; csEnd = q + 8 + len; }
         else if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE && len == 8)
             rsHash = *(const UINT64*)&key[q + 8];
-        else if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS ||
-                 type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS ||
-                 type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS ||
-                 type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS)
+        else if ((type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS ||
+                  type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS ||
+                  type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS ||
+                  type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS) && len >= 20 && *(const UINT32*)&key[q + 8 + 16])
             return;   // graphics pipeline, not compute
         q += 8 + len;
     }

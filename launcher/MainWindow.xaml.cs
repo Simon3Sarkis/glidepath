@@ -56,7 +56,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _precompile = new PrecompileService(_paths);
         _covers = new CoverService(_paths, () => _settings.Current.SteamGridDbKey);
         _updates = new UpdateService(_paths);
-        foreach (var chip in new[] { FilterDx12, FilterInstalled, FilterAll, FilterHidden })
+        foreach (var chip in new[] { FilterDx12, FilterInstalled, FilterHidden })
             chip.IsChecked = (string)chip.Tag == _settings.Current.LibraryFilter;
         if (FilterBar.Children.OfType<RadioButton>().All(c => c.IsChecked != true)) FilterDx12.IsChecked = true;
         ChkAdvanced.IsChecked = _settings.Current.ShowAdvanced;
@@ -131,25 +131,27 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var again = _games.FirstOrDefault(g => g.Id == keep);
             if (again != null) ShowGame(again, askToSave: false);
         }
-        foreach (var g in _games) _ = _covers.LoadAsync(g);
+        foreach (var g in _games.Where(IsDx12Visible)) _ = _covers.LoadAsync(g);
     }
+
+    static bool IsDx12Visible(GameEntry g) => g.IsDx12 || g.IsInstalled || g.HasProfile;
 
     void RefreshLibraryHeader()
     {
         int installed = _games.Count(g => g.IsInstalled);
         int updates = _games.Count(g => g.Install == InstallState.UpdateAvailable);
-        int dx12 = _games.Count(g => !g.IsHidden && (g.IsDx12 || g.IsInstalled || g.HasProfile));
-        TxtLibrarySub.Text = _games.Count == 0 ? "No games found."
-            : $"{_games.Count} {(_games.Count == 1 ? "game" : "games")} found · {dx12} use DirectX 12 · Glidepath installed in {installed}";
+        int totalDx12 = _games.Count(IsDx12Visible);
+        int dx12 = _games.Count(g => !g.IsHidden && IsDx12Visible(g));
+        TxtLibrarySub.Text = totalDx12 == 0 ? "No DirectX 12 games found."
+            : $"{dx12} DirectX 12 {(dx12 == 1 ? "game" : "games")} · Glidepath installed in {installed}";
         FilterDx12.Content = $"DirectX 12 ({dx12})";
         FilterInstalled.Content = $"Glidepath installed ({_games.Count(g => g.IsInstalled && !g.IsHidden)})";
-        FilterAll.Content = $"All games ({_games.Count(g => !g.IsHidden)})";
-        int hiddenCount = _games.Count(g => g.IsHidden);
+        int hiddenCount = _games.Count(g => g.IsHidden && IsDx12Visible(g));
         FilterHidden.Content = $"Hidden ({hiddenCount})";
         FilterHidden.Visibility = hiddenCount > 0 || FilterHidden.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         BtnUpdateAll.Visibility = updates > 0 ? Visibility.Visible : Visibility.Collapsed;
         TxtUpdateAll.Text = updates == 1 ? "Update 1 game" : $"Update {updates} games";
-        EmptyLibrary.Visibility = _games.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyLibrary.Visibility = totalDx12 == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void ApplyFilter()
@@ -159,10 +161,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         string filter = FilterBar.Children.OfType<RadioButton>().FirstOrDefault(c => c.IsChecked == true)?.Tag as string ?? "dx12";
         IEnumerable<GameEntry> shown = filter switch
         {
-            "hidden" => _games.Where(g => g.IsHidden),
+            "hidden" => _games.Where(g => g.IsHidden && IsDx12Visible(g)),
             "installed" => _games.Where(g => !g.IsHidden && g.IsInstalled),
-            "all" => _games.Where(g => !g.IsHidden),
-            _ => _games.Where(g => !g.IsHidden && (g.IsDx12 || g.IsInstalled || g.HasProfile)),
+            _ => _games.Where(g => !g.IsHidden && IsDx12Visible(g)),
         };
         // ready-made setups and installed games first, then the rest by name
         shown = shown.OrderByDescending(g => g.IsInstalled || g.HasProfile).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase);
@@ -171,7 +172,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                                g.EngineText.Contains(q, StringComparison.CurrentCultureIgnoreCase) ||
                                g.Store.Contains(q, StringComparison.CurrentCultureIgnoreCase)).ToList();
         GameGrid.ItemsSource = list;
-        if (_games.Count > 0 && list.Count == 0)
+        int totalDx12 = _games.Count(IsDx12Visible);
+        if (totalDx12 > 0 && list.Count == 0 && q.Length > 0)
         {
             EmptyLibrary.Visibility = Visibility.Visible;
             TxtEmptyTitle.Text = $"No games match “{q}”";
@@ -179,7 +181,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         else
         {
             EmptyLibrary.Visibility = !_scanning && list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            TxtEmptyTitle.Text = _games.Count == 0 ? "No games found" : "No games in this list";
+            TxtEmptyTitle.Text = totalDx12 == 0 ? "No DirectX 12 games found" : "No games in this list";
         }
     }
 
