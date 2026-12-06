@@ -141,9 +141,9 @@ static const RUNTIME_FUNCTION* FuncOf(const Mod& m, UINT64 pc)
 // ----------------------------------------------------------------------------
 // Samples
 // ----------------------------------------------------------------------------
-static const int MAX_FRAMES = 28;
+static const int MAX_FRAMES = 64;   // 0.6.8: was 28 - Unreal's game thread is often deeper, and a cut-off walk never reaches the thread's root
 static const int MAX_THREADS = 8;   // auto mode uses up to 5 of them
-static const int RING = 12288;   // ~4 s at 1000 Hz x 3 threads
+static const int RING = 12288;   // ~4 s at 1000 Hz x 3 threads (6.6 MB)
 
 struct Sample { LONGLONG qpc; DWORD tid; BYTE n; UINT64 pc[MAX_FRAMES]; };
 static Sample* s_ring;
@@ -152,6 +152,7 @@ static LONG64  s_written;
 struct Tracked { DWORD tid; HANDLE h; char name[64]; bool byName; };
 static Tracked s_threads[MAX_THREADS];
 static int     s_nThreads;
+static int     s_topSelf = 8, s_topStack = 24;   // [Diagnostics] TopSelf / TopStack
 
 // Walks the paused thread's stack into `out`. No locks, no allocation.
 static int Walk(CONTEXT* c, UINT64* out)
@@ -185,9 +186,8 @@ static int Walk(CONTEXT* c, UINT64* out)
 static LONG s_dropSuspend, s_dropContext, s_dropEmpty;   // samples lost, by why (in each report)
 static DWORD s_lastCtxError;
 
-static void SampleThread(int t)
+static void SampleHandle(HANDLE h, DWORD tid)
 {
-    HANDLE h = s_threads[t].h;
     if (SuspendThread(h) == (DWORD)-1) { ++s_dropSuspend; return; }
     CONTEXT c = {};
     c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
@@ -197,9 +197,10 @@ static void SampleThread(int t)
     else { ++s_dropContext; s_lastCtxError = GetLastError(); }
     ResumeThread(h);
     LARGE_INTEGER q; QueryPerformanceCounter(&q);
-    s->qpc = q.QuadPart; s->tid = s_threads[t].tid;
+    s->qpc = q.QuadPart; s->tid = tid;
     if (s->n) s_written++;
 }
+static void SampleThread(int t) { SampleHandle(s_threads[t].h, s_threads[t].tid); }
 
 // ----------------------------------------------------------------------------
 // Finding the game's threads by name
@@ -251,6 +252,67 @@ static void Track(DWORD tid, HANDLE h, bool byName)
     ThreadName(h, tid, t.name, sizeof(t.name));
     s_names2[tid] = t.name;
     SLOG("HITCHREC: sampling %s", t.name);
+}
+
+// GLIDEPATH 0.6.8: who holds the process heap's lock. The graphics driver's shader compiler, overlays and parts
+// of a game all allocate from the process heap, and its lock is one critical section: in Black Myth: Wukong the
+// RHI thread waited for it 30-80% of each frame while ray-tracing shaders compiled (2026-12-06). Each tick notes
+// the lock's owner; an owner that is not one of the sampled threads is sampled then and there, so its stack list
+// is "what it does while it holds the lock". The lock is found by taking it: the heap's header points at a
+// critical section that this thread then owns - no fixed offsets.
+struct HeapOwn { LONGLONG qpc; DWORD tid; };
+static const int HRING = 8192;
+static HeapOwn s_hring[HRING];
+static LONG64  s_hwritten;
+static RTL_CRITICAL_SECTION* s_heapLock;
+static std::unordered_map<DWORD, HANDLE> s_ownerHandles;   // sampler thread only
+
+static RTL_CRITICAL_SECTION* FindHeapLock()
+{
+    HANDLE heap = GetProcessHeap();
+    DWORD me = GetCurrentThreadId();
+    RTL_CRITICAL_SECTION* found = NULL;
+    if (!HeapLock(heap)) return NULL;
+    __try
+    {
+        const UINT64* p = (const UINT64*)heap;
+        for (int i = 0; i < 0x100 && !found; ++i)
+        {
+            UINT64 v = p[i];
+            if (v < 0x10000 || (v & 7) || v >= 0x7FFFFFFF0000ull) continue;
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery((LPCVOID)v, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & 0xFF) != PAGE_READWRITE) continue;
+            if ((UINT64)mbi.BaseAddress + mbi.RegionSize < v + sizeof(RTL_CRITICAL_SECTION)) continue;
+            RTL_CRITICAL_SECTION* cs = (RTL_CRITICAL_SECTION*)v;
+            if ((DWORD)(ULONG_PTR)cs->OwningThread == me && cs->RecursionCount == 1) found = cs;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { found = NULL; }
+    HeapUnlock(heap);
+    if (found && (DWORD)(ULONG_PTR)found->OwningThread == me) found = NULL;   // not the heap's lock after all
+    return found;
+}
+
+static void NoteHeapOwner(LONGLONG qpc)
+{
+    DWORD tid = (DWORD)(ULONG_PTR)s_heapLock->OwningThread;
+    HeapOwn& o = s_hring[s_hwritten % HRING];
+    o.qpc = qpc; o.tid = tid; ++s_hwritten;
+    if (!tid || tid == GetCurrentThreadId()) return;
+    for (int t = 0; t < s_nThreads; ++t) if (s_threads[t].tid == tid) return;   // sampled this tick already
+    auto it = s_ownerHandles.find(tid);
+    if (it == s_ownerHandles.end())
+    {
+        if (s_ownerHandles.size() >= 48) return;
+        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        it = s_ownerHandles.emplace(tid, h).first;
+        if (h)
+        {
+            char name[64]; ThreadName(h, tid, name, sizeof(name));
+            s_names2[tid] = std::string(name) + " [sampled only while it held the heap lock]";
+        }
+    }
+    if (it->second) SampleHandle(it->second, tid);
 }
 
 // Auto: the frame thread plus the busiest threads of the last 2 s (at least 10% of a core each).
@@ -424,6 +486,29 @@ static void Report(const Request& r)
     ++s_reports;
     fprintf(f, "\nHITCH %.1f ms at %.1f ms (frame plus 10 ms before it) | samples lost so far: suspend %ld, context %ld (error %lu), empty %ld\n",
             r.dur * 1000.0 / s_freq, r.atMs, s_dropSuspend, s_dropContext, s_lastCtxError, s_dropEmpty);
+    if (s_heapLock)
+    {
+        std::unordered_map<DWORD, int> own; int checks = 0, held = 0;
+        LONG64 hl = s_hwritten, hf = hl > HRING ? hl - HRING : 0;
+        for (LONG64 i = hl - 1; i >= hf; --i)
+        {
+            const HeapOwn& o = s_hring[i % HRING];
+            if (o.qpc < from) break;
+            if (o.qpc > to) continue;
+            ++checks;
+            if (o.tid) { ++held; own[o.tid]++; }
+        }
+        std::vector<std::pair<DWORD, int>> v(own.begin(), own.end());
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+        fprintf(f, "  heap lock: held in %d of %d checks", held, checks);
+        for (size_t i = 0; i < v.size() && i < 8; ++i)
+        {
+            auto nm = s_names2.find(v[i].first);
+            if (nm != s_names2.end()) fprintf(f, "%s %s x%d", i ? "," : " | by", nm->second.c_str(), v[i].second);
+            else fprintf(f, "%s thread %lu x%d", i ? "," : " | by", v[i].first, v[i].second);
+        }
+        fprintf(f, "\n");
+    }
     LONG64 last = s_written;
     LONG64 first = last > RING ? last - RING : 0;
     // every thread with samples in the window (auto mode can change threads between reports)
@@ -462,10 +547,45 @@ static void Report(const Request& r)
             for (size_t i = 0; i < v.size() && i < k; ++i) fprintf(f, " %s x%d%s", v[i].first.c_str(), v[i].second, i + 1 < std::min(k, v.size()) ? " |" : "");
             fprintf(f, "\n");
         };
-        top(self, "self", 8);
-        top(incl, "stack", 24);
+        top(self, "self", (size_t)s_topSelf);
+        top(incl, "stack", (size_t)s_topStack);
     }
     fclose(f);
+}
+
+// GLIDEPATH 0.6.8: once, 90 s in - the largest blocks of committed private read-write memory (one VirtualAlloc
+// each), by size. A runtime's big fixed blocks show here: Black Myth: Wukong hands Mono its nursery through Unreal's
+// allocator as nursery + alignment + 16 bytes, so its default 16 MB nursery is a 32832 KB block and a 64 MB one
+// (console variable USharp.Mono.GCParams) a 131136 KB block.
+static void LogBigRegions()
+{
+    struct Blk { UINT64 base, size; };
+    static Blk top[20]; int n = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    UINT64 curBase = 0, curSize = 0;
+    auto flush = [&]()
+    {
+        if (curSize < (24ull << 20) || (void*)curBase == (void*)s_ring) return;
+        int i = n < 20 ? n++ : 19;
+        if (i == 19 && n == 20 && top[19].size >= curSize) return;
+        top[i] = { curBase, curSize };
+        for (; i > 0 && top[i - 1].size < top[i].size; --i) std::swap(top[i - 1], top[i]);
+    };
+    for (UINT64 a = 0x10000; a < 0x7FFFFFFE0000ull && VirtualQuery((LPCVOID)a, &mbi, sizeof(mbi)) == sizeof(mbi); a = (UINT64)mbi.BaseAddress + mbi.RegionSize)
+    {
+        bool want = mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE;
+        if (want && (UINT64)mbi.AllocationBase == curBase) { curSize += mbi.RegionSize; continue; }
+        flush();
+        curBase = want ? (UINT64)mbi.AllocationBase : 0; curSize = want ? mbi.RegionSize : 0;
+    }
+    flush();
+    char line[1200]; size_t w = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        int k = _snprintf_s(line + w, sizeof(line) - w, _TRUNCATE, "%s%llu KB", i ? ", " : "", (unsigned long long)(top[i].size >> 10));
+        if (k > 0) w += k;
+    }
+    SLOG("MEMMAP: the %d largest private read-write blocks of 24 MB or more: %s", n, n ? line : "none");
 }
 
 static DWORD WINAPI SamplerThread(LPVOID)
@@ -476,6 +596,8 @@ static DWORD WINAPI SamplerThread(LPVOID)
     LONGLONG period = 10000000ll / s_hz;   // 100 ns units
     LARGE_INTEGER q; QueryPerformanceCounter(&q);
     LONGLONG lastScan = 0;
+    s_heapLock = FindHeapLock();
+    SLOG(s_heapLock ? "HITCHREC: the process heap's lock found - each report says who held it" : "HITCHREC: the process heap's lock not found (not a classic heap) - no owner lines");
     for (;;)
     {
         QueryPerformanceCounter(&q);
@@ -486,8 +608,12 @@ static DWORD WINAPI SamplerThread(LPVOID)
             BuildModules();
             if (s_nThreads < MAX_THREADS) FindThreads();   // until every configured thread is found (new ones keep appearing)
             if (s_auto) AutoPick(secs);
+            static LONGLONG first = 0; static bool mapped = false;
+            if (!first) first = q.QuadPart;
+            if (!mapped && q.QuadPart - first > s_freq * 90) { mapped = true; LogBigRegions(); }
         }
         for (int t = 0; t < s_nThreads; ++t) SampleThread(t);
+        if (s_heapLock) NoteHeapOwner(q.QuadPart);
         static LONGLONG lastTest = 0;
         if (s_testEverySec && q.QuadPart - lastTest > s_freq * s_testEverySec)
         {
@@ -520,6 +646,9 @@ void SamplerInit(const char* ini, const char* dir)
 {
     s_on = GetPrivateProfileIntA("Diagnostics", "HitchRecorder", 0, ini) ? 1 : 0;
     s_hz = GetPrivateProfileIntA("Diagnostics", "SampleHz", 1000, ini);
+    // GLIDEPATH 0.6.8: how many functions each thread's lines list (more = a hitch can be added up by library)
+    s_topSelf = GetPrivateProfileIntA("Diagnostics", "TopSelf", 8, ini); if (s_topSelf < 1) s_topSelf = 1;
+    s_topStack = GetPrivateProfileIntA("Diagnostics", "TopStack", 24, ini); if (s_topStack < 1) s_topStack = 1;
     if (s_hz < 100 || s_hz > 4000) s_hz = 1000;
     s_testEverySec = GetPrivateProfileIntA("Diagnostics", "TestReportEverySec", 0, ini);
     GetPrivateProfileStringA("Diagnostics", "Threads", "GameThread,RenderThread,RHIThread", s_names, sizeof(s_names), ini);

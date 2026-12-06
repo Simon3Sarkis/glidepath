@@ -90,6 +90,21 @@ public static class SettingCatalog
             "With this on, those requests come from Glidepath's already-resident blocks and their residency calls " +
             "are skipped, cutting streaming hitches. Turn it off if the game runs short of video memory.",
             SettingKind.Toggle, "0"),
+        new(GMemory, "Fix", "CacheDisplayModes", "Keep the screen's mode list",
+            "Some games (Black Myth: Wukong) ask Windows for every display mode of the screen while you play, " +
+            "which can hold a frame up for up to a few hundred milliseconds.\n\n" +
+            "With this on, Glidepath reads the mode lists once in the background and answers from memory; when a " +
+            "screen is plugged in or its mode changes, it reads them again. 'Measure only' just counts those calls " +
+            "and their time in the log (DISPLAY lines). Read at launch.",
+            SettingKind.Choice, "0",
+            Options: new[] { new SettingOption("0", "Off"), new SettingOption("1", "On"), new SettingOption("2", "Measure only") }),
+        new(GMemory, "Fix", "CacheDeviceNames", "Keep device names",
+            "When a game refreshes its list of controllers, the Steam overlay asks every connected device (controllers, " +
+            "keyboards, mice, headsets) for its name on the game's main thread. Each device takes a few milliseconds " +
+            "to answer, so with many devices this holds a frame up for 80 ms or more (Black Myth: Wukong).\n\n" +
+            "With this on, Glidepath remembers each device's name the first time it is asked and answers from " +
+            "memory after that. A device plugged in later is asked once, like before. Read at launch.",
+            SettingKind.Toggle, "0"),
         new(GMemory, "Fix", "RaiseCopyQueue", "Faster texture uploads",
             "Gives the game's texture-upload work high priority on the graphics card, so new areas finish " +
             "loading their textures sooner.",
@@ -302,9 +317,11 @@ public static class SettingCatalog
             Options: new[] { new SettingOption("0", "Off"), new SettingOption("1", "On"), new SettingOption("2", "Detailed") }),
         new(GTrouble, "Advanced", "SafeMode", "Safe mode after crashes",
             "After two crashed launches in a row, the next launches start with Glidepath's optional and experimental parts " +
-            "off (your settings stay as they are; a copy is used). If the game still crashes twice, Glidepath stays out of " +
-            "it entirely, which tells you whether the crashes are Glidepath's at all.\n\nThe game's page in this app says " +
-            "when it happens and lets you keep those parts off or go back to normal. Changing any setting ends it too.",
+            "off (your settings stay as they are; a copy is used). After a launch of 2 minutes or more without a crash, " +
+            "they come back one launch at a time, and the part the game crashes with stays off. If the game still crashes " +
+            "twice with everything optional off, Glidepath stays out of it entirely, which tells you whether the crashes " +
+            "are Glidepath's at all.\n\nThe game's page in this app says what safe mode is trying and what it found, and " +
+            "lets you keep that off for good or go back to normal. Changing any setting ends it too.",
             SettingKind.Toggle, "1"),
         new(GTrouble, "Advanced", "Direct3D11", "Work in DirectX 11 games",
             "In DirectX 11 games Glidepath gives the frame rate cap, frame times and benchmarks, the stats panel and the " +

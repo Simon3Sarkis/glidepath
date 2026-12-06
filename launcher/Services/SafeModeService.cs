@@ -10,18 +10,26 @@ namespace GlidepathManager.Services;
 /// optional and experimental parts off (level 1); two more and it stays out of the game (level 2). The state is
 /// glidepath_safemode.txt next to glidepath.ini, one section per game exe. Safe mode ends when glidepath.ini
 /// changes or Level is set back to 0.
+/// 0.6.8: level 1 then turns the parts back on one launch at a time (Testing) and names the one whose launch
+/// crashed (Found, with its settings in FoundKeys).
 /// </summary>
 public static class SafeModeService
 {
-    public record State(string Exe, int Level, string Reason, string Since);
+    public record State(string Exe, int Level, string Reason, string Since, string Testing, string Found,
+                        (string Section, string Key, string Value)[] FoundKeys)
+    {
+        /// <summary>Safe mode found the part that crashes (and is running with only that part off).</summary>
+        public bool HasFound => Level == 1 && FoundKeys.Length > 0 && Testing.Length == 0;
+    }
 
-    /// <summary>What level 1 turns off - the same list as safemode.cpp's OVERRIDES.</summary>
+    /// <summary>What level 1 turns off - the same settings as safemode.cpp's GROUPS.</summary>
     public static readonly (string Section, string Key, string Value)[] Overrides =
     {
         ("Shaders", "Async", "0"), ("Shaders", "AsyncCompute", "0"), ("Shaders", "Ahead", "0"),
         ("Shaders", "AheadCompute", "0"), ("Shaders", "Scout", "0"),
         ("Fix", "SuballocateRenderTargets", "0"), ("Fix", "SuballocateNotResident", "0"),
         ("Fix", "ZeroedGpuWrittenTextures", "0"), ("Fix", "RenderTargetsNotZeroed", "0"), ("Fix", "SuballocateZeroed", "0"),
+        ("Fix", "DeferVirtualFree", "0"), ("Fix", "AdjustVramReport", "0"), ("Fix", "CacheDisplayModes", "0"), ("Fix", "CacheDeviceNames", "0"), ("Environment", "Enabled", "0"),
         ("Advanced", "SuballocateGpuWrittenTextures", "0"), ("Advanced", "RaiseDirectQueue", "0"),
         ("Advanced", "CacheCores", "0"), ("Advanced", "LoadD3D12Early", "0"),
         ("Advanced", "DebugLayer", "0"), ("Advanced", "FakeVramMB", "0"),
@@ -34,6 +42,19 @@ public static class SafeModeService
     public static string StatePath(GameEntry g) =>
         Path.Combine(Path.GetDirectoryName(IniService.IniPath(g)) ?? g.BinDir, "glidepath_safemode.txt");
 
+    /// <summary>"Fix:ZeroedGpuWrittenTextures=0;Shaders:Async=0" (safemode.cpp's FoundKeys) as settings.</summary>
+    static (string, string, string)[] ParseKeys(string s)
+    {
+        var list = new List<(string, string, string)>();
+        foreach (var part in s.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int colon = part.IndexOf(':'), eq = part.IndexOf('=');
+            if (colon <= 0 || eq <= colon + 1) continue;
+            list.Add((part[..colon], part[(colon + 1)..eq], part[(eq + 1)..]));
+        }
+        return list.ToArray();
+    }
+
     /// <summary>The game's safe mode, if any exe of it is in safe mode now; null when all is normal.</summary>
     public static State? Get(GameEntry g)
     {
@@ -41,11 +62,12 @@ public static class SafeModeService
         if (!File.Exists(path)) return null;
         State? worst = null;
         string? sec = null;
-        int level = 0; string reason = "", since = "";
+        int level = 0; string reason = "", since = "", testing = "", found = "", keys = "";
         void Flush()
         {
-            if (sec != null && level > 0 && (worst == null || level > worst.Level)) worst = new State(sec, level, reason, since);
-            level = 0; reason = ""; since = "";
+            if (sec != null && level > 0 && (worst == null || level > worst.Level))
+                worst = new State(sec, level, reason, since, testing, found, ParseKeys(keys));
+            level = 0; reason = ""; since = ""; testing = ""; found = ""; keys = "";
         }
         try
         {
@@ -59,6 +81,9 @@ public static class SafeModeService
                 if (k.Equals("Level", StringComparison.OrdinalIgnoreCase)) int.TryParse(v, out level);
                 else if (k.Equals("Reason", StringComparison.OrdinalIgnoreCase)) reason = v;
                 else if (k.Equals("Since", StringComparison.OrdinalIgnoreCase)) since = v;
+                else if (k.Equals("Testing", StringComparison.OrdinalIgnoreCase)) testing = v;
+                else if (k.Equals("Found", StringComparison.OrdinalIgnoreCase)) found = v;
+                else if (k.Equals("FoundKeys", StringComparison.OrdinalIgnoreCase)) keys = v;
             }
             Flush();
         }
@@ -76,8 +101,7 @@ public static class SafeModeService
         string path = StatePath(g);
         WritePrivateProfileString(exe, "Level", "0", path);
         WritePrivateProfileString(exe, "Crashes", "0", path);
-        WritePrivateProfileString(exe, "Reason", null, path);
-        WritePrivateProfileString(exe, "Since", null, path);
-        WritePrivateProfileString(exe, "IniStamp", null, path);
+        foreach (var k in new[] { "Reason", "Since", "IniStamp", "Step", "Kept", "Blamed", "Testing", "Found", "FoundKeys" })
+            WritePrivateProfileString(exe, k, null, path);
     }
 }

@@ -28,6 +28,17 @@ public static class OptimizerService
         return SettingCatalog.Find(section, key)?.Default ?? "";
     }
 
+    /// <summary>Optional parts that have crashed or glitched some game: Optimize suggests them, never sets them.</summary>
+    static readonly (string Section, string Key)[] Experimental =
+    {
+        ("Shaders", "Async"), ("Shaders", "AsyncCompute"),
+        ("Fix", "ZeroedGpuWrittenTextures"), ("Fix", "SuballocateRenderTargets"), ("Fix", "RenderTargetsNotZeroed"),
+        ("Fix", "SuballocateNotResident"), ("Fix", "DeferVirtualFree"), ("Advanced", "SuballocateGpuWrittenTextures"),
+    };
+
+    static bool IsExperimental(string section, string key) =>
+        Experimental.Any(e => e.Section.Equals(section, StringComparison.OrdinalIgnoreCase) && e.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+
     public static OptimizePlan Plan(GameEntry g, HardwareInfo hw, Dictionary<string, string> ini, StutterReport? report, LogSummary? log)
     {
         var plan = new OptimizePlan();
@@ -102,16 +113,24 @@ public static class OptimizerService
         if (report is { HasData: true })
         {
             plan.UsedSession = true;
-            // a game with a tested setup keeps its memory-pool settings: those changes stay suggestions
+            // a game with a tested setup keeps its memory-pool settings: those changes stay suggestions.
+            // Every game: experimental parts are never switched on automatically - each has crashed or
+            // glitched some game (ZeroedGpuWrittenTextures crashed Alan Wake 2), so the player tries them
+            // one at a time.
             var held = new List<SettingChange>();
+            var experimental = new List<SettingChange>();
             foreach (var c in report.AllChanges)
             {
-                if (g.HasProfile && c.Section.Equals("Fix", StringComparison.OrdinalIgnoreCase) && !c.Key.Equals("Suballocate", StringComparison.OrdinalIgnoreCase))
+                if (c.Value != "0" && IsExperimental(c.Section, c.Key))
+                    experimental.Add(c);
+                else if (g.HasProfile && c.Section.Equals("Fix", StringComparison.OrdinalIgnoreCase) && !c.Key.Equals("Suballocate", StringComparison.OrdinalIgnoreCase))
                     held.Add(c);
                 else Want(c.Section, c.Key, c.Value, c.Reason);
             }
             if (held.Count > 0)
                 plan.Tips.Add($"This game has a tested setup, so these were left for you to try (and compare with the A/B test): {string.Join(", ", held.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Last session › Why it stuttered.");
+            if (experimental.Count > 0)
+                plan.Tips.Add($"Experimental, so left for you to try one at a time (turn it off again if the game crashes or shows glitches): {string.Join(", ", experimental.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Last session › Why it stuttered.");
             if (log != null && log.VramBudgetMB > 0 && log.MaxVramMB >= log.VramBudgetMB * 0.9)
                 plan.Tips.Add($"The game used {log.MaxVramMB / 1024.0:F1} of {log.VramBudgetMB / 1024.0:F1} GB of video memory. Lower texture quality one step in the game's settings.");
             if (log != null && log.MaxSystemRamSpillMB >= 1024 && log.VramBudgetMB > 0 && log.MaxVramMB >= log.VramBudgetMB * 0.8)

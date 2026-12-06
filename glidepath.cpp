@@ -118,6 +118,8 @@ extern "C" BOOL  GP_PlaySoundA(LPCSTR, HMODULE, DWORD);
 #define PlaySoundA              GP_PlaySoundA
 void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN);   // ue5.cpp
 static char g_ueSummary[512] = "";   // what UeApplyEngineIni did (DllMain), logged by InitThread
+void EnvApply(const char* ini, const char* dir, char* summary, size_t summaryN);   // env.cpp (0.6.8)
+static char g_envSummary[600] = "";  // what EnvApply set (DllMain), logged by InitThread
 int  SafeModeStart(const char* dir, const char* ini, char* effIni, size_t effN, char* summary, size_t sumN);   // safemode.cpp (0.6.2)
 void SafeModeNoteExit(DWORD code);
 void SafeModeNoteGpuCrash();
@@ -129,7 +131,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.6.7";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.6.8";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -1212,6 +1214,12 @@ void PrefetchSetLog(void (*fn)(const char*, ...));                    // prefetc
 bool PrefetchInit(const char* ini, const char* dir);
 void PrefetchNoteRead(HANDLE h, ULONG length, LARGE_INTEGER* offset);
 void PrefetchNoteClose(HANDLE h);
+void DisplayCacheInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // displaycache.cpp (0.6.8)
+void DisplayCacheStatsLog();
+void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // deviceio.cpp (0.6.8)
+void DeviceIoStatsLog();
+void DriverHeapInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // driverheap.cpp (0.6.8)
+bool GpHookCode(void* target, void* detour, void** orig);
 int  PacingBenchToggle();
 void PacingBenchState(int* on, double* sec, int* limit, int* justSaved);
 void PacingNoteWindow(HWND w);
@@ -1260,6 +1268,21 @@ struct PsoAcc
 };
 static PsoAcc g_pso;
 
+// GLIDEPATH 0.6.8: a pipeline the calling thread had to wait for (30 ms or more) gets its own line: which call,
+// which thread, and for stream calls the stream's size (a compute pipeline's is a few dozen bytes, a graphics one's
+// several hundred). Wukong's worst gameplay hitch was one CreatePipelineState on the RHI thread, stuck ~230 ms in
+// the driver's shader cache while a worker compiled a ray tracing pipeline.
+static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
+{
+    double ms = Ms(Now() - t0);
+    if (ms < 30.0 || g_cfg.logging < 2) return;
+    static volatile LONG n; if (InterlockedIncrement(&n) > 200) return;
+    char name[64] = ""; PWSTR w = NULL;
+    if (p_GetThreadDescription && SUCCEEDED(p_GetThreadDescription(GetCurrentThread(), &w)) && w)
+    { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
+    if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes);
+    else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms);
+}
 static void PsoDone(LONGLONG t0)
 {
     LONGLONG d = Now() - t0;
@@ -1329,6 +1352,7 @@ static HRESULT STDMETHODCALLTYPE h_CGPS(ID3D12Device* d, const D3D12_GRAPHICS_PI
     }
     else hr = o_CGPS(d, desc, riid, pp);
     PsoDone(t0);
+    PsoSlow(t0, "CreateGraphicsPipelineState", 0);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** pp)
@@ -1354,6 +1378,7 @@ static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIP
     }
     else hr = o_CCPS(d, desc, riid, pp);
     PsoDone(t0);
+    PsoSlow(t0, "CreateComputePipelineState", 0);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** pp)
@@ -1361,6 +1386,7 @@ static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STA
     LONGLONG t0 = Now();
     HRESULT hr = PsoCreateStream(d, desc, riid, pp, o_CPS);   // GLIDEPATH: recorded, or served from the preload
     PsoDone(t0);
+    PsoSlow(t0, "CreatePipelineState", desc ? desc->SizeInBytes : 0);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CRS(ID3D12Device* d, UINT node, const void* blob, SIZE_T len, REFIID riid, void** pp)
@@ -3171,6 +3197,7 @@ struct Stats
 static Stats g_stats;   // touched by the presenting thread only
 
 static void NoteFrame(LONGLONG end, double ms);   // crash info, below
+void PsoFrame(LONGLONG end, double ms);            // GLIDEPATH 0.6.8: pso.cpp - no stand-ins while loading
 static volatile LONG g_kmtFrames;   // GLIDEPATH 0.4: 1 = frames are counted at the kernel present calls
 static void OnFrame();
 // GLIDEPATH 0.4: the kernel present calls (win32u) - every DXGI present ends in one of
@@ -3244,6 +3271,7 @@ static void OnFrame()
     double ms = Ms(ft);
     bool hitch = ms >= g_cfg.hitchMs;
     NoteFrame(now, ms);
+    PsoFrame(now, ms);
     PacingOnFrame(ms, g_sub.on != 0, g_cfg.maxFps > 0 || (g_cfg.autoCap && PacingAutoFps() > 0));
     g_stats.frames++; g_stats.frameMs += ms; if (ms > g_stats.worstMs) g_stats.worstMs = ms;
     g_stats.creates += creates; g_stats.mb += by / 1048576.0;
@@ -3325,6 +3353,8 @@ static void OnFrame()
                      "%ld paging requests with only pooled resources passed on in order (%ld signalled from the CPU)",
                     g_sub.residencySkipped, g_enqCarried, g_enqCpuSignals);
             VfStatsLog();
+            DisplayCacheStatsLog();
+            DeviceIoStatsLog();
             VramReportStatsLog();
             LONG asked = 0;
             for (int i = 0; i < 5; ++i) asked += g_sub.prioAsked[i];
@@ -6818,6 +6848,7 @@ static DWORD WINAPI InitThread(LPVOID)
     // GLIDEPATH: loaded as version.dll (proxy.cpp); the Engine.ini step ran in DllMain
     if (g_safeSummary[0]) Log("%s", g_safeSummary);
     Log("%s", g_ueSummary[0] ? g_ueSummary : "UE: (nothing done)");
+    if (g_envSummary[0]) Log("%s", g_envSummary);
     {   // GLIDEPATH: the pipeline recorder reads its file now, before the game's device exists
         char dir[MAX_PATH];
         strncpy_s(dir, sizeof(dir), g_files.iniPath, _TRUNCATE);
@@ -6870,6 +6901,9 @@ static DWORD WINAPI InitThread(LPVOID)
                    (void**)&o_KmtWait, "residency wait (D3DKMTWaitForSynchronizationObjectFromCpu)");
         HookExport("ntdll.dll", "NtTerminateProcess", (void*)h_NtTerminateProcess, (void**)&o_NtTerminateProcess,
                    "process exit (NtTerminateProcess, for safe mode)");
+        DisplayCacheInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.8: [Fix] CacheDisplayModes
+        DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
+        DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         if (prefetchHooks)   // GLIDEPATH 0.6.2: [Prefetch] notes what the game reads
         {
             HookExport("ntdll.dll", "NtReadFile", (void*)h_NtReadFile, (void**)&o_NtReadFile, "file reads (NtReadFile, for [Prefetch])");
@@ -7002,6 +7036,7 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID)
                 }
                 if (level == 1) strcpy_s(g_safeIni, sizeof(g_safeIni), eff);
                 UeApplyEngineIni(eff, g_ueSummary, sizeof(g_ueSummary));
+                EnvApply(eff, dir, g_envSummary, sizeof(g_envSummary));   // GLIDEPATH 0.6.8: [Environment]
             }
         }
         // vtable detours and resident threads: this module must never unload

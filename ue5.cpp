@@ -100,8 +100,9 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
         while (i < nSet && _stricmp(set[i].key, s.key)) ++i;
         if (i < nSet) set[i] = s; else ++nSet;
     }
-    if (removeOnly) nSet = 0;
-    else if (!nSet)
+    // removeOnly keeps the list: the game may have rewritten Engine.ini without Glidepath's marker lines (Wukong
+    // drops comments when it saves it), and then Glidepath's lines are found by key and value instead
+    if (!removeOnly && !nSet)
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: [UE.SystemSettings] is empty - Engine.ini not written"); return; }
 
     // GLIDEPATH: a ConfigFolder starting with "." is relative to the exe's folder, for
@@ -159,7 +160,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
         else oldN = 0;
         fclose(f);
     }
-    if (removeOnly && (!old || !strstr(old, MARK)))
+    if (removeOnly && !old)
     {
         free(old);
         _snprintf_s(summary, summaryN, _TRUNCATE, "UE: safe mode - no Glidepath lines in %s to take out", path);
@@ -171,7 +172,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     { free(old); _snprintf_s(summary, summaryN, _TRUNCATE, "UE: can't write %s", tmp); return; }
 
     auto writeBlock = [&]() {
-        if (!nSet) return;   // safe mode: the old block goes, nothing comes in its place
+        if (removeOnly || !nSet) return;   // safe mode: the old block goes, nothing comes in its place
         fprintf(o, "%s\r\n", MARK);
         for (int i = 0; i < nSet; ++i) fprintf(o, "%s=%s\r\n", set[i].key, set[i].val);
         fprintf(o, "%s\r\n", MARK_END);
@@ -212,6 +213,16 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
                 {
                     bool ours = false;
                     for (int i = 0; i < nSet && !ours; ++i) ours = _stricmp(set[i].key, key) == 0;
+                    if (ours && removeOnly)
+                    {
+                        // a line of Glidepath's that lost its marker: taken out when it still has Glidepath's value
+                        const char* eq = strchr(t, '=');
+                        char v[160]; strncpy_s(v, sizeof(v), eq ? eq + 1 : "", _TRUNCATE); Trim(v);
+                        bool same = false;
+                        for (int i = 0; i < nSet && !same; ++i) same = !_stricmp(set[i].key, key) && !_stricmp(set[i].val, v);
+                        if (same) { ++dropped; continue; }
+                        ours = false;
+                    }
                     if (ours) { ++replaced; continue; }   // written above with Glidepath's value
                     ++kept;
                 }
@@ -219,13 +230,19 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
             fprintf(o, "%s\r\n", t);
         }
     }
-    if (!wrote && nSet)
+    if (!wrote && nSet && !removeOnly)
     {
         fprintf(o, "%s[SystemSettings]\r\n", oldN ? "\r\n" : "");
         writeBlock();
     }
     fclose(o);
     free(old);
+    if (removeOnly && !dropped)
+    {
+        DeleteFileA(tmp);
+        _snprintf_s(summary, summaryN, _TRUNCATE, "UE: safe mode - no Glidepath lines in %s to take out", path);
+        return;
+    }
 
     // replace, keeping a read-only file read-only
     DWORD attr = GetFileAttributesA(path);

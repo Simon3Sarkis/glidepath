@@ -111,6 +111,46 @@ static LONGLONG s_t0Pre;   // when the preload started (QPC)
 // GLIDEPATH 0.4: stand-in pipelines ([Shaders] Async; see below)
 static int  s_async = 0, s_asyncThreads = 4, s_asyncAutoThreads = 0, s_asyncMaxQueue = 256, s_asyncCompute = 0;
 static PFN_CPS s_aOrig;   // the game's CreatePipelineState (unhooked)
+static int s_asyncPlayThreads = 2;   // GLIDEPATH 0.6.8: stand-in compiles at once during play (0 = AsyncThreads)
+static int s_asyncBackground = 0;   // GLIDEPATH 0.6.8: 1 = stand-ins for requests from background threads too
+static volatile LONG s_aBackground;  // requests from background threads, made the normal way
+// GLIDEPATH 0.6.8: loading. A pipeline asked for while the game shows no frames (start-up, a loading
+// screen: the last frame ended over 300 ms ago) or in the first seconds after a frame longer than a
+// second (a load just ended) is made the normal way. The wait is part of the load, and nothing is
+// skipped in a scene's first frames: a compute pass skipped there can be one that runs only once
+// (Black Myth: Wukong, first launch, 2026-12-06: 33 stand-ins and 278 skipped dispatches around the
+// save load, then 18 fps and a broken picture until the pause menu was opened).
+static int s_asyncAfterLoadMs = 3000;   // [Shaders] AsyncAfterLoadMs; 0 = stand-ins while loading too
+static volatile LONGLONG s_lastFrameEnd, s_loadEnd;   // QPC
+static volatile LONG s_aLoading;        // requests while loading, made the normal way
+void PsoFrame(LONGLONG end, double ms)
+{
+    if (ms >= 1000.0) InterlockedExchange64(&s_loadEnd, end);
+    InterlockedExchange64(&s_lastFrameEnd, end);
+}
+static bool LoadingNow(double* sinceFrameMs, double* sinceLoadMs)
+{
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    LONGLONG lf = s_lastFrameEnd, le = s_loadEnd;
+    double f = lf ? (t.QuadPart - lf) * 1000.0 / s_freq : -1.0, l = le ? (t.QuadPart - le) * 1000.0 / s_freq : -1.0;
+    if (sinceFrameMs) *sinceFrameMs = f;
+    if (sinceLoadMs) *sinceLoadMs = l;
+    if (s_asyncAfterLoadMs <= 0) return false;
+    return !lf || f > 300.0 || (le && l < s_asyncAfterLoadMs);
+}
+static void ThreadLabel(char* out, size_t n)
+{
+    out[0] = 0;
+    typedef HRESULT (WINAPI* PFN_GTD)(HANDLE, PWSTR*);
+    static PFN_GTD gtd = (PFN_GTD)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "GetThreadDescription");
+    PWSTR w = NULL;
+    if (gtd && SUCCEEDED(gtd(GetCurrentThread(), &w)) && w)
+    {
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL);
+        LocalFree(w);
+    }
+    if (!out[0]) _snprintf_s(out, n, _TRUNCATE, "thread %lu", GetCurrentThreadId());
+}
 static volatile LONG s_aMade, s_aShared, s_aReady, s_aFailed, s_aWaits, s_aNoRoom, s_aBusy, s_aQueued, s_aActive, s_aBoosted; static volatile LONG s_aPrivate;   // 0.4.1: private data calls passed to the real pipeline
 static volatile LONG64 s_aDrawsSkipped, s_aLatTotalUs, s_aDispatchSkipped;
 static volatile LONG s_aComputeMade;
@@ -604,9 +644,9 @@ static DWORD WINAPI WriterThread(LPVOID)
                  s_asked, s_served, s_compiled, s_recorded, s_notRecordable, held, pre);
             AheadStatus();
             if (s_async)
-                PLOG("SHADERS: stand-ins %ld (+%ld asked again while compiling, %ld boosted) | ready %ld, failed %ld | ready after avg %.0f ms, longest %.0f ms | draws skipped %lld | compute %ld, dispatches skipped %lld, indirect held %lld | waited %ld (private data %ld) | no room %ld | made normally (busy) %ld",
+                PLOG("SHADERS: stand-ins %ld (+%ld asked again while compiling, %ld boosted) | ready %ld, failed %ld | ready after avg %.0f ms, longest %.0f ms | draws skipped %lld | compute %ld, dispatches skipped %lld, indirect held %lld | waited %ld (private data %ld) | no room %ld | made normally (busy) %ld, (background thread) %ld, (loading) %ld",
                      s_aMade, s_aShared, s_aBoosted, s_aReady, s_aFailed, s_aReady + s_aFailed ? s_aLatTotalUs / 1000.0 / (s_aReady + s_aFailed) : 0.0,
-                     s_aLatMaxUs / 1000.0, s_aDrawsSkipped, s_aComputeMade, s_aDispatchSkipped, s_aIndirectHeld, s_aWaits, s_aPrivate, s_aNoRoom, s_aBusy);
+                     s_aLatMaxUs / 1000.0, s_aDrawsSkipped, s_aComputeMade, s_aDispatchSkipped, s_aIndirectHeld, s_aWaits, s_aPrivate, s_aNoRoom, s_aBusy, s_aBackground, s_aLoading);
         }
     }
 }
@@ -754,7 +794,7 @@ static DWORD WINAPI PreloadStart(LPVOID)
 extern "C" {
 extern const int VT_CreateCommandList, VT_L_Close, VT_L_Reset, VT_L_ClearState, VT_L_DrawInstanced,
     VT_L_DrawIndexedInstanced, VT_L_SetPipelineState, VT_L_ExecuteIndirect, VT_L_DispatchMesh, VT_L_Dispatch,
-    VT_PL_StorePipeline;
+    VT_PL_StorePipeline, VT_PL_GetSerializedSize, VT_PL_Serialize;
 }
 bool GpPatchSlot(void** vt, int idx, void* detour, void** orig);   // glidepath.cpp
 bool GpHookCode(void* target, void* detour, void** orig);          // glidepath.cpp
@@ -785,6 +825,7 @@ struct AsyncPso final : ID3D12PipelineState
     std::deque<std::vector<D3D12_VIEW_INSTANCE_LOCATION>> views;
     ID3D12RootSignature* rs = NULL;
     bool compute = false;
+    LONG no = 0;   // 0.6.8: its number, for the log
     // what the game stores on it (kept here: the real one may not exist yet)
     SRWLOCK pdLock = SRWLOCK_INIT;
     struct PD { GUID g; std::vector<BYTE> data; IUnknown* unk; bool isUnk; };
@@ -946,6 +987,73 @@ static inline PFN_PLStore PLOrig(const ID3D12PipelineLibrary* l)
     for (LONG i = 1; i < s_nplVt; ++i) if (s_plOrig[i].vt == vt) return s_plOrig[i].Store;
     return s_plOrig[0].Store;
 }
+// GLIDEPATH 0.6.8: a stand-in's StorePipeline is done later, from the compile thread. It must not land
+// between the game's GetSerializedSize and its Serialize: the library grows, the game's buffer is too
+// small, Serialize fails with E_INVALIDARG - and Unreal treats that as fatal (Black Myth: Wukong, first
+// launch, 2026-12-06: "PipelineLibrary->Serialize(...) failed ... E_INVALIDARG" at the end of its
+// shader compile screen). From GetSerializedSize until Serialize returns (30 s at most) the late
+// stores are parked, and done right after.
+typedef SIZE_T (STDMETHODCALLTYPE* PFN_PLSize)(ID3D12PipelineLibrary*);
+typedef HRESULT (STDMETHODCALLTYPE* PFN_PLSerialize)(ID3D12PipelineLibrary*, void*, SIZE_T);
+static PFN_PLSize      o_plSize;
+static PFN_PLSerialize o_plSerialize;
+static void* s_plSizeTarget; static void* s_plSerTarget;
+static SRWLOCK  s_plStoreLock = SRWLOCK_INIT;   // around every late store, the parked list and the freeze time
+static LONGLONG s_plFreezeUntil;                // QPC time; 0 = not frozen
+struct ParkedStore { ID3D12PipelineLibrary* lib; std::wstring name; ID3D12PipelineState* real; };
+static std::vector<ParkedStore> s_plParked;
+static volatile LONG s_plParkedTotal, s_plSerialized;
+static void PLFlushParkedLocked()
+{
+    for (auto& e : s_plParked) { e.lib->StorePipeline(e.name.c_str(), e.real); e.lib->Release(); e.real->Release(); }
+    s_plParked.clear();
+}
+// A stand-in's late store. Takes over the caller's reference on lib.
+static void PLLateStore(ID3D12PipelineLibrary* lib, const std::wstring& name, ID3D12PipelineState* real)
+{
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    AcquireSRWLockExclusive(&s_plStoreLock);
+    if (s_plFreezeUntil && t.QuadPart < s_plFreezeUntil)
+    {
+        real->AddRef();
+        s_plParked.push_back({ lib, name, real });
+        InterlockedIncrement(&s_plParkedTotal);
+    }
+    else
+    {
+        s_plFreezeUntil = 0;
+        PLFlushParkedLocked();
+        lib->StorePipeline(name.c_str(), real);
+        lib->Release();
+    }
+    ReleaseSRWLockExclusive(&s_plStoreLock);
+}
+static SIZE_T STDMETHODCALLTYPE h_PLSize(ID3D12PipelineLibrary* lib)
+{
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    AcquireSRWLockExclusive(&s_plStoreLock);   // waits out a late store that is under way
+    if (!s_plFreezeUntil || t.QuadPart >= s_plFreezeUntil) PLFlushParkedLocked();
+    s_plFreezeUntil = t.QuadPart + s_freq * 30;
+    ReleaseSRWLockExclusive(&s_plStoreLock);
+    return o_plSize(lib);
+}
+static HRESULT STDMETHODCALLTYPE h_PLSerialize(ID3D12PipelineLibrary* lib, void* data, SIZE_T size)
+{
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    AcquireSRWLockExclusive(&s_plStoreLock);
+    s_plFreezeUntil = t.QuadPart + s_freq * 30;
+    ReleaseSRWLockExclusive(&s_plStoreLock);
+    HRESULT hr = o_plSerialize(lib, data, size);
+    AcquireSRWLockExclusive(&s_plStoreLock);
+    s_plFreezeUntil = 0;
+    size_t parked = s_plParked.size();
+    PLFlushParkedLocked();
+    ReleaseSRWLockExclusive(&s_plStoreLock);
+    if (InterlockedIncrement(&s_plSerialized) <= 8 || FAILED(hr))
+        PLOG("SHADERS: the game saved its pipeline library (%zu KB, 0x%08lX) - %zu late stand-in stores held back meanwhile, done now (%ld in all)",
+             size / 1024, (unsigned long)hr, parked, s_plParkedTotal);
+    return hr;
+}
 static HRESULT PLStoreBody(ID3D12PipelineLibrary* lib, LPCWSTR name, ID3D12PipelineState* pso, PFN_PLStore orig)
 {
     if (!IsProxy(pso)) return orig(lib, name, pso);
@@ -1008,6 +1116,23 @@ void PsoHookPipelineLibrary(void* libObj)
                 PLOG("SHADERS: hooked ID3D12PipelineLibrary::StorePipeline (vtable) for stand-in safety");
         }
     }
+    // GLIDEPATH 0.6.8: GetSerializedSize / Serialize, to keep late stores out of the game's save
+    void* sizeT = vt[VT_PL_GetSerializedSize]; void* serT = vt[VT_PL_Serialize];
+    if (!s_plSizeTarget && !s_plSerTarget)
+    {
+        bool a = GpHookCode(sizeT, (void*)h_PLSize, (void**)&o_plSize);
+        bool b = a && GpHookCode(serT, (void*)h_PLSerialize, (void**)&o_plSerialize);
+        if (a) s_plSizeTarget = sizeT;
+        if (b) s_plSerTarget = serT;
+        PLOG(a && b ? "SHADERS: hooked ID3D12PipelineLibrary::GetSerializedSize and Serialize - late stand-in stores stay out of the game's save"
+                    : "SHADERS: could not hook ID3D12PipelineLibrary::GetSerializedSize / Serialize - late stand-in stores are not kept out of the game's save");
+    }
+    else if (s_plSizeTarget != sizeT || s_plSerTarget != serT)
+    {
+        static volatile LONG once;
+        if (InterlockedExchange(&once, 1) == 0)
+            PLOG("SHADERS: a second kind of pipeline library appeared - its save is not guarded against late stand-in stores");
+    }
     ReleaseSRWLockExclusive(&s_plLock);
     pl->Release();
 }
@@ -1029,6 +1154,7 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
     BYTE* w = (BYTE*)a->stream.data();
     memcpy(w, p, a->size);
     bool hasInput = false, hasMesh = false, depthEnable = true, depthWrite = true;
+    D3D12_COMPARISON_FUNC depthFunc = D3D12_COMPARISON_FUNC_LESS;
     bool indepBlend = false;
     bool rtBlended[8] = {};
     UINT numRtv = 0;
@@ -1050,6 +1176,7 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
             const D3D12_DEPTH_STENCIL_DESC* ds = (const D3D12_DEPTH_STENCIL_DESC*)in;
             depthEnable = ds->DepthEnable != FALSE;
             depthWrite = ds->DepthWriteMask != D3D12_DEPTH_WRITE_MASK_ZERO;
+            depthFunc = ds->DepthFunc;
         }
         else if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND)
         {
@@ -1130,15 +1257,17 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
         }
         }
     }
-    // Never stand in for opaque fullscreen / post-process / LUT / tonemapper passes:
-    // skipping a cached LUT or opaque screen pass (e.g. UE5 CombineLUTs) turns the image purple or blank.
-    // Stand in for 3D depth-tested geometry (including mesh-shader and vertex-pulling depth/shadow passes)
-    // and true blended passes where every active RTV composites onto existing contents (translucent VFX,
-    // vertex-pulling particles, volumetric fog, decals, deferred lights, alpha-blended HUD/UI).
-    bool allBlended = numRtv > 0;
+    // Never stand in for opaque fullscreen / post-process / LUT / tonemapper passes, or for 2D / UI /
+    // font-atlas / RetainerBox / offscreen-bake passes (no depth buffer, depth disabled, or no-op ALWAYS
+    // depth test): skipping a one-shot cached UI or font/LUT pass leaves textures or text corrupted.
+    // Stand in only for depth-tested 3D geometry (including mesh-shader and depth/shadow passes) and
+    // depth-tested blended 3D passes (translucent VFX, particles, volumetric fog, decals).
+    bool depthTested = dsvFormat != DXGI_FORMAT_UNKNOWN && depthEnable &&
+                       (depthWrite || depthFunc != D3D12_COMPARISON_FUNC_ALWAYS);
+    bool allBlended = depthTested && numRtv > 0;
     for (UINT i = 0; i < numRtv && i < 8 && allBlended; ++i)
         allBlended = rtBlended[indepBlend ? i : 0];
-    bool safe3d = dsvFormat != DXGI_FORMAT_UNKNOWN && depthEnable && (hasInput || hasMesh || depthWrite);
+    bool safe3d = depthTested && (hasInput || hasMesh || depthWrite);
     if (!a->compute && !safe3d && !allBlended)
         return false;
     return true;
@@ -1170,7 +1299,10 @@ static DWORD WINAPI AsyncWorker(LPVOID)
     // starved Townfall's menu and level load on a cold first run (470-580 ms frames, a 4.2 s
     // load-in frame; 2026-11-30)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    const LONG playCap = s_asyncThreads > 6 ? 6 : s_asyncThreads;
+    // 0.6.8: [Shaders] AsyncPlayThreads (2). Was 6: eleven compute stand-ins at once, six compiling together, had
+    // Wukong's RHI thread wait for the process heap's lock 70-80% of each frame (the driver's compiler allocates
+    // from it), against 20-40% with one compile running - 40 ms frames for half a second (2026-12-06)
+    const LONG playCap = s_asyncPlayThreads <= 0 || s_asyncPlayThreads > s_asyncThreads ? s_asyncThreads : s_asyncPlayThreads;
     for (;;)
     {
         AcquireSRWLockExclusive(&s_aqLock);
@@ -1180,7 +1312,7 @@ static DWORD WINAPI AsyncWorker(LPVOID)
             // During steady gameplay, cap concurrent non-urgent driver compiles to playCap so
             // background bursts don't contend for CPU/L3/driver locks; urgent (boosted) on-screen
             // stand-ins and large loading bursts use all threads immediately.
-            if (s_asyncAutoThreads && s_asked >= 300 && s_aQueued < 64 && s_aActive >= playCap && !s_aq.front()->boosted)
+            if (s_asked >= 300 && s_aQueued < 64 && s_aActive >= playCap && !s_aq.front()->boosted)
             {
                 SleepConditionVariableSRW(&s_aqCv, &s_aqLock, 15, 0);
                 continue;
@@ -1243,11 +1375,7 @@ static DWORD WINAPI AsyncWorker(LPVOID)
             Hold(a->key, real, true);
             for (auto& st : stores)
             {
-                if (st.lib)
-                {
-                    st.lib->StorePipeline(st.name.c_str(), real);
-                    st.lib->Release();
-                }
+                if (st.lib) PLLateStore(st.lib, st.name, real);   // 0.6.8: not while the game saves the library
             }
             if (a->compute)
             {
@@ -1267,6 +1395,8 @@ static DWORD WINAPI AsyncWorker(LPVOID)
         SetEvent(a->done);
         LARGE_INTEGER now; QueryPerformanceCounter(&now);
         LONG us = (LONG)((now.QuadPart - a->made) * 1000000 / s_freq);
+        if (a->no <= 400 && us >= 20000)
+            PLOG("SHADERS: stand-in %ld ready after %.0f ms (dispatches skipped so far %lld, draws %lld)", a->no, us / 1000.0, s_aDispatchSkipped, s_aDrawsSkipped);
         InterlockedAdd64(&s_aLatTotalUs, us);
         for (LONG m = s_aLatMaxUs; us > m; m = s_aLatMaxUs)
             if (InterlockedCompareExchange(&s_aLatMaxUs, us, m) == m) break;
@@ -2213,7 +2343,23 @@ static void AheadFound(const ScoutHit& h)
     bool need = sz != s_aheadSize.end() && sz->second == h.size && !s_aheadShader.count(dg);
     bool unknown = sz == s_aheadSize.end() && s_aheadCompute && (h.type == 5 || h.type == 99) && !s_guessSeen.count(dg);
     ReleaseSRWLockShared(&s_aheadLock);
-    if (unknown) { AheadGuess(h, dg); return; }
+    if (unknown)
+    {
+        // Never re-scrape shaders already recorded/preloaded from glidepath_pipelines.bin
+        // (avoids scraping the GPU driver's in-memory copies of tens of thousands of preloaded shaders).
+        AcquireSRWLockShared(&s_lock);
+        bool known = s_knownShader.count(dg) != 0;
+        ReleaseSRWLockShared(&s_lock);
+        if (known)
+        {
+            AcquireSRWLockExclusive(&s_aheadLock);
+            s_guessSeen.insert(dg);
+            ReleaseSRWLockExclusive(&s_aheadLock);
+            return;
+        }
+        AheadGuess(h, dg);
+        return;
+    }
     if (!need) return;
     std::vector<BYTE> copy(h.size);
     auto crc = s_aheadCrc.find(dg);
@@ -2660,6 +2806,27 @@ static DWORD WINAPI AheadScanThread(LPVOID)
         // Only extend fast scanning when a meaningful batch (>=10 shaders) is still loading in
         if ((!s_aheadLiveOnly && s_guessShaders != lastGuess && !mostlyDone) || lastMB < 0 || deltaFound >= 10) activeUntil = AheadSecs() + 3;
         lastGuess = s_guessShaders; lastMB = mb;
+        if (s_aheadLiveOnly && pass >= 6)
+        {
+            if (s_guessFailed >= 25 && s_guessFailed > s_guessBuilt * 2)
+            {
+                if (InterlockedExchange(&s_aheadStop, 1) == 0)
+                {
+                    AcquireSRWLockExclusive(&s_aheadLock);
+                    s_bindWait.clear(); s_bindWaitBytes = 0;
+                    ReleaseSRWLockExclusive(&s_aheadLock);
+                    WakeAllConditionVariable(&s_abCv);
+                    PLOG("AHEAD (live compute): stopped - too many guesses failed (%ld failed vs %ld built)", s_guessFailed, s_guessBuilt);
+                }
+                break;
+            }
+            if (listMs >= 80.0 && idle >= 2)
+            {
+                PLOG("AHEAD (live compute): scan stopped - working-set listing took %.0f ms on %.0f MB (avoids mid-play lock stalls)",
+                     listMs, s_scanRead / 1048576.0);
+                break;
+            }
+        }
         {
             PROCESS_MEMORY_COUNTERS_EX pm = { sizeof(pm) };
             if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof(pm)))
@@ -3045,9 +3212,12 @@ void PsoInit(const char* ini, const char* dir)
         s_asyncAutoThreads = 1;
         s_asyncThreads = AutoThreads(3, 4, 12);
     }
+    s_asyncPlayThreads = GetPrivateProfileIntA("Shaders", "AsyncPlayThreads", 2, ini);
     s_asyncMaxQueue = GetPrivateProfileIntA("Shaders", "AsyncMaxQueue", 256, ini);
     s_asyncCompute = GetPrivateProfileIntA("Shaders", "AsyncCompute", 0, ini) ? 1 : 0;
     s_asyncGuard = GetPrivateProfileIntA("Shaders", "AsyncComputeGuard", 1, ini) ? 1 : 0;
+    s_asyncBackground = GetPrivateProfileIntA("Shaders", "AsyncBackground", 0, ini) ? 1 : 0;
+    s_asyncAfterLoadMs = GetPrivateProfileIntA("Shaders", "AsyncAfterLoadMs", 3000, ini);
     if (s_asyncMaxQueue < 1) s_asyncMaxQueue = 256;
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_freq = f.QuadPart;
     _snprintf_s(s_path, sizeof(s_path), _TRUNCATE, "%sglidepath_pipelines.bin", dir);
@@ -3130,7 +3300,7 @@ void PsoDeviceReady(ID3D12Device* dev, PFN_CPS oCPS, PFN_CRS oCRS)
     s_oCRS = oCRS; s_oCPS = oCPS; s_dev = dev;
     ReleaseSRWLockExclusive(&s_abLock);
     WakeAllConditionVariable(&s_abCv);
-    PLOG("config: [Shaders] Async = %d | AsyncCompute = %d (guard %d) | AsyncThreads = %d | AsyncMaxQueue = %d", s_async, s_asyncCompute, s_asyncGuard, s_asyncThreads, s_asyncMaxQueue);
+    PLOG("config: [Shaders] Async = %d | AsyncCompute = %d (guard %d) | AsyncThreads = %d (%d at once in play) | AsyncMaxQueue = %d | AsyncBackground = %d | AsyncAfterLoadMs = %d", s_async, s_asyncCompute, s_asyncGuard, s_asyncThreads, s_asyncPlayThreads, s_asyncMaxQueue, s_asyncBackground, s_asyncAfterLoadMs);
     if (s_async && !s_asyncWithMod)
     {
         char mod[MAX_PATH] = "";
@@ -3235,7 +3405,16 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     // the few new pipelines mid-play, not thousands at once (their objects would stay hidden long)
     bool busy = s_async && s_aQueued >= s_asyncMaxQueue;
     if (busy) InterlockedIncrement(&s_aBusy);
-    if (s_async && !busy && s_aOrig && d == s_dev &&
+    // GLIDEPATH 0.6.8: a request from a thread below normal priority is a background precompile (Unreal's
+    // "Background Worker" threads: 29,482 stand-ins in the two minutes of Black Myth: Wukong's shader
+    // compile screen). No frame is waiting for it, so it is made the normal way - the caller gets the
+    // real pipeline, and the game's own cache is saved complete.
+    bool background = s_async && !busy && !s_asyncBackground && GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL;
+    if (background) InterlockedIncrement(&s_aBackground);
+    double sinceFrame = 0, sinceLoad = 0;
+    bool loading = s_async && !busy && !background && LoadingNow(&sinceFrame, &sinceLoad);   // 0.6.8
+    if (loading) InterlockedIncrement(&s_aLoading);
+    if (s_async && !busy && !background && !loading && s_aOrig && d == s_dev &&
         (riid == __uuidof(ID3D12PipelineState) || riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Pageable) ||
          riid == __uuidof(ID3D12DeviceChild) || riid == __uuidof(ID3D12Object)))
     {
@@ -3268,8 +3447,14 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
             ReleaseSRWLockExclusive(&s_aqLock);
             WakeConditionVariable(&s_aqCv);
             *pp = static_cast<ID3D12PipelineState*>(a);
-            InterlockedIncrement(&s_aMade);
+            a->no = InterlockedIncrement(&s_aMade);
             if (a->compute) { InterlockedIncrement(&s_aComputeMade); InterlockedIncrement(&s_aComputePending); }
+            if (a->no <= 400)
+            {
+                char who[64]; ThreadLabel(who, sizeof(who));
+                PLOG("SHADERS: stand-in %ld (%s) asked by %s | last frame ended %.0f ms ago, last load ended %.1f s ago",
+                     a->no, a->compute ? "compute" : "graphics", who, sinceFrame, sinceLoad < 0 ? -1.0 : sinceLoad / 1000.0);
+            }
             stoodIn = true;
         }
         else a->Release();   // compute, or a part it can't copy: made the normal way

@@ -61,5 +61,7 @@ const int VT_L_DispatchMesh             = LIST(DispatchMesh);
 const int VT_L_Dispatch                 = LIST(Dispatch);
 #define PLIB(f) (int)(offsetof(ID3D12PipelineLibraryVtbl, f) / sizeof(void*))
 const int VT_PL_StorePipeline           = PLIB(StorePipeline);
+const int VT_PL_GetSerializedSize       = PLIB(GetSerializedSize);
+const int VT_PL_Serialize               = PLIB(Serialize);
 #define ADAP(f) (int)(offsetof(IDXGIAdapter3Vtbl, f) / sizeof(void*))
 const int VT_A_QueryVideoMemoryInfo     = ADAP(QueryVideoMemoryInfo);

@@ -77,9 +77,11 @@ The download comes with **Glidepath Manager**, a Windows app that does the setup
   the 1% low rises at least 3% without the 0.1% low or the average dropping beyond
   run-to-run noise. Stop at any point and keep what helped, or undo all of it;
 - **Safe mode**: after two crashed launches in a row, the game's page says so and the game
-  starts with Glidepath's optional and experimental parts off; two more and Glidepath
-  stays out of the game, which shows whether the crashes are Glidepath's at all. Keep
-  those parts off with one click, or try your normal settings again;
+  starts with Glidepath's optional and experimental parts off. After a launch of 2 minutes
+  or more without a crash, it turns them back on one launch at a time and names the part
+  the game crashes with; keep that part off with one click. If the game still crashes with
+  everything optional off, Glidepath stays out of it, which shows whether the crashes are
+  Glidepath's at all;
 - **Shader recipes** (Shaders tab): turns the shaders you've recorded by playing into a
   recipe file that holds no shader code, so you can share it with other players of the
   same game version; **Use a recipe file** puts one in place for a game;
@@ -179,8 +181,12 @@ it. Don't use mods in online modes that forbid them.
 - **Safe mode** (`[Advanced] SafeMode = 1`): every launch is noted in
   `glidepath_safemode.txt`. A launch that ends with a crash code, a GPU crash, or without
   Glidepath seeing it end counts as a crash. Two in a row: the next launches read
-  `glidepath_safe.ini`, a copy of your settings with the optional parts off. Two more:
-  Glidepath only passes calls through. Changing `glidepath.ini` ends it.
+  `glidepath_safe.ini`, a copy of your settings with the optional parts off. Once such a
+  launch runs 2 minutes or more and closes normally, the parts you had on come back one
+  group per launch: a group that runs 2+ minutes stays on, one whose launch crashes stays
+  off and is named (`Found` in `glidepath_safemode.txt`). If none crashes, it's back to
+  normal. Two crashes with everything optional off: Glidepath only passes calls through.
+  Changing `glidepath.ini` ends it.
 - **DirectX 11** (`[Advanced] Direct3D11 = 1`): when the game makes a Direct3D 11 device
   and no Direct3D 12 one follows, Present is hooked through a probe swap chain on a small
   device of Glidepath's own (the game's device isn't used for it). The stats panel is drawn
