@@ -78,6 +78,48 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     char folder[128] = "";
     GetPrivateProfileStringA("UE", "ConfigFolder", "", folder, sizeof(folder), glideIni);
     Trim(folder);
+    // GLIDEPATH 0.7.1: ConfigFolder = auto (the general Unreal profile). The exe is in <Project>\Binaries\Win64,
+    // and in every game tested so far but one (Galactic Racer) the config folder is named after <Project>:
+    // %LOCALAPPDATA%\<Project>\Saved\Config, or Saved\Config beside the game (Lies of P). Only a folder that is
+    // already there is used - a guessed name would leave a stray folder in LOCALAPPDATA - so a game started for
+    // the first time gets its Engine.ini settings from the second launch on.
+    if (!_stricmp(folder, "auto"))
+    {
+        char exe[MAX_PATH], la[MAX_PATH], probe[MAX_PATH];
+        DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
+        char* parts[4] = { 0 };
+        int np = 0;
+        for (char* c = n && n < MAX_PATH ? exe + n : exe; c > exe && np < 4; --c)
+            if (*c == '\\') parts[np++] = c;
+        folder[0] = 0;
+        if (np >= 4)
+        {
+            char project[128];
+            size_t pl = (size_t)(parts[2] - parts[3] - 1);   // ...\<Project>\Binaries\Win64\game.exe
+            if (pl > 0 && pl < sizeof(project))
+            {
+                memcpy(project, parts[3] + 1, pl); project[pl] = 0;
+                const char* kinds[2] = { "Windows", "WindowsNoEditor" };
+                if (GetEnvironmentVariableA("LOCALAPPDATA", la, MAX_PATH))
+                    for (int k = 0; k < 2 && !folder[0]; ++k)
+                    {
+                        _snprintf_s(probe, sizeof(probe), _TRUNCATE, "%s\\%s\\Saved\\Config\\%s", la, project, kinds[k]);
+                        if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) strcpy_s(folder, sizeof(folder), project);
+                    }
+                for (int k = 0; k < 2 && !folder[0]; ++k)
+                {
+                    *parts[2] = 0;   // exe now ends at ...\<Project>
+                    _snprintf_s(probe, sizeof(probe), _TRUNCATE, "%s\\Saved\\Config\\%s", exe, kinds[k]);
+                    *parts[2] = '\\';
+                    if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) strcpy_s(folder, sizeof(folder), "..\\..");
+                }
+                if (!folder[0])
+                { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: ConfigFolder = auto: no Saved\\Config for %s yet (start the game once) - Engine.ini not written", project); return; }
+            }
+        }
+        if (!folder[0])
+        { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: ConfigFolder = auto: the exe isn't in <Project>\\Binaries\\<platform> - Engine.ini not written"); return; }
+    }
     if (!folder[0])
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: no [UE] ConfigFolder in glidepath.ini - Engine.ini not written"); return; }
 
