@@ -1,4 +1,4 @@
-// GpWarm 0.4 - C# warm-up for Black Myth: Wukong (Glidepath).
+// GpWarm 0.5 - C# warm-up for Black Myth: Wukong (Glidepath).
 // With B1CSharpLoader's JIT mode on, Mono compiles code the first time it runs - on the game thread, in the middle
 // of play (the first transformation, first spells, first enemies...). Glidepath's [Mono] JitRecord writes every method
 // Mono had to compile to glidepath_jit_record.txt. GpWarm reads that list at the title screen and has Mono compile
@@ -10,7 +10,10 @@
 // delegate-invoke wrappers, and writes every method it could not match to warm_missed.txt.
 // 0.4: reads compiler-made names ("X/<>c", "RepeatedField`1/<GetEnumerator>d__28<T>") and 'in' parameters (modreq), and
 // leaves out what the game compiles at boot before the loader starts (record lines carry times since Glidepath 0.6.9).
-// Output: CSharpLoader/Mods/GpWarm/warm.txt, warm_missed.txt
+// 0.5: keeps every method it compiled from the record in warm_keep.txt and warms those too. A method GpWarm warmed is
+// no longer compiled by the game, so it left the record once older sessions were trimmed; the next launch did not warm
+// it and the game compiled it mid-play again (Glidepath run 99, route +64 s: 479 methods, 32 ms on the game thread).
+// Output: CSharpLoader/Mods/GpWarm/warm.txt, warm_missed.txt, warm_keep.txt
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -35,6 +38,7 @@ namespace GpWarm
             s_win64 = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
             s_out = Path.Combine(s_win64, @"CSharpLoader\Mods\GpWarm\warm.txt");
             s_missed = Path.Combine(s_win64, @"CSharpLoader\Mods\GpWarm\warm_missed.txt");
+            s_keep = Path.Combine(s_win64, @"CSharpLoader\Mods\GpWarm\warm_keep.txt");
             Thread t = new Thread(Run) { IsBackground = true, Name = "GpWarm", Priority = ThreadPriority.BelowNormal };
             t.Start();
         }
@@ -42,6 +46,7 @@ namespace GpWarm
         public void DeInit() { s_stop = true; }
 
         static string s_missed;
+        static string s_keep;
         static void W(string s) { try { File.AppendAllText(s_out, s + "\n"); } catch { } }
 
         // ---------------------------------------------------------------- type names (Mono's format)
@@ -328,7 +333,7 @@ namespace GpWarm
         {
             try
             {
-                File.WriteAllText(s_out, "=== GpWarm 0.4 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\n");
+                File.WriteAllText(s_out, "=== GpWarm 0.5 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\n");
                 double tickMs = 1000.0 / Stopwatch.Frequency;
                 Stopwatch all = Stopwatch.StartNew();
                 IndexTypes();
@@ -343,10 +348,20 @@ namespace GpWarm
                 var whyEx = new Dictionary<string, string>();
                 var slow = new List<KeyValuePair<double, string>>();
                 double listMs = 0;
-                if (File.Exists(rec))
+                bool haveKeep = File.Exists(s_keep);
+                var kept = new List<string>();
+                if (File.Exists(rec) || haveKeep)
                 {
                     Stopwatch sw = Stopwatch.StartNew();
-                    List<string> names = PickNames(File.ReadAllLines(rec), out bootSkipped);
+                    List<string> names = File.Exists(rec) ? PickNames(File.ReadAllLines(rec), out bootSkipped) : new List<string>();
+                    int fromKeep = 0;
+                    if (haveKeep)
+                    {
+                        var inList = new HashSet<string>(names);
+                        foreach (string k in File.ReadAllLines(s_keep))
+                            if (k.Length > 0 && inList.Add(k)) { names.Add(k); fromKeep++; }
+                    }
+                    W(string.Format("warm_keep.txt: {0} methods no longer in the record added back", fromKeep));
                     foreach (string name in names)
                     {
                         if (s_stop) break;
@@ -382,7 +397,7 @@ namespace GpWarm
                             continue;
                         }
                         long a0 = Stopwatch.GetTimestamp();
-                        try { mb.MethodHandle.GetFunctionPointer(); ok++; }
+                        try { mb.MethodHandle.GetFunctionPointer(); ok++; kept.Add(name); }
                         catch (Exception e)
                         {
                             failed++; string k = "compile " + e.GetType().Name;
@@ -399,6 +414,7 @@ namespace GpWarm
                     W(string.Format("recorded list: {0} methods | compiled {1} (of them wrappers {2}), not found {3}, wrappers skipped {4} | {5:F0} ms", lines, ok, wrapOk, failed, wrappers, listMs));
                     W(string.Format("  left out: {0} the game compiles at boot, before the C# loader starts (it will again)", bootSkipped));
                     try { File.WriteAllText(s_missed, missed.ToString()); } catch { }
+                    if (!s_stop) try { File.WriteAllLines(s_keep, kept.ToArray()); } catch { }
                     foreach (var kv in whyCount) W(string.Format("  not done ({0}): {1}  e.g. {2}", kv.Key, kv.Value, whyEx[kv.Key]));
                     slow.Sort((x, y) => y.Key.CompareTo(x.Key));
                     W("  slowest to compile (>= 5 ms):");

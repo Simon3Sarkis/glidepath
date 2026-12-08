@@ -76,3 +76,11 @@ const int VT_LO[18] = { LIST(Reset), LIST(DrawInstanced), LIST(DrawIndexedInstan
     LIST(CopyTextureRegion), LIST(CopyResource), LIST(SetPipelineState), LIST(ResourceBarrier), LIST(ClearDepthStencilView),
     LIST(ClearRenderTargetView), LIST(ClearUnorderedAccessViewUint), LIST(ClearUnorderedAccessViewFloat), LIST(BeginEvent),
     LIST(ExecuteIndirect), LIST(BuildRaytracingAccelerationStructure), LIST(CopyRaytracingAccelerationStructure), LIST(DispatchRays) };
+// GLIDEPATH 0.7.0: [Fix] BatchAccelBuilds (asbatch.cpp) - every command list call that does GPU work, in its AB_ order
+const int VT_AB[36] = { LIST(Close), LIST(Reset), LIST(ClearState), LIST(DrawInstanced), LIST(DrawIndexedInstanced), LIST(Dispatch),
+    LIST(CopyTextureRegion), LIST(CopyResource), LIST(CopyTiles), LIST(ResolveSubresource), LIST(ExecuteBundle), LIST(ClearDepthStencilView),
+    LIST(ClearRenderTargetView), LIST(ClearUnorderedAccessViewUint), LIST(ClearUnorderedAccessViewFloat), LIST(DiscardResource), LIST(BeginQuery),
+    LIST(EndQuery), LIST(ResolveQueryData), LIST(SetPredication), LIST(ExecuteIndirect), LIST(AtomicCopyBufferUINT), LIST(AtomicCopyBufferUINT64),
+    LIST(ResolveSubresourceRegion), LIST(WriteBufferImmediate), LIST(BeginRenderPass), LIST(EndRenderPass), LIST(InitializeMetaCommand),
+    LIST(ExecuteMetaCommand), LIST(EmitRaytracingAccelerationStructurePostbuildInfo), LIST(CopyRaytracingAccelerationStructure), LIST(DispatchRays),
+    LIST(DispatchMesh), LIST(ResourceBarrier), LIST(CopyBufferRegion), LIST(BuildRaytracingAccelerationStructure) };

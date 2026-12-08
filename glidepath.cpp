@@ -465,6 +465,16 @@ static const char* DEFAULT_INI =
 "; Default 0.\n"
 "SuballocateSystemBuffers = 0\n"
 "\n"
+"; (read at launch) 1 = let ray tracing geometry builds that a game records one\n"
+"; after another run together on the GPU. Black Myth: Wukong builds each newly\n"
+"; streamed mesh's ray tracing data on its own, with a GPU-wide wait after each\n"
+"; one, and every build then costs about 0.2 ms however small: 74 in one frame\n"
+"; made a 16 ms GPU frame. Glidepath holds such builds until the next call that\n"
+"; could use them (or Close) and records them back to back with one wait;\n"
+"; mesh uploads in between pass only when they touch none of their memory.\n"
+"; Default 0.\n"
+"BatchAccelBuilds = 0\n"
+"\n"
 "[Reflex]\n"
 "\n"
 "; (read at launch) 1 = leave NVIDIA Reflex to the game (default; DLSS frame\n"
@@ -1477,6 +1487,7 @@ void DriverHeapInit(const char* ini, void (*log)(const char*, ...), bool (*hook)
 void MonoGcInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // mono.cpp (0.6.9)
 void LoaderConsoleDump();   // mono.cpp: B1CSharpLoader's console text into our log at exit
 void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**));   // gpudiag.cpp: [Diagnostics] GpuListOps
+void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);   // asbatch.cpp: [Fix] BatchAccelBuilds
 void LevelStreamInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // levelstream.cpp (0.6.9)
 void GpuDiagSubmitScope(int d);                       // GLIDEPATH 0.6.9: gpudiag.cpp, [Diagnostics] DriverCallLog scopes
 void GpuDiagRtPsoScope(int d);
@@ -6194,6 +6205,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     // the GPU right after the save loaded (DEVICE_HUNG, 2026-12-06 19:02, 19:04, 19:26); without them, none did.
     if (level >= 5 && GetPrivateProfileIntA("Diagnostics", "RtAccelCounters", 0, g_files.iniPath)) HookDxrAccel(dev);
     GpuListOpsDevice(dev, GpPatchSlot);   // [Diagnostics] GpuListOps: what each GPU submission's command lists held (off unless asked)
+    AsBatchDevice(dev, GpPatchSlot, Log, g_files.iniPath);   // [Fix] BatchAccelBuilds: after GpuListOps, so its counts see the builds where they run
     if (g_cfg.deferVirtualFree) VfActivate();
     if (strncmp(how, "fallback", 8) == 0) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
 

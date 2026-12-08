@@ -31,6 +31,7 @@ typedef void (*PFN_Log)(const char*, ...);
 typedef bool (*PFN_Hook)(void*, void*, void**);
 typedef void (STDMETHODCALLTYPE* PFN_Exec)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 LONGLONG GpQpc0();
+void AsBatchQuiet(int d);   // asbatch.cpp: our own timestamps must not end a hold of ray tracing builds
 
 static PFN_Log  s_log;
 static int      s_gpuTimer = 0, s_rtLog = 0;
@@ -74,6 +75,7 @@ struct BigCopy { UINT64 bytes, dstW, srcW, dstOff, srcOff; int dstType, dstCpu, 
                  void* dst; void* src; void* fr[14]; USHORT nfr; DWORD tid; };
 struct LEnt { void* volatile key; Ops o; char ev[32];   // ev = the first debug event's name since Reset, if the game emits any
               BigCopy* big; UINT64 bigBytes;
+              struct SeqEv* seq; int nseq, seqFull;   // [Diagnostics] AsSequence: the calls around full BLAS builds
               Mk* mk; int nm; UINT mkBase; BYTE type1, mkCls, mkBreak; void* pso; void* mkKey; };
 static const int LTAB = 4096;
 static LEnt s_lt[LTAB];
@@ -144,9 +146,30 @@ typedef ID3D12GraphicsCommandList GL;
 typedef ID3D12GraphicsCommandList4 GL4;
 #define LORIG(type, op) ((type)OrigOf(l, op))
 static int s_listOps3 = 0;
+// [Diagnostics] AsSequence = 1 (needs GpuListOps 2+): for a submitted list with AsSequenceMin or more full BLAS builds,
+// one "AS SEQ" line with every call from its first full build on: each build's destination, scratch (and the scratch
+// size Direct3D asks for), postbuild info; each barrier's kind and resource; other calls as one letter each. To see
+// whether consecutive builds could run side by side on the GPU (separate scratch) and what keeps them apart.
+struct SeqEv { char k; BYTE n; USHORT f; UINT64 a, b, c; };
+static const int SEQ_MAX = 1200;
+static int s_asSeq = 0, s_asSeqMin = 20;
+static volatile LONG s_seqLines = 0;
+static inline SeqEv* SeqAdd(LEnt* e)
+{
+    if (!e->seq) { e->seq = (SeqEv*)calloc(SEQ_MAX, sizeof(SeqEv)); if (!e->seq) return NULL; }
+    if (e->nseq >= SEQ_MAX) return NULL;
+    return &e->seq[e->nseq++];
+}
+static inline void SeqOther(LEnt* e, char k)
+{
+    if (!e->seqFull) return;
+    if (e->nseq && e->seq[e->nseq - 1].k == k && e->seq[e->nseq - 1].n < 255) { e->seq[e->nseq - 1].n++; return; }
+    if (SeqEv* v = SeqAdd(e)) { v->k = k; v->n = 1; }
+}
 // called before the call it counts is recorded
 static inline void MkOp(GL* l, LEnt* e, BYTE cls, UINT w)
 {
+    if (e->seqFull && cls != 'A') SeqOther(e, (char)cls);
     if (!e->type1) return;
     void* key = (cls == 'c' || cls == 'i') ? e->pso : NULL;
     if (cls == 'R' || e->mkBreak || !e->nm || e->mkCls != cls || e->mkKey != key)
@@ -155,7 +178,9 @@ static inline void MkOp(GL* l, LEnt* e, BYTE cls, UINT w)
         if (!e->nm) e->mkBase = (UINT)((InterlockedIncrement(&s_mkNext) & (MK_BLOCKS - 1)) * MK_PER);
         if (e->nm < MK_PER)
         {
+            AsBatchQuiet(1);
             l->EndQuery(s_mkHeap, D3D12_QUERY_TYPE_TIMESTAMP, e->mkBase + e->nm);
+            AsBatchQuiet(-1);
             Mk& m = e->mk[e->nm++]; m.cls = cls; m.ops = 0; m.w = 0; m.pso = e->pso;
             e->mkCls = cls; e->mkKey = key; e->mkBreak = 0;
         }
@@ -181,7 +206,7 @@ static HRESULT STDMETHODCALLTYPE lo_Reset(GL* l, ID3D12CommandAllocator* a, ID3D
     if (LEnt* e = LFind(l))
     {
         ZeroMemory(&e->o, sizeof(e->o)); e->ev[0] = 0; if (p) e->o.c[C_PSO] = 1;
-        e->nm = 0; e->mkBreak = 0; e->pso = p; e->type1 = 0; e->bigBytes = 0;
+        e->nm = 0; e->mkBreak = 0; e->pso = p; e->type1 = 0; e->bigBytes = 0; e->nseq = 0; e->seqFull = 0;
         if (s_listOps3 && s_mkHeap)
         {
             D3D12_COMMAND_LIST_TYPE t = l->GetType();
@@ -233,7 +258,25 @@ static void STDMETHODCALLTYPE lo_SetPSO(GL* l, ID3D12PipelineState* p)
 }
 static void STDMETHODCALLTYPE lo_Barrier(GL* l, UINT n, const D3D12_RESOURCE_BARRIER* b)
 {
-    if (LEnt* e = LFind(l)) { e->o.c[C_BARRIERS] += n; e->mkBreak = 1; }
+    if (LEnt* e = LFind(l))
+    {
+        e->o.c[C_BARRIERS] += n; e->mkBreak = 1;
+        if (e->seqFull && b)
+            __try
+            {
+                for (UINT i = 0; i < n; ++i)
+                    if (SeqEv* v = SeqAdd(e))
+                    {
+                        const D3D12_RESOURCE_BARRIER& r = b[i];
+                        v->n = (BYTE)(i == 0 ? (n > 255 ? 255 : n) : 0);   // calls: n on the first of a call
+                        v->f = (USHORT)r.Flags;
+                        if (r.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) { v->k = 'U'; v->a = (UINT64)(UINT_PTR)r.UAV.pResource; }
+                        else if (r.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) { v->k = 'L'; v->a = (UINT64)(UINT_PTR)r.Aliasing.pResourceAfter; }
+                        else { v->k = 'T'; v->a = (UINT64)(UINT_PTR)r.Transition.pResource; v->b = r.Transition.StateBefore; v->c = r.Transition.StateAfter; }
+                    }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     LORIG(void (STDMETHODCALLTYPE*)(GL*, UINT, const D3D12_RESOURCE_BARRIER*), OP_BARRIER)(l, n, b);
 }
 static void STDMETHODCALLTYPE lo_ClearDSV(GL* l, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT depth, UINT8 st, UINT nr, const D3D12_RECT* r)
@@ -401,6 +444,31 @@ static int ASKind(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC* d, U
 }
 static void STDMETHODCALLTYPE lo_BuildAS(GL4* l, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC* d, UINT np, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* pd)
 {
+    if (s_asSeq && d)
+        if (LEnt* e = LFind(l))
+        {
+            UINT64 tris = 0; UINT fl = 0; int k = ASKind(d, &tris, &fl);
+            if (k == 0) e->seqFull++;
+            if (e->seqFull)
+                if (SeqEv* v = SeqAdd(e))
+                {
+                    v->k = k == 0 ? 'B' : k == 1 ? 'R' : 'X'; v->f = (USHORT)fl; v->n = (BYTE)(np > 255 ? 255 : np);
+                    v->a = d->DestAccelerationStructureData; v->b = d->ScratchAccelerationStructureData;
+                    v->c = (tris & 0xFFFFFFFFull) | ((UINT64)(np && pd ? (UINT)(pd->DestBuffer & 0xFFFFFFFF) : 0) << 32);
+                    if (k == 0)
+                    {
+                        // scratch size Direct3D asks for: says whether two builds' scratch ranges overlap
+                        ID3D12Device5* d5 = NULL;
+                        if (SUCCEEDED(l->GetDevice(IID_PPV_ARGS(&d5))) && d5)
+                        {
+                            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pi = {};
+                            __try { d5->GetRaytracingAccelerationStructurePrebuildInfo(&d->Inputs, &pi); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                            d5->Release();
+                            v->c = (tris & 0xFFFFFFFFull) | ((UINT64)(UINT)(pi.ScratchDataSizeInBytes >> 8) << 32);   // scratch in 256-byte units
+                        }
+                    }
+                }
+        }
     if (d) if (LEnt* e = LFind(l)) { CountAS(e->o, d); MkOp((GL*)l, e, 'A', 0); }
     if (d && s_listOps > 1) { UINT64 tris; UINT fl; int k = ASKind(d, &tris, &fl); if (k >= 0) ASNote(k, fl, tris); }
     LORIG(void (STDMETHODCALLTYPE*)(GL4*, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC*, UINT, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*), OP_BUILDAS)(l, d, np, pd);
@@ -742,6 +810,27 @@ void GpuTimeExecute(ID3D12CommandQueue* q, D3D12_COMMAND_LIST_TYPE type, int idx
             LEnt* e = LFind(lists[i], false);
             if ((int)i < PER_LIST) { if (e) { s->per[i] = e->o; memcpy(s->ev[i], e->ev, sizeof(s->ev[i])); } else { ZeroMemory(&s->per[i], sizeof(Ops)); s->ev[i][0] = 0; } s->nper = (int)i + 1; }
             if (e) OpsAdd(s->ops, e->o);
+            if (e && s_asSeq && e->seqFull >= s_asSeqMin && e->seq && InterlockedIncrement(&s_seqLines) <= 200)
+            {
+                size_t cap = 200 + (size_t)e->nseq * 64; char* out = (char*)malloc(cap);
+                if (out)
+                {
+                    int p = 0; out[0] = 0;
+                    for (int j = 0; j < e->nseq; ++j)
+                    {
+                        const SeqEv& v = e->seq[j];
+                        if (v.k == 'B') App(out, cap, p, " B(f%X d%llX s%llX+%lluK t%u)", v.f, v.a & 0xFFFFFFFFFFull, v.b & 0xFFFFFFFFFFull, (unsigned long long)((v.c >> 32) / 4), (UINT)(v.c & 0xFFFFFFFF));
+                        else if (v.k == 'R' || v.k == 'X') App(out, cap, p, " %c(f%X d%llX s%llX)", v.k, v.f, v.a & 0xFFFFFFFFFFull, v.b & 0xFFFFFFFFFFull);
+                        else if (v.k == 'U') App(out, cap, p, " %sU%s%llX", v.n ? "|" : "", v.a ? ":" : "*", v.a & 0xFFFFFF);
+                        else if (v.k == 'L') App(out, cap, p, " %sL:%llX", v.n ? "|" : "", v.a & 0xFFFFFF);
+                        else if (v.k == 'T') App(out, cap, p, " %sT:%llX:%llX>%llX", v.n ? "|" : "", v.a & 0xFFFFFF, v.b, v.c);
+                        else App(out, cap, p, " %c%u", v.k, (UINT)v.n);
+                    }
+                    s_log("AS SEQ: list %u of %u submitted at %.1f ms by thread %lu, %d full BLAS builds, %d calls from the first%s:%s", i + 1, n,
+                          NowMs(), GetCurrentThreadId(), e->seqFull, e->nseq, e->nseq >= SEQ_MAX ? " (cut)" : "", out);
+                    free(out);
+                }
+            }
         }
     }
     ID3D12CommandList* all[MAX_WRAP + 2];
@@ -1535,6 +1624,9 @@ void GpuDiagInit(const char* ini, PFN_Log log, PFN_Hook hook)
     s_listOps = s_gpuTimer ? GetPrivateProfileIntA("Diagnostics", "GpuListOps", 0, ini) : 0;
     if (s_listOps > 3) s_listOps = 3;
     s_listOps3 = s_listOps > 2;
+    s_asSeq = s_listOps > 1 ? GetPrivateProfileIntA("Diagnostics", "AsSequence", 0, ini) : 0;
+    s_asSeqMin = GetPrivateProfileIntA("Diagnostics", "AsSequenceMin", 20, ini);
+    if (s_asSeq) log("AS SEQ: on - lists with %d or more full BLAS builds are written out call by call", s_asSeqMin);
     if (s_listOps) log("GPU LIST OPS: on (level %d%s) - GPU: lines say what their command lists held", s_listOps, s_listOps > 2 ? ", ray tracing calls too, timestamps inside the lists" : s_listOps > 1 ? ", ray tracing calls too" : "");
     s_drvLog = GetPrivateProfileIntA("Diagnostics", "DriverCallLog", 0, ini);
     GetPrivateProfileStringA("Diagnostics", "DriverCallMinMs", "2", v, sizeof(v), ini);

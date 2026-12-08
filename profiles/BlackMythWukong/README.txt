@@ -22,6 +22,8 @@ GpWarm  - With the loader's JIT mode, the game compiles C# the first time it
           ([Mono] JitRecord in glidepath.ini); GpWarm compiles that list ahead
           of time at the title screen, on a low-priority thread. It runs no
           game code. It helps from the second launch on (the first one records).
+          Everything it compiled is kept in Mods\GpWarm\warm_keep.txt, so a
+          method stays warmed after it drops out of the record.
 
 Install
 -------

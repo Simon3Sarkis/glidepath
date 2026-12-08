@@ -75,6 +75,7 @@ static const Group GROUPS[] =
     { "keeping device names",                             { { "Fix", "CacheDeviceNames", "0", "0" } }, -1, true },
     { "private memory for the graphics driver",           { { "Fix", "DriverHeaps", "0", "0" } }, -1, true },
     { "environment variables for the game",               { { "Environment", "Enabled", "0", "1" } }, -1, true },
+    { "ray tracing builds held together",                 { { "Fix", "BatchAccelBuilds", "0", "0" } }, -1, true },
     // test tools: always off in safe mode, never tried back
     { "test tools",                                       { { "Diagnostics", "HitchRecorder", "0", "0" }, { "Input", "Mode", "off", "off" },
                                                             { "Advanced", "DebugLayer", "0", "0" }, { "Advanced", "FakeVramMB", "0", "0" } }, -1, false },
