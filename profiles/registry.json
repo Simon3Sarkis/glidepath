@@ -1,5 +1,5 @@
 {
-  "version": "0.6.9",
+  "version": "0.7.0",
   "games": [
     {
       "id": "star-wars-galactic-racer",
@@ -11,24 +11,25 @@
         "STAR WARS Galactic Racer"
       ],
       "proxyDll": "version.dll",
-      "defaultProfile": "StarWarsGalacticRacer.ini",
+      "defaultProfile": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "StarWarsGalacticRacer.ini"
+          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "StarWarsGalacticRacer-OptionB.ini"
+          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer-OptionB.ini"
         },
         {
           "label": "Build shaders ahead + stand-ins (experimental)",
-          "file": "StarWarsGalacticRacer-Ahead.ini"
+          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer-Ahead.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing."
+      "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing.",
+      "pack": "StarWarsGalacticRacer"
     },
     {
       "id": "lies-of-p",
@@ -40,20 +41,21 @@
         "Lies of P"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "LiesOfP.ini",
+      "defaultProfile": "LiesOfP/LiesOfP.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "LiesOfP.ini"
+          "file": "LiesOfP/LiesOfP.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "LiesOfP-OptionB.ini"
+          "file": "LiesOfP/LiesOfP-OptionB.ini"
         }
       ],
-      "recipesFile": "recipes\\lies-of-p.recipes.bin",
+      "recipesFile": "LiesOfP/lies-of-p.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them."
+      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
+      "pack": "LiesOfP"
     },
     {
       "id": "re4-remake",
@@ -66,20 +68,21 @@
         "Resident Evil 4"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "RE4.ini",
+      "defaultProfile": "RE4/RE4.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "RE4.ini"
+          "file": "RE4/RE4.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "RE4-OptionB.ini"
+          "file": "RE4/RE4-OptionB.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present)."
+      "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present).",
+      "pack": "RE4"
     },
     {
       "id": "hellblade-2",
@@ -91,20 +94,21 @@
         "Senua's Saga Hellblade II"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Hellblade2.ini",
+      "defaultProfile": "Hellblade2/Hellblade2.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "Hellblade2.ini"
+          "file": "Hellblade2/Hellblade2.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "Hellblade2-OptionB.ini"
+          "file": "Hellblade2/Hellblade2-OptionB.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders."
+      "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders.",
+      "pack": "Hellblade2"
     },
     {
       "id": "stellar-blade",
@@ -117,24 +121,25 @@
         "Stellar Blade"
       ],
       "proxyDll": "version.dll",
-      "defaultProfile": "StellarBlade.ini",
+      "defaultProfile": "StellarBlade/StellarBlade.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "StellarBlade.ini"
+          "file": "StellarBlade/StellarBlade.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "StellarBlade-OptionB.ini"
+          "file": "StellarBlade/StellarBlade-OptionB.ini"
         },
         {
           "label": "Traversal stutter only (lightest)",
-          "file": "StellarBlade-TraversalOnly.ini"
+          "file": "StellarBlade/StellarBlade-TraversalOnly.ini"
         }
       ],
-      "recipesFile": "recipes\\stellar-blade.recipes.bin",
+      "recipesFile": "StellarBlade/stellar-blade.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file."
+      "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file.",
+      "pack": "StellarBlade"
     },
     {
       "id": "cronos",
@@ -147,20 +152,21 @@
         "Cronos The New Dawn"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Cronos.ini",
+      "defaultProfile": "Cronos/Cronos.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "Cronos.ini"
+          "file": "Cronos/Cronos.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "Cronos-OptionB.ini"
+          "file": "Cronos/Cronos-OptionB.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling and remembered shaders. Unreal engine tweaks are off for this game."
+      "notes": "Graphics memory pooling and remembered shaders. Unreal engine tweaks are off for this game.",
+      "pack": "Cronos"
     },
     {
       "id": "townfall",
@@ -173,20 +179,21 @@
         "Silent Hill Townfall"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Townfall.ini",
+      "defaultProfile": "Townfall/Townfall.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "Townfall.ini"
+          "file": "Townfall/Townfall.ini"
         },
         {
           "label": "Stand-in shaders (experimental)",
-          "file": "Townfall-OptionB.ini"
+          "file": "Townfall/Townfall-OptionB.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling (including screen buffers) and Unreal streaming settings."
+      "notes": "Graphics memory pooling (including screen buffers) and Unreal streaming settings.",
+      "pack": "Townfall"
     },
     {
       "id": "khazan",
@@ -200,16 +207,17 @@
         "The First Berserker_ Khazan"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Khazan.ini",
+      "defaultProfile": "Khazan/Khazan.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "Khazan.ini"
+          "file": "Khazan/Khazan.ini"
         }
       ],
-      "recipesFile": "recipes\\khazan.recipes.bin",
+      "recipesFile": "Khazan/khazan.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them."
+      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
+      "pack": "Khazan"
     },
     {
       "id": "control-resonant",
@@ -221,16 +229,17 @@
         "CONTROL Resonant"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "ControlResonant.ini",
+      "defaultProfile": "ControlResonant/ControlResonant.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "ControlResonant.ini"
+          "file": "ControlResonant/ControlResonant.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too."
+      "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too.",
+      "pack": "ControlResonant"
     },
     {
       "id": "alan-wake-2",
@@ -243,16 +252,17 @@
         "Alan Wake 2"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "AlanWake2.ini",
+      "defaultProfile": "AlanWake2/AlanWake2.ini",
       "variants": [
         {
           "label": "Standard (recommended)",
-          "file": "AlanWake2.ini"
+          "file": "AlanWake2/AlanWake2.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them."
+      "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them.",
+      "pack": "AlanWake2"
     },
     {
       "id": "wild-hearts",
@@ -264,20 +274,21 @@
         "WILD HEARTS"
       ],
       "proxyDll": "dxgi.dll",
-      "defaultProfile": "WildHearts-OptionB.ini",
+      "defaultProfile": "WildHearts/WildHearts-OptionB.ini",
       "variants": [
         {
           "label": "Stand-in shaders + live compute (recommended)",
-          "file": "WildHearts-OptionB.ini"
+          "file": "WildHearts/WildHearts-OptionB.ini"
         },
         {
           "label": "Standard (no stand-ins)",
-          "file": "WildHearts.ini"
+          "file": "WildHearts/WildHearts.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters."
+      "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters.",
+      "pack": "WildHearts"
     },
     {
       "id": "ff7-rebirth",
@@ -289,20 +300,21 @@
         "FINAL FANTASY VII REBIRTH"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "FF7Rebirth-OptionB.ini",
+      "defaultProfile": "FF7Rebirth/FF7Rebirth-OptionB.ini",
       "variants": [
         {
           "label": "Stand-in shaders + live compute (recommended)",
-          "file": "FF7Rebirth-OptionB.ini"
+          "file": "FF7Rebirth/FF7Rebirth-OptionB.ini"
         },
         {
           "label": "Standard (no stand-ins)",
-          "file": "FF7Rebirth.ini"
+          "file": "FF7Rebirth/FF7Rebirth.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters."
+      "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters.",
+      "pack": "FF7Rebirth"
     },
     {
       "id": "black-myth-wukong",
@@ -315,16 +327,17 @@
         "Black Myth Wukong"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "BlackMythWukong.ini",
+      "defaultProfile": "BlackMythWukong/BlackMythWukong.ini",
       "variants": [
         {
           "label": "Standard",
-          "file": "BlackMythWukong.ini"
+          "file": "BlackMythWukong/BlackMythWukong.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Optional C# fixes (GpFix, GpWarm with B1CSharpLoader) are in profiles/BlackMythWukong. Reduces stutter but does not remove all of it yet: ray tracing build bursts remain."
+      "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Batches its ray tracing builds. The game pack adds optional C# fixes (GpFix and GpWarm with B1CSharpLoader) for its garbage-collection freezes and mid-play code compiles. A few short spikes remain where big areas stream in.",
+      "pack": "BlackMythWukong"
     }
   ]
 }

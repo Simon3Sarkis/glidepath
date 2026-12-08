@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "star-wars-galactic-racer",
+  "gameName": "STAR WARS Galactic Racer",
+  "exeName": "SWGR-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "StarWarsGalacticRacer.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing."
+}

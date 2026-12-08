@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "hellblade-2",
+  "gameName": "Senua's Saga: Hellblade II",
+  "exeName": "Hellblade2-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "Hellblade2.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders."
+}

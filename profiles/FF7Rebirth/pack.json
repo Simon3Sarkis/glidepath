@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "ff7-rebirth",
+  "gameName": "FINAL FANTASY VII REBIRTH",
+  "exeName": "ff7rebirth_.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "FF7Rebirth-OptionB.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters."
+}

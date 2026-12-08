@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "wild-hearts",
+  "gameName": "WILD HEARTS",
+  "exeName": "WILD HEARTS.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "WildHearts-OptionB.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters."
+}

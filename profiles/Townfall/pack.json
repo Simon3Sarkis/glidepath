@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "townfall",
+  "gameName": "Silent Hill: Townfall",
+  "exeName": "Townfall-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "Townfall.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Graphics memory pooling (including screen buffers) and Unreal streaming settings."
+}

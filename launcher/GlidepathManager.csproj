@@ -7,7 +7,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>GlidepathManager</AssemblyName>
     <RootNamespace>GlidepathManager</RootNamespace>
-    <Version>0.6.8</Version>
+    <Version>0.7.0</Version>
     <Authors>Simon3Sarkis</Authors>
     <Product>Glidepath Manager</Product>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>

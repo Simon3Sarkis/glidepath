@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "control-resonant",
+  "gameName": "CONTROL Resonant",
+  "exeName": "CONTROLResonant.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "ControlResonant.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too."
+}

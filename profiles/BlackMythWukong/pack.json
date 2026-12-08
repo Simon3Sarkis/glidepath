@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "gameId": "black-myth-wukong",
+  "gameName": "Black Myth: Wukong",
+  "exeName": "b1-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "BlackMythWukong.ini",
+  "recipe": null,
+  "extras": [
+    {
+      "id": "csharp-fixes",
+      "label": "C# fixes: GpFix and GpWarm (with B1CSharpLoader)",
+      "info": "Removes the game's own 100-400 ms garbage-collection freezes, loads assets it would otherwise load in the middle of play, and compiles the game's C# code at the title screen instead of during play (the list of what to compile, learned in the tester's play, comes with it). Uses B1CSharpLoader 0.0.8 by chenstack: version.dll and a CSharpLoader folder, and a console window shows its log. The loader switches the game's C# to JIT mode; it ran without problems in over 50 launches. Don't use it online.",
+      "files": "files",
+      "recommended": true,
+      "detect": "CSharpLoader/Mods/GpFix/GpFix.dll",
+      "keep": [
+        "CSharpLoader/b1cs.ini",
+        "CSharpLoader/Mods/GpFix/gpfix.ini"
+      ],
+      "share": [
+        {
+          "path": "CSharpLoader/Mods/GpWarm/warm_keep.txt",
+          "merge": true
+        },
+        {
+          "path": "CSharpLoader/Mods/GpFix/preload.txt",
+          "merge": true
+        }
+      ],
+      "dirs": [
+        "CSharpLoader/Data",
+        "CSharpLoader/Plugins"
+      ]
+    }
+  ],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96,
+    "driver": "621.47",
+    "resolution": "2560x1440"
+  },
+  "results": [
+    {
+      "label": "Recorded 3-minute route from the shrine, replayed",
+      "avgFps": 106.7,
+      "low1Fps": 73.6,
+      "low01Fps": 54.0,
+      "worstMs": 26.6,
+      "date": "2026-12-08",
+      "notes": "With the C# fixes."
+    }
+  ],
+  "notes": "Pools the game's mid-play GPU and system-memory allocations, batches its ray tracing builds, spreads level streaming over more frames and preloads shaders. The game builds its own shaders at startup, so this pack has no shader recipe. A few 17-25 ms frames remain where big areas stream in.",
+  "exeSize": 728458376
+}

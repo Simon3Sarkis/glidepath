@@ -342,6 +342,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CmbSetup.SelectedIndex = g.Spec?.Variants.Count > 0 || g.Engine.StartsWith("UE") ? 0 : 1;
 
         LoadSettings();
+        RefreshPackCard();
         RefreshSession();
         RefreshShaderTab();
         RefreshSafeBanner();
@@ -757,6 +758,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             _ini.Uninstall(_game, deletePipelinesCache: false);
+            var packRec = Packs.Record(_game);
+            if (packRec != null && (packRec.Files.Count + packRec.Dirs.Count + packRec.Backups.Count) > 0 &&
+                MessageBox.Show(this, $"Also remove the fixes the game pack added ({string.Join(", ", packRec.Extras)})?", "Uninstall Glidepath",
+                                MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                Packs.RemoveExtras(_game);
             foreach (var r in _rows) r.Value = r.Original;
             ShowGame(_game, askToSave: false);
             RefreshLibraryHeader();
@@ -1156,6 +1162,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         OptimizeCrashBanner.Visibility = Visibility.Collapsed;
         OptimizeCard.Visibility = Visibility.Collapsed;
         LoadSettings();
+        RefreshPackCard();
         RefreshSession();
         ShowToast("The settings from before Optimize are back.");
     }

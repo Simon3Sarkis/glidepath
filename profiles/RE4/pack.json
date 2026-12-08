@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "re4-remake",
+  "gameName": "RESIDENT EVIL 4 (Remake)",
+  "exeName": "re4.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "RE4.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present)."
+}

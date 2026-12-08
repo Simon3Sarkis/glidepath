@@ -45,6 +45,8 @@ public class ProfileSpec
     [JsonPropertyName("githubRepo")] public string? GithubRepo { get; set; }
     [JsonPropertyName("notes")] public string Notes { get; set; } = "";
     [JsonPropertyName("steamAppId")] public int? SteamAppId { get; set; }
+    /// <summary>The game's pack folder under profiles\ (pack.json, settings, recipe, extras).</summary>
+    [JsonPropertyName("pack")] public string? Pack { get; set; }
 }
 
 public class CustomGameRecord
@@ -452,4 +454,6 @@ public class AppSettings
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>Graphics driver seen at the last start, to offer preparing shaders after an update.</summary>
     public string LastDriverVersion { get; set; } = "";
+    /// <summary>Name put on game packs the player exports (empty = none).</summary>
+    public string PackAuthor { get; set; } = "";
 }

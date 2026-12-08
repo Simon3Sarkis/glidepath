@@ -27,15 +27,25 @@ GpWarm  - With the loader's JIT mode, the game compiles C# the first time it
 
 Install
 -------
+With Glidepath Manager (0.7.0 and later): open Black Myth: Wukong, Settings tab,
+Game pack card, keep "C# fixes" ticked and press "Install this pack". It copies
+the files below into b1\Binaries\Win64 and keeps your own b1cs.ini and gpfix.ini
+if you already have them. Uninstalling Glidepath in the Manager offers to take
+them out again.
+
+By hand:
 1. Install Glidepath for Black Myth: Wukong in Glidepath Manager first.
-2. Copy everything in this folder except src\ and the readme files into the
-   game's b1\Binaries\Win64 folder (where b1-Win64-Shipping.exe is):
+2. Copy everything in the files\ folder into the game's b1\Binaries\Win64 folder
+   (where b1-Win64-Shipping.exe is):
        version.dll
        CSharpLoader\   (with Mods\GpFix and Mods\GpWarm inside)
    If another mod already uses version.dll, see B1CSharpLoader-README.en.md
    ("Compatibility with Other Plugins").
 3. Start the game. A console window opens with the loader's log - leave it
    open (set Console=0 in CSharpLoader\b1cs.ini to hide it).
+
+Mods\GpWarm\warm_keep.txt and Mods\GpFix\preload.txt come filled in from the
+tester's play, so the first launch is already warmed; both keep growing with yours.
 
 Remove: delete version.dll and the CSharpLoader folder from b1\Binaries\Win64.
 
@@ -50,8 +60,8 @@ B1CSharpLoader's CSharpModBase + Harmony).
 Credits and licenses
 --------------------
 - B1CSharpLoader 0.0.8 by chenstack (czastack):
-  https://github.com/czastack/B1CSharpLoader - included unchanged (version.dll,
-  CSharpLoader\, B1CSharpLoader-README.en.md). All credit for the loader goes to
+  https://github.com/czastack/B1CSharpLoader - included unchanged (files\version.dll,
+  files\CSharpLoader\, B1CSharpLoader-README.en.md). All credit for the loader goes to
   its author; if you like it, support the original project.
 - It ships these libraries, each under the MIT License:
   Harmony (0Harmony.dll) - Copyright (c) 2017 Andreas Pardeike,

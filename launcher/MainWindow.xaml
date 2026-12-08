@@ -522,6 +522,47 @@
                                             </WrapPanel>
                                         </Grid>
                                     </Border>
+                                    <!-- GLIDEPATH 0.7.0: game packs (tested setups to install, import and share) -->
+                                    <Border x:Name="PackCard" Style="{StaticResource Card}" Margin="0,0,0,16" Padding="20,16">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="Game pack" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
+                                                    <Button Style="{StaticResource InfoButton}" Click="Info_Click"
+                                                            Tag="Game pack|A game pack is a tested setup for one game: its Glidepath settings, a shader recipe when the game uses one, optional fixes made for that game, and the results it gave on the tester's PC.&#x0a;&#x0a;'Install this pack' puts it in the game's folder (your old settings are kept as glidepath.ini.before-pack). Then change anything you like below: the pack is only a starting point.&#x0a;&#x0a;'Share my setup' saves your own setup, recipe and results as a .gppack file. Other players load it with 'Import a pack'. Shared packs never hold DLLs or programs: optional fixes always come from the files that ship with Glidepath.|Results depend on the PC: a pack tested on a faster PC gives the same smoothness on yours, not the same frame rate."
+                                                            ToolTip="Tested setups for this game: install one, import one, or share yours."/>
+                                                </StackPanel>
+                                                <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <Button Content="Import a pack…" Click="PackImport_Click" Margin="8,0,0,0"/>
+                                                    <Button x:Name="BtnPackExport" Content="Share my setup…" Click="PackExport_Click" Margin="8,0,0,0"/>
+                                                </WrapPanel>
+                                            </Grid>
+                                            <TextBlock x:Name="TxtPackIntro" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                                            <StackPanel x:Name="PackBody">
+                                                <WrapPanel>
+                                                    <ComboBox x:Name="CmbPack" MinWidth="320" Margin="0,0,8,8" SelectionChanged="Pack_Changed" AutomationProperties.Name="Game pack"/>
+                                                    <Button x:Name="BtnPackRemove" Content="Remove from list" Click="PackRemove_Click" Margin="0,0,8,8"
+                                                            ToolTip="Removes this imported pack from the list. Nothing in the game's folder changes."/>
+                                                </WrapPanel>
+                                                <TextBlock x:Name="TxtPackTested" Style="{StaticResource BodyText}" TextWrapping="Wrap"/>
+                                                <StackPanel x:Name="PackResults" Margin="0,6,0,0"/>
+                                                <TextBlock x:Name="TxtPackNotes" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                                <StackPanel x:Name="PackExtras" Margin="0,10,0,0"/>
+                                                <TextBlock x:Name="TxtPackWarn" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                                                <WrapPanel Margin="0,12,0,0">
+                                                    <Button x:Name="BtnPackInstall" Style="{StaticResource AccentButtonStyle}" Content="Install this pack" Click="PackInstall_Click" Margin="0,0,8,0"/>
+                                                    <Button x:Name="BtnPackUndo" Content="Put my old settings back" Click="PackUndo_Click"
+                                                            ToolTip="Puts back the glidepath.ini this game had before the last pack install."/>
+                                                </WrapPanel>
+                                                <TextBlock x:Name="TxtPackState" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
                                     <Border Style="{StaticResource Card}" Margin="0,0,0,16" Padding="20,14">
                                         <Grid>
                                             <Grid.ColumnDefinitions>

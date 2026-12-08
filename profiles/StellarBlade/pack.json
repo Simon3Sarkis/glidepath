@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "stellar-blade",
+  "gameName": "Stellar Blade",
+  "exeName": "SB-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "StellarBlade.ini",
+  "recipe": "stellar-blade.recipes.bin",
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file."
+}

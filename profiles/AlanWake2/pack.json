@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "alan-wake-2",
+  "gameName": "Alan Wake 2",
+  "exeName": "AlanWake2.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "AlanWake2.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them."
+}

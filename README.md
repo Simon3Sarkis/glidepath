@@ -111,7 +111,29 @@ written over another mod's file of the same name.
 
 **Manual install** (without the Manager): copy `glidepath.dll` next to the game's `.exe`
 and rename it `winmm.dll` (for Galactic Racer and Stellar Blade: `version.dll`; for WILD
-HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/` there as `glidepath.ini`.
+HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/<Game>/` there as `glidepath.ini`.
+
+## Game packs
+
+Every game with a ready-made profile comes with a **game pack**: the setup it was tested
+with, the results it gave and the PC it was tested on. Open a game, **Settings** tab,
+**Game pack** card:
+
+- **Install this pack**: puts in the tested settings (yours are kept as
+  `glidepath.ini.before-pack`; **Put my old settings back** restores them), the shader
+  recipe when the game has one, and optional fixes made for that game (Black Myth: Wukong's
+  C# fixes). After that, change anything you like: the pack is only a starting point.
+- **Share my setup**: saves your own setup as a `.gppack` file, with a shader recipe made
+  from your play, the lists your fixes learned, your latest benchmark or play-session
+  results and your PC's parts (each optional). Testing-only options and folder names from
+  your PC are left out.
+- **Import a pack**: loads a `.gppack` someone shared. It is checked first: it must be for
+  this game, and it may only hold settings, a shader recipe and text lists, never DLLs or
+  programs (optional fixes always come from the files that ship with Glidepath).
+
+A pack tested on a faster PC gives the same smoothness on yours, not the same frame rate.
+In the repository each game's pack is a folder in `profiles/` (`pack.json`, its settings,
+its recipe and any extra files); a `.gppack` is a zip of the same thing.
 
 ## Games with a ready-made profile
 
@@ -140,20 +162,23 @@ one is missing, use **+** and pick its `.exe`).
 3-minute route through Chapter 1 played back the same way each time (RTX 4090, 1440p, ray
 tracing on), the profile removes the render-thread waits while the game makes new GPU and
 system-memory buffers mid-play, spreads streamed levels over more frames (the cave
-entrance), and preloads shaders. On that route: about 106.5 fps average, 1% low 72.5 fps,
-11-15 frames over 16.7 ms in 3 minutes, worst frame 30-32 ms (two runs).
+entrance), and preloads shaders. Since 0.7.0 it also runs the ray tracing geometry builds
+of a newly visible area together instead of one at a time with a GPU-wide wait after each
+(that burst went from 16-22 ms to under 9 ms on the GPU). With the C# fixes below, on that
+route: about 106.5 fps average, 1% low 73.6-73.9 fps, 0.1% low 54-56 fps, 9-14 frames over
+16.7 ms in 3 minutes, worst frame 24-30 ms (three runs; 0.6.9: 1% low 72.5 fps, worst 30-32 ms).
 
-What still hitches, and is being worked on:
-- a burst of ray tracing geometry builds when a new area comes into view (about 55 builds
-  in one frame, 16-22 ms on the GPU),
-- the frame where newly streamed meshes are first set up for ray tracing (20-29 ms),
-- a few one-off frames of 20-22 ms when new ray tracing shaders are built.
+What still hitches:
+- frames where the game creates hundreds of GPU resources at once as a new area streams in
+  (500-970 in one frame, 18-30 ms),
+- one frame of 15-25 ms when new ray tracing shaders are built.
 
 Optional, for the game's C# code: **GpFix** (stops the full blocking garbage collections
 the game forces during play, preloads the assets it otherwise loads with a frozen frame -
 first transformation, shrine menu) and **GpWarm** (compiles the game's C# ahead of time at
 the title screen). They run on [B1CSharpLoader](https://github.com/czastack/B1CSharpLoader)
-by chenstack (czastack), included with credit. Install steps: `profiles/BlackMythWukong/README.txt`.
+by chenstack (czastack), included with credit. The game pack installs them (tick **C# fixes**);
+manual steps: `profiles/BlackMythWukong/README.txt`.
 
 Games with anti-tamper protection that stops foreign DLLs (for example PRAGMATA) can't use
 it. Don't use mods in online modes that forbid them.

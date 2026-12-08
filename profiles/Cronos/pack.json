@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "cronos",
+  "gameName": "Cronos: The New Dawn",
+  "exeName": "Cronos-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-08",
+  "glidepathVersion": "0.7.0",
+  "settings": "Cronos.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Graphics memory pooling and remembered shaders. Unreal engine tweaks are off for this game."
+}
