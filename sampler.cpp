@@ -142,7 +142,7 @@ static const RUNTIME_FUNCTION* FuncOf(const Mod& m, UINT64 pc)
 // Samples
 // ----------------------------------------------------------------------------
 static const int MAX_FRAMES = 64;   // 0.6.8: was 28 - Unreal's game thread is often deeper, and a cut-off walk never reaches the thread's root
-static const int MAX_THREADS = 12;  // auto mode uses up to 5 of them (0.6.9: was 8)
+static const int MAX_THREADS = 48;  // auto mode uses up to 5 of them (0.6.9: was 8; 0.7.0: 48, for worker pools by name)
 static const int RING = 12288;   // ~4 s at 1000 Hz x 3 threads (6.6 MB)
 
 struct Sample { LONGLONG qpc; DWORD tid; BYTE n; UINT64 pc[MAX_FRAMES]; };
@@ -153,6 +153,7 @@ struct Tracked { DWORD tid; HANDLE h; char name[64]; bool byName; };
 static Tracked s_threads[MAX_THREADS];
 static int     s_nThreads;
 static int     s_topSelf = 8, s_topStack = 24;   // [Diagnostics] TopSelf / TopStack
+static int     s_busyStacks = 0;   // GLIDEPATH 0.7.0: [Diagnostics] BusyStacks - per thread, where its working (not waiting) samples are
 static int     s_waitStacks = 0;   // GLIDEPATH 0.6.9: [Diagnostics] WaitStacks - per thread, the N most frequent full stacks of its waiting samples
 static int     s_timeline = 0;     // GLIDEPATH 0.6.9: [Diagnostics] Timeline - one state character per sample and thread, in time order
 
@@ -599,6 +600,45 @@ static void Report(const Request& r)
                 fprintf(f, "    wait x%d: %s\n", v[i].second, v[i].first.c_str());
         }
     }
+    // GLIDEPATH 0.7.0: BusyStacks = N - this thread's working samples (not in a wait call), grouped by what is on top
+    // (the graphics driver, D3D12Core, another DLL by name, or the game's code) and the first 4 game-code return
+    // addresses under it (the leaf's own address left out, so one game function's samples group together). The N
+    // biggest groups are printed; the counts add up to the thread's working samples.
+    if (s_busyStacks > 0)
+    {
+        for (DWORD tid : tids)
+        {
+            std::unordered_map<std::string, int> groups; int busy = 0;
+            for (LONG64 i = last - 1; i >= first; --i)
+            {
+                const Sample& s = s_ring[i % RING];
+                if (s.qpc < from) break;
+                if (s.qpc > to || s.tid != tid || !s.n) continue;
+                std::string leaf = Where(s.pc[0], true);
+                if (IsWaitLeaf(leaf)) continue;
+                ++busy;
+                char c = StateChar(s.pc[0]);
+                std::string key;
+                int mi = ModOf(s.pc[0]);
+                if (c == 'x') key = "[game]";
+                else { key = "["; key += c; key += ' '; key += mi >= 0 ? s_mods[mi].name : "?"; key += "]"; }
+                int got = 0;
+                for (int k = 1; k < s.n && got < 4; ++k)
+                {
+                    int m = ModOf(s.pc[k]);
+                    if (m < 0 || !strstr(s_mods[m].name, ".exe")) continue;
+                    key += got ? " < " : " "; key += Where(s.pc[k], true); ++got;
+                }
+                groups[key]++;
+            }
+            auto nm = s_names2.find(tid);
+            fprintf(f, "  busy %s: %d working samples\n", nm != s_names2.end() ? nm->second.c_str() : "thread", busy);
+            std::vector<std::pair<std::string, int>> v(groups.begin(), groups.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+            for (size_t i = 0; i < v.size() && i < (size_t)s_busyStacks; ++i)
+                fprintf(f, "    busy x%d: %s\n", v[i].second, v[i].first.c_str());
+        }
+    }
     // GLIDEPATH 0.6.9: Timeline = 1 - every thread's samples in time order, one character each, so the lines can
     // be read side by side: '.' waiting (a wait call on top), 'g' waiting for the GPU (WaitForSynchronizationObject),
     // 'd' in the graphics driver, 'm' in D3D12Core, 'k' in another system DLL, 'x' in the game's code, 'o' elsewhere.
@@ -718,6 +758,7 @@ void SamplerInit(const char* ini, const char* dir)
     s_topSelf = GetPrivateProfileIntA("Diagnostics", "TopSelf", 8, ini); if (s_topSelf < 1) s_topSelf = 1;
     s_topStack = GetPrivateProfileIntA("Diagnostics", "TopStack", 24, ini); if (s_topStack < 1) s_topStack = 1;
     s_waitStacks = GetPrivateProfileIntA("Diagnostics", "WaitStacks", 0, ini); if (s_waitStacks > 20) s_waitStacks = 20;
+    s_busyStacks = GetPrivateProfileIntA("Diagnostics", "BusyStacks", 0, ini); if (s_busyStacks > 40) s_busyStacks = 40;
     s_timeline = GetPrivateProfileIntA("Diagnostics", "Timeline", 0, ini);
     if (s_hz < 100 || s_hz > 4000) s_hz = 1000;
     s_testEverySec = GetPrivateProfileIntA("Diagnostics", "TestReportEverySec", 0, ini);

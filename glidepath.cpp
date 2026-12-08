@@ -1359,6 +1359,154 @@ static void CcFrame(bool report, char* out, size_t n)
     InterlockedExchange(&g_ccFrameCreates, 0); InterlockedExchange(&g_ccSampled, 0);
 }
 
+// GLIDEPATH 0.7.0 (diagnostic): [Diagnostics] PlacedCreates = 1 - why the render graph keeps making placed resources.
+// Every placed create is sorted: a description (size, format, flags) never seen before; a known description at a heap
+// offset it never had (the frame's memory layout moved); or the same description at the same heap and offset again
+// (made before and let go - "repeat", split by how many frames ago). A HITCH line is followed by a PLACED line with
+// the frame's counts and its most common descriptions; the STATS block gets the 30 s totals. Measurement only.
+struct PlDesc { UINT64 key; void* heap; UINT64 off; LONG lastFrame; UINT64 w; UINT h; UINT16 d, mips; UINT fmt, flags; BYTE dim; };
+struct PlFull { UINT64 key; LONG lastFrame; };
+struct PlHeap { void* h; LONG first; };
+struct PlGroup { UINT64 key; LONG n[5]; UINT64 w; UINT h; UINT fmt, flags; BYTE dim; };
+enum { PL_NEW, PL_MOVED, PL_REP2, PL_REP60, PL_REPOLD, PL_N };
+static const char* const PL_NAME[PL_N] = { "new", "moved", "repeat<=2f", "repeat<=60f", "repeat>60f" };
+static const int PL_DESCS = 1 << 16, PL_FULLS = 1 << 20, PL_HEAPS = 4096, PL_GROUPS = 64;
+static int           g_plOn = -1;
+static SRWLOCK       g_plLock = SRWLOCK_INIT;
+static PlDesc*       g_plDesc;
+static PlFull*       g_plFull;
+static PlHeap        g_plHeap[PL_HEAPS];
+static PlGroup       g_plGrp[PL_GROUPS];
+static LONG          g_plFrame = 1, g_plGrpOver, g_plSameHeap, g_plNewHeaps, g_plInNewHeap;
+static LONG          g_plCnt[2][PL_N], g_plWin[2][PL_N], g_plWinSameHeap, g_plWinNewHeaps, g_plWinInNewHeap;
+static UINT64 PlMix(UINT64 h, UINT64 v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); return h * 0xFF51AFD7ED558CCDull; }
+static void PlNote(ID3D12Heap* heap, UINT64 off, const D3D12_RESOURCE_DESC* rd)
+{
+    if (g_plOn < 0)
+    {
+        g_plOn = GetPrivateProfileIntA("Diagnostics", "PlacedCreates", 0, g_files.iniPath) ? 1 : 0;
+        if (g_plOn)
+        {
+            g_plDesc = (PlDesc*)VirtualAlloc(NULL, sizeof(PlDesc) * PL_DESCS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            g_plFull = (PlFull*)VirtualAlloc(NULL, sizeof(PlFull) * PL_FULLS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (!g_plDesc || !g_plFull) g_plOn = 0;
+            Log("PLACED CREATES: %s - each placed create is sorted into new / moved / repeat", g_plOn ? "on" : "FAILED (no memory)");
+        }
+    }
+    if (g_plOn != 1 || !rd) return;
+    UINT64 k = PlMix(PlMix(PlMix(PlMix(PlMix(0, rd->Dimension), rd->Width), ((UINT64)rd->Height << 32) | rd->DepthOrArraySize),
+                           ((UINT64)rd->MipLevels << 32) | rd->Format), ((UINT64)rd->Flags << 32) | (rd->SampleDesc.Count << 8) | rd->Layout);
+    if (!k) k = 1;
+    UINT64 fk = PlMix(PlMix(k, (UINT64)heap), off); if (!fk) fk = 1;
+    int buf = rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? 0 : 1;
+    AcquireSRWLockExclusive(&g_plLock);
+    LONG fr = g_plFrame;
+    // heap first seen
+    bool newHeap = false;
+    for (UINT i = (UINT)(((UINT64)heap >> 4) * 2654435761u) % PL_HEAPS, n = 0; n < 64; ++n, i = (i + 1) % PL_HEAPS)
+    {
+        if (g_plHeap[i].h == heap) { newHeap = g_plHeap[i].first >= fr - 1; break; }
+        if (!g_plHeap[i].h) { g_plHeap[i].h = heap; g_plHeap[i].first = fr; newHeap = true; ++g_plNewHeaps; ++g_plWinNewHeaps; break; }
+    }
+    if (newHeap) { ++g_plInNewHeap; ++g_plWinInNewHeap; }
+    // the description
+    PlDesc* d = NULL; bool descSeen = false;
+    for (UINT i = (UINT)(k % PL_DESCS), n = 0; n < 256; ++n, i = (i + 1) % PL_DESCS)
+    {
+        if (g_plDesc[i].key == k) { d = &g_plDesc[i]; descSeen = true; break; }
+        if (!g_plDesc[i].key) { d = &g_plDesc[i]; break; }
+    }
+    // the exact placement
+    PlFull* f = NULL; bool fullSeen = false;
+    for (UINT i = (UINT)(fk % PL_FULLS), n = 0; n < 256; ++n, i = (i + 1) % PL_FULLS)
+    {
+        if (g_plFull[i].key == fk) { f = &g_plFull[i]; fullSeen = true; break; }
+        if (!g_plFull[i].key) { f = &g_plFull[i]; break; }
+    }
+    int cls;
+    if (fullSeen) { LONG age = fr - f->lastFrame; cls = age <= 2 ? PL_REP2 : age <= 60 ? PL_REP60 : PL_REPOLD; }
+    else if (descSeen) { cls = PL_MOVED; if (d->heap == heap) { ++g_plSameHeap; ++g_plWinSameHeap; } }
+    else cls = PL_NEW;
+    if (d)
+    {
+        if (!descSeen) { d->key = k; d->w = rd->Width; d->h = rd->Height; d->d = rd->DepthOrArraySize; d->mips = rd->MipLevels; d->fmt = rd->Format; d->flags = rd->Flags; d->dim = (BYTE)rd->Dimension; }
+        d->heap = heap; d->off = off; d->lastFrame = fr;
+    }
+    if (f) { f->key = fk; f->lastFrame = fr; }
+    ++g_plCnt[buf][cls]; ++g_plWin[buf][cls];
+    int gi = -1;
+    for (int i = 0; i < PL_GROUPS; ++i) if (!g_plGrp[i].key || g_plGrp[i].key == k) { gi = i; break; }
+    if (gi < 0) ++g_plGrpOver;
+    else
+    {
+        PlGroup& g = g_plGrp[gi];
+        if (!g.key) { g.key = k; g.w = rd->Width; g.h = rd->Height; g.fmt = rd->Format; g.flags = rd->Flags; g.dim = (BYTE)rd->Dimension; }
+        ++g.n[cls];
+    }
+    ReleaseSRWLockExclusive(&g_plLock);
+}
+static int PlCounts(char* out, size_t n, LONG (*c)[PL_N])
+{
+    int p = 0;
+    for (int b = 0; b < 2; ++b)
+    {
+        int q = _snprintf_s(out + p, n - p, _TRUNCATE, "%s%s", b ? " | textures" : "buffers", ""); if (q < 0) return p; p += q;
+        for (int k = 0; k < PL_N; ++k) { q = _snprintf_s(out + p, n - p, _TRUNCATE, " %s %ld", PL_NAME[k], c[b][k]); if (q < 0) return p; p += q; }
+    }
+    return p;
+}
+static void PlFrame(bool report, char* out, size_t n)
+{
+    out[0] = 0;
+    if (g_plOn != 1) return;
+    AcquireSRWLockExclusive(&g_plLock);
+    LONG tot = 0; for (int b = 0; b < 2; ++b) for (int k = 0; k < PL_N; ++k) tot += g_plCnt[b][k];
+    if (report && tot)
+    {
+        int p = _snprintf_s(out, n, _TRUNCATE, "PLACED %ld: ", tot);
+        p += PlCounts(out + p, n - p, g_plCnt);
+        int q = _snprintf_s(out + p, n - p, _TRUNCATE, " | moved within the same heap %ld | heaps first seen %ld, creates in heaps new this or last frame %ld | top:",
+                            g_plSameHeap, g_plNewHeaps, g_plInNewHeap);
+        if (q > 0) p += q;
+        bool used[PL_GROUPS] = {};
+        for (int r = 0; r < 8 && p > 0 && (size_t)p < n; ++r)
+        {
+            int best = -1; LONG bn = 0;
+            for (int i = 0; i < PL_GROUPS && g_plGrp[i].key; ++i)
+            {
+                LONG s = 0; for (int k = 0; k < PL_N; ++k) s += g_plGrp[i].n[k];
+                if (!used[i] && s > bn) { best = i; bn = s; }
+            }
+            if (best < 0) break;
+            used[best] = true;
+            const PlGroup& g = g_plGrp[best];
+            if (g.dim == D3D12_RESOURCE_DIMENSION_BUFFER)
+                q = _snprintf_s(out + p, n - p, _TRUNCATE, " %ld x buffer %llu B flags 0x%X", bn, (unsigned long long)g.w, g.flags);
+            else
+                q = _snprintf_s(out + p, n - p, _TRUNCATE, " %ld x tex%d %llux%u fmt %u flags 0x%X", bn, g.dim - 1, (unsigned long long)g.w, g.h, g.fmt, g.flags);
+            if (q < 0) break; p += q;
+            q = _snprintf_s(out + p, n - p, _TRUNCATE, " (%ld/%ld/%ld/%ld/%ld);", g.n[0], g.n[1], g.n[2], g.n[3], g.n[4]);
+            if (q < 0) break; p += q;
+        }
+        if (g_plGrpOver) _snprintf_s(out + p, n - p, _TRUNCATE, " %ld in other descriptions", g_plGrpOver);
+    }
+    memset(g_plCnt, 0, sizeof(g_plCnt)); memset(g_plGrp, 0, sizeof(g_plGrp));
+    g_plGrpOver = g_plSameHeap = g_plNewHeaps = g_plInNewHeap = 0;
+    ++g_plFrame;
+    ReleaseSRWLockExclusive(&g_plLock);
+}
+static void PlWindow(char* out, size_t n)
+{
+    out[0] = 0;
+    if (g_plOn != 1) return;
+    AcquireSRWLockExclusive(&g_plLock);
+    int p = PlCounts(out, n, g_plWin);
+    _snprintf_s(out + p, n - p, _TRUNCATE, " | moved within the same heap %ld | heaps first seen %ld, creates in new heaps %ld",
+                g_plWinSameHeap, g_plWinNewHeaps, g_plWinInNewHeap);
+    memset(g_plWin, 0, sizeof(g_plWin)); g_plWinSameHeap = g_plWinNewHeaps = g_plWinInNewHeap = 0;
+    ReleaseSRWLockExclusive(&g_plLock);
+}
+
 static void Finish(const CallScope& s, Kind k, HRESULT hr, UINT64 bytes,
                    const D3D12_HEAP_PROPERTIES* hp, UINT32 heapFlags,
                    const D3D12_RESOURCE_DESC* rd, UINT32 count)
@@ -3279,6 +3427,7 @@ static HRESULT STDMETHODCALLTYPE h_CPR(ID3D12Device* d, ID3D12Heap* h, UINT64 of
     t_createState = (UINT)st;
     HRESULT hr = o_CPR(d, h, off, rd, st, cv, riid, pp);
     Finish(s, K_PLACED, hr, ResourceBytes(d, rd), NULL, 0, rd, 0);
+    if (SUCCEEDED(hr) && pp) PlNote(h, off, rd);   // GLIDEPATH 0.7.0: [Diagnostics] PlacedCreates
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CPR1(ID3D12Device* d, ID3D12Heap* h, UINT64 off, const D3D12_RESOURCE_DESC1* rd,
@@ -3288,6 +3437,7 @@ static HRESULT STDMETHODCALLTYPE h_CPR1(ID3D12Device* d, ID3D12Heap* h, UINT64 o
     t_createState = (UINT)st;
     HRESULT hr = o_CPR1(d, h, off, rd, st, cv, riid, pp);
     Finish(s, K_PLACED1, hr, ResourceBytes(d, DESC(rd)), NULL, 0, DESC(rd), 0);
+    if (SUCCEEDED(hr) && pp) PlNote(h, off, DESC(rd));
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CPR2(ID3D12Device* d, ID3D12Heap* h, UINT64 off, const D3D12_RESOURCE_DESC1* rd,
@@ -3296,6 +3446,7 @@ static HRESULT STDMETHODCALLTYPE h_CPR2(ID3D12Device* d, ID3D12Heap* h, UINT64 o
     CallScope s;
     HRESULT hr = o_CPR2(d, h, off, rd, lay, cv, nf, fmts, riid, pp);
     Finish(s, K_PLACED2, hr, ResourceBytes(d, DESC(rd)), NULL, 0, DESC(rd), 0);
+    if (SUCCEEDED(hr) && pp) PlNote(h, off, DESC(rd));
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CRR(ID3D12Device* d, const D3D12_RESOURCE_DESC* rd, D3D12_RESOURCE_STATES st,
@@ -3827,6 +3978,8 @@ static void OnFrame()
     if (g_cfg.logging >= 2) CpuFrame(hitch, cpuTxt, sizeof(cpuTxt)); else cpuTxt[0] = 0;
     static char ccTxt[1400];
     CcFrame(hitch && g_cfg.logging >= 2, ccTxt, sizeof(ccTxt));
+    static char plTxt[1400];
+    PlFrame(hitch && g_cfg.logging >= 2, plTxt, sizeof(plTxt));
     NoteFrame(now, ms);
     PsoFrame(now, ms);
     GpuDiagFrame();   // GLIDEPATH 0.6.9: GPU timer harvest + RTBUILD line
@@ -3874,6 +4027,7 @@ static void OnFrame()
             by / 1048576.0, kBuf, kBufB / 1048576.0, kAs, kAsB / 1048576.0, kTex, kTexB / 1048576.0, Ms(ct), Ms(wt), Ms(ot), psos, psoMs, psoLongest, rts, rtMs, rtLongest, rtAs, cpuTxt, g_sub.on ? "on" : "off", tops[0] ? tops : "-",
             Ms(now - g_qpc0));
         if (ccTxt[0]) Log2("%s", ccTxt);
+        if (plTxt[0]) Log2("%s", plTxt);
     }
 
     if (Ms(now - g_stats.windowStart) >= 30000.0)
@@ -3903,6 +4057,11 @@ static void OnFrame()
             LONG mips = InterlockedExchange(&g_rkMips, 0), big = InterlockedExchange(&g_rkBig, 0);
             Log2("KINDS %.0f s: %s | plain textures with mips %ld, 2048+ wide %ld",
                  Ms(now - g_stats.windowStart) / 1000.0, kt, mips, big);
+        }
+        {
+            char pl[700];
+            PlWindow(pl, sizeof(pl));
+            if (pl[0]) Log2("PLACED %.0f s: %s", Ms(now - g_stats.windowStart) / 1000.0, pl);
         }
         {
             char lows[192];
