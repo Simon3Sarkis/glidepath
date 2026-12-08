@@ -21,12 +21,17 @@ files = [(pub / "GlidepathManager.exe", "GlidepathManager.exe"),
          (root / "dist" / "glidepath-precompile.exe", "glidepath-precompile.exe"),
          (root / "README.md", "README.md"),
          (root / "LICENSE", "LICENSE")]
+dirs = []   # empty folders the package needs (B1CSharpLoader's Data / Plugins)
 for p in sorted((root / "profiles").rglob("*")):
     if p.is_file():
         files.append((p, p.relative_to(root).as_posix()))
+    elif p.is_dir() and not any(p.iterdir()):
+        dirs.append(p.relative_to(root).as_posix() + "/")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for src, name in files:
         if not src.exists():
             sys.exit(f"missing: {src}")
         z.write(src, top + name)
+    for d in dirs:
+        z.writestr(top + d, "")
 print(out, f"{out.stat().st_size / 1e6:.1f} MB", len(files), "files")

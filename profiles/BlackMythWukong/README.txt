@@ -1,0 +1,76 @@
+Glidepath - Black Myth: Wukong C# fixes (optional)
+====================================================
+
+Glidepath itself (winmm.dll + glidepath.ini, installed by Glidepath Manager)
+works on its own. This folder adds two small C# mods for the game's own C#
+code. They need B1CSharpLoader, which is included here.
+
+What they do
+------------
+GpFix   - LightGC: during play the game forces full, blocking garbage
+          collections (100-400 ms frames when walking back into a streamed
+          area, from its memory timer, and when the menu's character view
+          opens). GpFix keeps only the cheap part and leaves the collections to
+          the engine's own schedule. With the game's low-memory flag set, or on
+          loading screens, nothing changes.
+          Preload: assets the game loads synchronously during play (freezing a
+          frame - the first transformation, the shrine menu, menu pages) are
+          remembered in Mods\GpFix\preload.txt and loaded in the background
+          after each level load. Settings: Mods\GpFix\gpfix.ini.
+GpWarm  - With the loader's JIT mode, the game compiles C# the first time it
+          runs - in the middle of play. Glidepath records what was compiled
+          ([Mono] JitRecord in glidepath.ini); GpWarm compiles that list ahead
+          of time at the title screen, on a low-priority thread. It runs no
+          game code. It helps from the second launch on (the first one records).
+
+Install
+-------
+1. Install Glidepath for Black Myth: Wukong in Glidepath Manager first.
+2. Copy everything in this folder except src\ and the readme files into the
+   game's b1\Binaries\Win64 folder (where b1-Win64-Shipping.exe is):
+       version.dll
+       CSharpLoader\   (with Mods\GpFix and Mods\GpWarm inside)
+   If another mod already uses version.dll, see B1CSharpLoader-README.en.md
+   ("Compatibility with Other Plugins").
+3. Start the game. A console window opens with the loader's log - leave it
+   open (set Console=0 in CSharpLoader\b1cs.ini to hide it).
+
+Remove: delete version.dll and the CSharpLoader folder from b1\Binaries\Win64.
+
+Note: the loader switches the game's C# from its interpreter to JIT mode (its
+author warns this may affect stability, and some trainers stop working). It ran
+without problems in our testing (over 50 launches). Don't use it online.
+
+Logs: Mods\GpFix\gpfix.txt, Mods\GpWarm\warm.txt.
+Source: src\GpFix.cs, src\GpWarm.cs (built against the game's own C# and
+B1CSharpLoader's CSharpModBase + Harmony).
+
+Credits and licenses
+--------------------
+- B1CSharpLoader 0.0.8 by chenstack (czastack):
+  https://github.com/czastack/B1CSharpLoader - included unchanged (version.dll,
+  CSharpLoader\, B1CSharpLoader-README.en.md). All credit for the loader goes to
+  its author; if you like it, support the original project.
+- It ships these libraries, each under the MIT License:
+  Harmony (0Harmony.dll) - Copyright (c) 2017 Andreas Pardeike,
+    https://github.com/pardeike/Harmony
+  Mono.Cecil (Mono.Cecil*.dll) - Copyright (c) 2008 - 2015 Jb Evain,
+    Copyright (c) 2008 - 2011 Novell, Inc., https://github.com/jbevain/cecil
+  SharpDX (SharpDX*.dll) - Copyright (c) 2010-2014 SharpDX - Alexandre Mutel,
+    https://github.com/sharpdx/SharpDX
+
+  MIT License: Permission is hereby granted, free of charge, to any person
+  obtaining a copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including without
+  limitation the rights to use, copy, modify, merge, publish, distribute,
+  sublicense, and/or sell copies of the Software, and to permit persons to whom
+  the Software is furnished to do so, subject to the following conditions: The
+  above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS
+  IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+  LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
+  AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+  LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+  CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- GpFix and GpWarm are part of Glidepath (same license as Glidepath).

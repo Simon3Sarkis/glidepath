@@ -45,6 +45,9 @@ const int VT_CreatePipelineLibrary       = DEV(CreatePipelineLibrary);
 const int VT_CreatePipelineState         = DEV(CreatePipelineState);
 // GLIDEPATH: root signatures, for the pipeline recorder (pso.cpp)
 const int VT_CreateRootSignature         = DEV(CreateRootSignature);
+// GLIDEPATH 0.6.9: ray tracing pipelines (state objects) - timed only
+const int VT_CreateStateObject           = DEV(CreateStateObject);
+const int VT_AddToStateObject            = DEV(AddToStateObject);
 
 // GLIDEPATH: stand-in pipelines ([Shaders] Async, pso.cpp) - the command list calls
 // that take or use a pipeline, and the device call that takes an initial one
@@ -59,9 +62,17 @@ const int VT_L_SetPipelineState         = LIST(SetPipelineState);
 const int VT_L_ExecuteIndirect          = LIST(ExecuteIndirect);
 const int VT_L_DispatchMesh             = LIST(DispatchMesh);
 const int VT_L_Dispatch                 = LIST(Dispatch);
+// GLIDEPATH 0.6.9: ray tracing acceleration structure builds / compaction info (ID3D12GraphicsCommandList4)
+const int VT_L_BuildRaytracingAS        = LIST(BuildRaytracingAccelerationStructure);
+const int VT_L_EmitRaytracingASInfo     = LIST(EmitRaytracingAccelerationStructurePostbuildInfo);
 #define PLIB(f) (int)(offsetof(ID3D12PipelineLibraryVtbl, f) / sizeof(void*))
 const int VT_PL_StorePipeline           = PLIB(StorePipeline);
 const int VT_PL_GetSerializedSize       = PLIB(GetSerializedSize);
 const int VT_PL_Serialize               = PLIB(Serialize);
 #define ADAP(f) (int)(offsetof(IDXGIAdapter3Vtbl, f) / sizeof(void*))
 const int VT_A_QueryVideoMemoryInfo     = ADAP(QueryVideoMemoryInfo);
+// GLIDEPATH 0.6.9: [Diagnostics] GpuListOps (gpudiag.cpp) - the calls counted per command list, in its OP_ order
+const int VT_LO[18] = { LIST(Reset), LIST(DrawInstanced), LIST(DrawIndexedInstanced), LIST(Dispatch), LIST(CopyBufferRegion),
+    LIST(CopyTextureRegion), LIST(CopyResource), LIST(SetPipelineState), LIST(ResourceBarrier), LIST(ClearDepthStencilView),
+    LIST(ClearRenderTargetView), LIST(ClearUnorderedAccessViewUint), LIST(ClearUnorderedAccessViewFloat), LIST(BeginEvent),
+    LIST(ExecuteIndirect), LIST(BuildRaytracingAccelerationStructure), LIST(CopyRaytracingAccelerationStructure), LIST(DispatchRays) };

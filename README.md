@@ -120,10 +120,12 @@ HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/` there as `gli
 | STAR WARS Galactic Racer | Unreal Engine 5 |
 | Silent Hill: Townfall | Unreal Engine 5 |
 | Senua's Saga: Hellblade II | Unreal Engine 5 |
+| Black Myth: Wukong (see below) | Unreal Engine 5 |
 | Cronos: The New Dawn | Unreal Engine 5 |
 | Lies of P | Unreal Engine 4 |
 | Stellar Blade | Unreal Engine 4 |
 | The First Berserker: Khazan | Unreal Engine 4 |
+| FINAL FANTASY VII REBIRTH | Unreal Engine 4 |
 | RESIDENT EVIL 4 (Remake) | RE Engine |
 | CONTROL Resonant | Northlight |
 | Alan Wake 2 | Northlight |
@@ -131,6 +133,27 @@ HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/` there as `gli
 
 Other DirectX 12 games show up in the library by themselves and get a general setup (if
 one is missing, use **+** and pick its `.exe`).
+
+### Black Myth: Wukong
+
+**It helps, but it doesn't remove all of Wukong's stutter yet.** Measured on a recorded
+3-minute route through Chapter 1 played back the same way each time (RTX 4090, 1440p, ray
+tracing on), the profile removes the render-thread waits while the game makes new GPU and
+system-memory buffers mid-play, spreads streamed levels over more frames (the cave
+entrance), and preloads shaders. On that route: about 106.5 fps average, 1% low 72.5 fps,
+11-15 frames over 16.7 ms in 3 minutes, worst frame 30-32 ms (two runs).
+
+What still hitches, and is being worked on:
+- a burst of ray tracing geometry builds when a new area comes into view (about 55 builds
+  in one frame, 16-22 ms on the GPU),
+- the frame where newly streamed meshes are first set up for ray tracing (20-29 ms),
+- a few one-off frames of 20-22 ms when new ray tracing shaders are built.
+
+Optional, for the game's C# code: **GpFix** (stops the full blocking garbage collections
+the game forces during play, preloads the assets it otherwise loads with a frozen frame -
+first transformation, shrine menu) and **GpWarm** (compiles the game's C# ahead of time at
+the title screen). They run on [B1CSharpLoader](https://github.com/czastack/B1CSharpLoader)
+by chenstack (czastack), included with credit. Install steps: `profiles/BlackMythWukong/README.txt`.
 
 Games with anti-tamper protection that stops foreign DLLs (for example PRAGMATA) can't use
 it. Don't use mods in online modes that forbid them.
@@ -248,5 +271,10 @@ Marked `GLIDEPATH` in the source.
 - Ishimura Patch by lukeman3000 - the D3D12 suballocation, logging and crash report
   this is built on: https://github.com/lukeman3000/ishimura-patch
 - MinHook by Tsuda Kageyu (`third_party/minhook`, its own license).
+- B1CSharpLoader by chenstack (czastack), https://github.com/czastack/B1CSharpLoader - the C#
+  mod loader the Black Myth: Wukong C# fixes run on, included unchanged in
+  `profiles/BlackMythWukong` with Harmony, Mono.Cecil and SharpDX (MIT; notices there).
+- WukongTweak by Lyall (MIT, https://github.com/Lyall/WukongTweak) - the byte pattern and object
+  layout `uecon.cpp` [UE.Live] uses to find Unreal's console variables (reimplemented, no code copied).
 - Engine settings informed by community UE5 stutter research, including the Silent
   Hill 2 Stuttering Fix by xNestya (behaviour observed from its logs only; no code used).

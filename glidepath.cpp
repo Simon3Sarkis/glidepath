@@ -88,6 +88,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include <intrin.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -117,7 +118,7 @@ extern "C" BOOL  GP_PlaySoundA(LPCSTR, HMODULE, DWORD);
 #undef PlaySound
 #define PlaySoundA              GP_PlaySoundA
 void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN);   // ue5.cpp
-static char g_ueSummary[512] = "";   // what UeApplyEngineIni did (DllMain), logged by InitThread
+static char g_ueSummary[1400] = "";   // what UeApplyEngineIni did (DllMain), logged by InitThread
 void EnvApply(const char* ini, const char* dir, char* summary, size_t summaryN);   // env.cpp (0.6.8)
 static char g_envSummary[600] = "";  // what EnvApply set (DllMain), logged by InitThread
 int  SafeModeStart(const char* dir, const char* ini, char* effIni, size_t effN, char* summary, size_t sumN);   // safemode.cpp (0.6.2)
@@ -131,7 +132,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.6.8";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.6.9";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -147,7 +148,8 @@ extern const int VT_GetResourceAllocationInfo, VT_CreateCommittedResource, VT_Cr
     VT_CreatePlacedResource2, VT_CreateReservedResource2, VT_Present, VT_Present1,
     VT_CreateCommandQueue, VT_CreateCommandQueue1, VT_Q_ExecuteCommandLists, VT_Q_Signal, VT_Q_Wait,
     VT_CreateGraphicsPipelineState, VT_CreateComputePipelineState, VT_CreateCommandAllocator,
-    VT_CreatePipelineLibrary, VT_CreatePipelineState, VT_CreateRootSignature, VT_A_QueryVideoMemoryInfo;
+    VT_CreatePipelineLibrary, VT_CreatePipelineState, VT_CreateRootSignature, VT_A_QueryVideoMemoryInfo,
+    VT_CreateStateObject, VT_AddToStateObject, VT_L_BuildRaytracingAS, VT_L_EmitRaytracingASInfo;
 }
 
 // ----------------------------------------------------------------------------
@@ -177,6 +179,7 @@ struct Config
     int  maxResourceKB = 16384;
     int  maxPoolMB = 0;    // GLIDEPATH: 0 = automatic, a share of the card's memory budget (SubAutoPoolMB)
     int  hostBlockMB = 32;
+    int  subSysBuffers = 0;   // GLIDEPATH 0.6.9: SuballocateSystemBuffers
     int  maxHostPoolMB = 512;
     int  probe = 0;
     int  reflex = 1;   // GLIDEPATH: 1 = leave NVIDIA Reflex to the game (DLSS frame generation needs it)
@@ -453,6 +456,15 @@ static const char* DEFAULT_INI =
 "HostBlockMB = 32\n"
 "MaxHostPoolMB = 512\n"
 "\n"
+"; (read at launch) 1 = also pool the buffers a game keeps in system memory the\n"
+"; CPU cannot map (a CUSTOM heap: CPU page NOT_AVAILABLE, memory pool L0), in\n"
+"; blocks of HostBlockMB made ahead of need, up to MaxHostPoolMB; one buffer\n"
+"; may fill a whole block. Black Myth: Wukong makes 32 MB pages of this kind\n"
+"; (use HostBlockMB = 64 with it): one mid-play create waited 11-24 ms on the\n"
+"; render thread. No block is made until the game asks for the first one.\n"
+"; Default 0.\n"
+"SuballocateSystemBuffers = 0\n"
+"\n"
 "[Reflex]\n"
 "\n"
 "; (read at launch) 1 = leave NVIDIA Reflex to the game (default; DLSS frame\n"
@@ -528,6 +540,16 @@ static const char* DEFAULT_INI =
 "; How long a run lasts, in seconds of play; 0 = until the key is pressed again\n"
 "Seconds = 60\n"
 "\n"
+"; (read at launch) 1 = when the game exits, write glidepath_bench.txt (average, 1% and 0.1% lows,\n"
+"; hitch counts, the worst frames, the same per minute) and glidepath_frames.csv (every frame time)\n"
+"; for the whole session, for comparing scripted runs offline.\n"
+"Summary = 0\n"
+"; (read at launch) Save a small PNG of the picture every N seconds into glidepath_frames next to the\n"
+"; game, with its brightness in the log, to catch rendering glitches in unattended runs. 0 = off.\n"
+"FrameDumpSeconds = 0\n"
+"; Width of those PNGs in pixels\n"
+"FrameDumpWidth = 960\n"
+"\n"
 "[Prefetch]\n"
 "\n"
 "; (read at launch) Notes which parts of the game's files it reads while you play, and at the next\n"
@@ -554,7 +576,15 @@ static const char* DEFAULT_INI =
 "; (read at launch) The threads to look at, by the start of their name.\n"
 "; auto = the thread that presents frames plus the busiest threads (for games\n"
 "; whose threads aren't named like Unreal's).\n"
-"Threads = GameThread,RenderThread,RHIThread\n";
+"Threads = GameThread,RenderThread,RHIThread\n"
+"\n"
+"; (read at launch) WaitStacks = N: each report adds, per thread, its N most frequent\n"
+"; complete call stacks of waiting samples - who waits for what. 0 = off.\n"
+"WaitStacks = 0\n"
+"\n"
+"; (read at launch) Timeline = 1: each report adds one line per thread, one character per\n"
+"; sample in time order (. waiting, g waiting for the GPU, d driver, m D3D12, x game code).\n"
+"Timeline = 0\n";
 #endif
 
 // One reader for boot and live (the Mouse Fix rule). Every key falls back to
@@ -581,6 +611,7 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.maxPoolMB     = GetPrivateProfileIntA(fix, "MaxPoolMB", fb.maxPoolMB, ini);
     c.maxResourceKB = GetPrivateProfileIntA(fix, "MaxResourceKB", fb.maxResourceKB, ini);
     c.hostBlockMB   = GetPrivateProfileIntA(fix, "HostBlockMB", fb.hostBlockMB, ini);
+    c.subSysBuffers = GetPrivateProfileIntA(fix, "SuballocateSystemBuffers", fb.subSysBuffers, ini) != 0;
     c.maxHostPoolMB = GetPrivateProfileIntA(fix, "MaxHostPoolMB", fb.maxHostPoolMB, ini);
     c.autoPool = fb.autoPool;
     if (over)
@@ -714,6 +745,7 @@ static void LoadConfig()
 static LONGLONG g_qpcFreq = 1, g_qpc0 = 0;
 static inline LONGLONG Now() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 static inline double Ms(LONGLONG ticks) { return ticks * 1000.0 / (double)g_qpcFreq; }
+LONGLONG GpQpc0() { return g_qpc0; }   // GLIDEPATH 0.6.9: mono.cpp stamps JIT compiles on the same clock as the hitch log
 
 // ----------------------------------------------------------------------------
 // Logging (the Mouse Fix log: one critical section, opened once, shared for
@@ -928,14 +960,115 @@ static void Log2(const char* fmt, ...)
 
 // GLIDEPATH: [Advanced] CacheCores - on a CPU whose cores don't all share the same size of
 // L3 cache (Ryzen X3D with two dies: one die has the 3D V-Cache), keep the game on the cores
-// with the larger L3. AMD's driver does this only for programs it recognizes as games; a game
-// it didn't recognize ran spread over both dies (Galactic Racer, 2026-12-02).
+// with the larger L3, or with CacheCores = split keep frame-critical threads (Game/Render/RHI)
+// on the V-Cache die while moving background shader compilers & streaming workers to the other die.
+static DWORD_PTR g_splitVCacheMask = 0;
+static DWORD_PTR g_splitOtherMask  = 0;
+static DWORD_PTR g_cacheDieMask    = 0;   // GLIDEPATH 0.6.9: the larger-L3 cores (HITCH lines' cpu part), 0 = one kind of core
+static DWORD     g_splitMainTid    = 0;
+
+static bool StartsWithI(const char* s, const char* prefix)
+{
+    while (*prefix) { if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return false; ++s; ++prefix; }
+    return true;
+}
+
+static DWORD WINAPI SplitAffinityThread(LPVOID)
+{
+    typedef HRESULT (WINAPI* PFN_GTD)(HANDLE, PWSTR*);
+    PFN_GTD pGtd = (PFN_GTD)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+    DWORD myPid = GetCurrentProcessId();
+    DWORD myTid = GetCurrentThreadId();
+    SetThreadAffinityMask(GetCurrentThread(), g_splitOtherMask);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
+    struct Seen { DWORD tid; int role; };
+    Seen seen[512];
+    int nSeen = 0;
+    int lastFrame = -1, lastBg = -1, logs = 0;
+
+    for (int pass = 0; ; ++pass)
+    {
+        Sleep(pass < 40 ? 500 : 2500);
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap == INVALID_HANDLE_VALUE) continue;
+        THREADENTRY32 te = {}; te.dwSize = sizeof(te);
+        int frameCount = 0, bgCount = 0;
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        {
+            if (te.th32OwnerProcessID != myPid || te.th32ThreadID == myTid) continue;
+            HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+            if (!h) continue;
+            int prio = GetThreadPriority(h);
+            char name[96] = "";
+            if (pGtd)
+            {
+                PWSTR w = NULL;
+                if (SUCCEEDED(pGtd(h, &w)) && w)
+                {
+                    WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL);
+                    LocalFree(w);
+                }
+            }
+            int role = 0;
+            if (te.th32ThreadID == g_splitMainTid ||
+                StartsWithI(name, "GameThread") ||
+                StartsWithI(name, "RenderThread") ||
+                StartsWithI(name, "RHIThread") ||
+                StartsWithI(name, "RHISubmission") ||
+                StartsWithI(name, "RHIInterrupt") ||
+                StartsWithI(name, "AudioThread"))
+            {
+                role = 1; // CCD0: 3D V-Cache die
+                ++frameCount;
+            }
+            else if (prio < THREAD_PRIORITY_NORMAL ||
+                     StartsWithI(name, "Background Worker") ||
+                     StartsWithI(name, "Reserve Worker") ||
+                     StartsWithI(name, "D3D Background") ||
+                     StartsWithI(name, "FAsyncLoading") ||
+                     StartsWithI(name, "IoDispatcher") ||
+                     StartsWithI(name, "IoService") ||
+                     StartsWithI(name, "ShaderCompiling") ||
+                     StartsWithI(name, "Glidepath") ||
+                     StartsWithI(name, "PoolThread"))
+            {
+                role = 2; // CCD1: frequency die for compilers & streaming
+                ++bgCount;
+            }
+
+            if (role != 0)
+            {
+                int idx = -1;
+                for (int i = 0; i < nSeen; ++i) if (seen[i].tid == te.th32ThreadID) { idx = i; break; }
+                bool needSet = (idx < 0) || (seen[idx].role != role);
+                if (needSet)
+                {
+                    SetThreadAffinityMask(h, role == 1 ? g_splitVCacheMask : g_splitOtherMask);
+                    if (idx >= 0) seen[idx].role = role;
+                    else if (nSeen < 512) seen[nSeen++] = { te.th32ThreadID, role };
+                }
+            }
+            CloseHandle(h);
+        }
+        CloseHandle(snap);
+        if ((frameCount != lastFrame || bgCount != lastBg) && logs < 12)
+        {
+            lastFrame = frameCount; lastBg = bgCount; ++logs;
+            Log("CPU: split-CCD pinned %d frame thread(s) to V-Cache die (0x%llX), %d worker/compiler thread(s) to other die (0x%llX)",
+                frameCount, (unsigned long long)g_splitVCacheMask, bgCount, (unsigned long long)g_splitOtherMask);
+        }
+    }
+    return 0;
+}
+
 static void KeepOnCacheCores(const char* ini)
 {
     char val[32] = "0";
     GetPrivateProfileStringA("Advanced", "CacheCores", "0", val, sizeof(val), ini);
-    bool isAuto = _stricmp(val, "auto") == 0;
-    bool isOn   = isAuto || _stricmp(val, "1") == 0 || _stricmp(val, "on") == 0 || _stricmp(val, "true") == 0;
+    bool isSplit = _stricmp(val, "split") == 0;
+    bool isAuto  = _stricmp(val, "auto") == 0;
+    bool isOn    = isSplit || isAuto || _stricmp(val, "1") == 0 || _stricmp(val, "on") == 0 || _stricmp(val, "true") == 0;
     if (!isOn) { Log("CPU: CacheCores = 0 - Windows picks the cores"); return; }
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
@@ -958,15 +1091,27 @@ static void KeepOnCacheCores(const char* ini)
     free(buf);
     if (l3s < 2 || bigSize == smallSize) { Log("CPU: all cores share the same size of L3 cache - CacheCores has nothing to do"); return; }
 
-    // A hard affinity, not CPU sets: CPU sets are only a preference, and while AMD's driver has
-    // the V-Cache cores parked (it does for programs it doesn't know as games) Windows ran the
-    // threads on the other die anyway (tested 2026-12-02). Threads the game later pins to a core
-    // outside these just keep the process's cores (Windows refuses such a mask).
     DWORD_PTR procMask = 0, sysMask = 0;
     GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask);
     DWORD_PTR want = (DWORD_PTR)big.Mask & sysMask;
+    DWORD_PTR other = sysMask & ~want;
     WORD groups = GetActiveProcessorGroupCount();
     if (groups > 1 || !want) { Log("CPU: CacheCores - more than one processor group, left to Windows"); return; }
+    g_cacheDieMask = want;
+    if (isSplit && other)
+    {
+        g_splitVCacheMask = want;
+        g_splitOtherMask  = other;
+        g_splitMainTid    = GetCurrentThreadId();
+        SetThreadAffinityMask(GetCurrentThread(), want);
+        HANDLE t = CreateThread(NULL, 0, SplitAffinityThread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        int nBig = 0; for (DWORD_PTR m = want; m; m &= m - 1) ++nBig;
+        int nOth = 0; for (DWORD_PTR m = other; m; m &= m - 1) ++nOth;
+        Log("CPU: split-CCD affinity ON ([Advanced] CacheCores = split): frame threads on V-Cache die (%lu MB, %d threads, mask 0x%llX), background/compiler workers on other die (%lu MB, %d threads, mask 0x%llX)",
+            bigSize >> 20, nBig, (unsigned long long)want, smallSize >> 20, nOth, (unsigned long long)other);
+        return;
+    }
     if (!SetProcessAffinityMask(GetCurrentProcess(), want)) { Log("CPU: CacheCores - setting the cores failed (error %lu)", GetLastError()); return; }
     int n = 0; for (DWORD_PTR m = want; m; m &= m - 1) ++n;
     Log("CPU: game kept on the cores with the larger L3 cache (%lu MB against %lu MB): %d logical processors, mask 0x%llX ([Advanced] CacheCores)",
@@ -993,6 +1138,7 @@ static volatile LONG  g_slotCount = 0;
 static thread_local int      t_slot = -1;
 static thread_local int      t_inCreate = 0;
 static thread_local LONGLONG t_waitTicks = 0;   // running total of this thread's KMT waits
+static thread_local UINT     t_createState = 0; // GLIDEPATH 0.6.9: initial state of the create in progress (Finish reads it)
 
 typedef HRESULT (WINAPI* PFN_GetThreadDescription)(HANDLE, PWSTR*);
 static PFN_GetThreadDescription p_GetThreadDescription;
@@ -1054,6 +1200,10 @@ struct FrameAcc
     volatile LONG64 waitTicks;        // residency waits inside them
     volatile LONG64 otherWaitTicks;   // KMT waits outside any create call
     volatile LONG64 bytes;
+    // GLIDEPATH 0.6.9: what this frame's creates were - buffers, textures, and buffers made in the
+    // ray-tracing acceleration structure state (one per mesh brought into the ray-traced scene)
+    volatile LONG   kBuf, kTex, kAs;
+    volatile LONG64 kBufBytes, kTexBytes, kAsBytes;
 };
 static FrameAcc g_frame;
 
@@ -1107,6 +1257,98 @@ static void CrashSeen(HRESULT presentHr);   // the crash file, below
 
 // The cost is taken before anything here runs: sizing and recording are
 // outside the timed window.
+// GLIDEPATH: what the game creates, by type, per 30 s (the KINDS line): render targets and
+// depth buffers, textures a shader writes (UAV), plain textures (streamed or sampled), buffers
+enum { RK_TARGET, RK_UAVTEX, RK_TEX, RK_BUF, RK_COUNT };
+static const char* RK_NAME[RK_COUNT] = { "render targets/depth", "UAV textures", "plain textures", "buffers" };
+static volatile LONG   g_rk[RK_COUNT];
+static volatile LONG64 g_rkBytes[RK_COUNT];
+static volatile LONG   g_rkMips;      // plain textures with a mip chain (what texture streaming makes)
+static volatile LONG   g_rkBig;       // plain textures 2048 or wider
+static void CountKind(const D3D12_RESOURCE_DESC* rd, UINT64 bytes)
+{
+    int r;
+    if (rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) r = RK_BUF;
+    else if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) r = RK_TARGET;
+    else if (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) r = RK_UAVTEX;
+    else
+    {
+        r = RK_TEX;
+        if (rd->MipLevels != 1) InterlockedIncrement(&g_rkMips);
+        if (rd->Width >= 2048) InterlockedIncrement(&g_rkBig);
+    }
+    InterlockedIncrement(&g_rk[r]);
+    InterlockedAdd64(&g_rkBytes[r], (LONG64)bytes);
+}
+
+// GLIDEPATH 0.6.9: [Diagnostics] CreateCallers = 1 - who in the game asks for the GPU resources of a burst frame.
+// Past the frame's first 120 creates, every 4th one records its call stack (the game exe's frames only, as
+// offsets, up to 10); identical chains are counted together, and a HITCH line is followed by a CALLERS line
+// with the most common chains. Off by default: a stack capture costs a few microseconds per create.
+static const int CC_DEPTH = 10, CC_SLOTS = 64;
+struct CcEntry { DWORD key; LONG n; DWORD rva[CC_DEPTH]; };
+static CcEntry        g_cc[CC_SLOTS];
+static SRWLOCK        g_ccLock = SRWLOCK_INIT;
+static volatile LONG  g_ccFrameCreates, g_ccSampled, g_ccOverflow;
+static int            g_ccOn = -1;
+static ULONG_PTR      g_exeLo, g_exeHi;
+static void CcNote()
+{
+    if (g_ccOn < 0)
+    {
+        g_ccOn = GetPrivateProfileIntA("Diagnostics", "CreateCallers", 0, g_files.iniPath) ? 1 : 0;
+        BYTE* b = (BYTE*)GetModuleHandleW(NULL);
+        IMAGE_DOS_HEADER* dh = (IMAGE_DOS_HEADER*)b;
+        IMAGE_NT_HEADERS* nh = (IMAGE_NT_HEADERS*)(b + dh->e_lfanew);
+        g_exeLo = (ULONG_PTR)b; g_exeHi = g_exeLo + nh->OptionalHeader.SizeOfImage;
+    }
+    if (!g_ccOn) return;
+    LONG c = InterlockedIncrement(&g_ccFrameCreates);
+    if (c <= 120 || (c & 3)) return;
+    void* fr[48]; USHORT n = RtlCaptureStackBackTrace(1, 48, fr, NULL);
+    DWORD rva[CC_DEPTH] = {}; int k = 0;
+    for (USHORT i = 0; i < n && k < CC_DEPTH; ++i)
+    {
+        ULONG_PTR a = (ULONG_PTR)fr[i];
+        if (a >= g_exeLo && a < g_exeHi) rva[k++] = (DWORD)(a - g_exeLo);
+    }
+    if (!k) return;
+    DWORD key = 2166136261u; for (int i = 0; i < k; ++i) key = (key ^ rva[i]) * 16777619u;
+    InterlockedIncrement(&g_ccSampled);
+    AcquireSRWLockExclusive(&g_ccLock);
+    int idx = -1;
+    for (int i = 0; i < CC_SLOTS; ++i) if (!g_cc[i].n || g_cc[i].key == key) { idx = i; break; }
+    if (idx < 0) ++g_ccOverflow;
+    else { if (!g_cc[idx].n) { g_cc[idx].key = key; memcpy(g_cc[idx].rva, rva, sizeof(rva)); } ++g_cc[idx].n; }
+    ReleaseSRWLockExclusive(&g_ccLock);
+}
+// at each frame end: the CALLERS text when reporting, and a reset for the next frame
+static void CcFrame(bool report, char* out, size_t n)
+{
+    out[0] = 0;
+    if (g_ccOn != 1) return;
+    AcquireSRWLockExclusive(&g_ccLock);
+    if (report && g_ccSampled)
+    {
+        int p = _snprintf_s(out, n, _TRUNCATE, "CALLERS of the frame's creates past the first 120 (every 4th sampled: %ld, %ld other chains):",
+                            g_ccSampled, g_ccOverflow);
+        bool used[CC_SLOTS] = {};
+        for (int r = 0; r < 6 && p > 0 && (size_t)p < n; ++r)
+        {
+            int best = -1;
+            for (int i = 0; i < CC_SLOTS && g_cc[i].n; ++i) if (!used[i] && (best < 0 || g_cc[i].n > g_cc[best].n)) best = i;
+            if (best < 0) break;
+            used[best] = true;
+            int q = _snprintf_s(out + p, n - p, _TRUNCATE, " | %ld x", g_cc[best].n); if (q < 0) break; p += q;
+            for (int j = 0; j < CC_DEPTH && g_cc[best].rva[j]; ++j)
+            { q = _snprintf_s(out + p, n - p, _TRUNCATE, "%s0x%X", j ? "<" : " exe+", g_cc[best].rva[j]); if (q < 0) break; p += q; }
+        }
+    }
+    memset(g_cc, 0, sizeof(g_cc)); g_ccOverflow = 0;
+    ReleaseSRWLockExclusive(&g_ccLock);
+    InterlockedExchange(&g_ccFrameCreates, 0); InterlockedExchange(&g_ccSampled, 0);
+}
+
 static void Finish(const CallScope& s, Kind k, HRESULT hr, UINT64 bytes,
                    const D3D12_HEAP_PROPERTIES* hp, UINT32 heapFlags,
                    const D3D12_RESOURCE_DESC* rd, UINT32 count)
@@ -1122,6 +1364,19 @@ static void Finish(const CallScope& s, Kind k, HRESULT hr, UINT64 bytes,
     InterlockedAdd64(&g_frame.waitTicks, wait);
     if (SUCCEEDED(hr) && (c == C_COMMITTED || c == C_HEAP || c == C_SUB))
         InterlockedAdd64(&g_frame.bytes, (LONG64)bytes);
+    if (SUCCEEDED(hr) && rd && (c == C_COMMITTED || c == C_SUB || c == C_PLACED)) CountKind(rd, bytes);
+    if (SUCCEEDED(hr) && rd && (c == C_COMMITTED || c == C_SUB || c == C_PLACED))
+    {
+        if (rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+        {
+            InterlockedIncrement(&g_frame.kBuf); InterlockedAdd64(&g_frame.kBufBytes, (LONG64)bytes);
+            if (t_createState & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
+            { InterlockedIncrement(&g_frame.kAs); InterlockedAdd64(&g_frame.kAsBytes, (LONG64)bytes); }
+        }
+        else { InterlockedIncrement(&g_frame.kTex); InterlockedAdd64(&g_frame.kTexBytes, (LONG64)bytes); }
+        CcNote();
+    }
+    t_createState = 0;
     ThreadSlot& ts = g_slots[s.slot];
     InterlockedAdd64(&ts.createTicks, dur);
     InterlockedAdd64(&ts.waitTicks, wait);
@@ -1219,6 +1474,24 @@ void DisplayCacheStatsLog();
 void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // deviceio.cpp (0.6.8)
 void DeviceIoStatsLog();
 void DriverHeapInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // driverheap.cpp (0.6.8)
+void MonoGcInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // mono.cpp (0.6.9)
+void LoaderConsoleDump();   // mono.cpp: B1CSharpLoader's console text into our log at exit
+void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**));   // gpudiag.cpp: [Diagnostics] GpuListOps
+void LevelStreamInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // levelstream.cpp (0.6.9)
+void GpuDiagSubmitScope(int d);                       // GLIDEPATH 0.6.9: gpudiag.cpp, [Diagnostics] DriverCallLog scopes
+void GpuDiagRtPsoScope(int d);
+void GpuDiagExpectBytes(UINT64 b);
+void GpuDiagRtPso(const char* call, LONGLONG t0, LONGLONG t1, UINT subobjects, bool hasParent, long hr);
+void GpuDiagInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));      // gpudiag.cpp (0.6.9)
+void BenchInit(const char* ini, void (*log)(const char*, ...));   // GLIDEPATH 0.6.9: bench.cpp, [Benchmark] Summary / FrameDumpSeconds
+void BenchFrame(double ms, double atMs);
+void BenchPresent(IDXGISwapChain* sc);
+void BenchNoteDirectQueue(ID3D12CommandQueue* q);
+void BenchExit();
+bool GpuTimeWanted();
+void GpuTimeExecute(ID3D12CommandQueue* q, D3D12_COMMAND_LIST_TYPE type, int idx, UINT n, ID3D12CommandList* const* lists,
+                    void (STDMETHODCALLTYPE* orig)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*));
+void GpuDiagFrame();
 bool GpHookCode(void* target, void* detour, void** orig);
 int  PacingBenchToggle();
 void PacingBenchState(int* on, double* sec, int* limit, int* justSaved);
@@ -1246,6 +1519,9 @@ typedef HRESULT (STDMETHODCALLTYPE* PFN_CCA)(ID3D12Device*, D3D12_COMMAND_LIST_T
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CRS)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
 static PFN_CGPS o_CGPS; static PFN_CCPS o_CCPS; static PFN_CPS o_CPS;
 static PFN_CPL  o_CPL;  static PFN_CCA  o_CCA;  static PFN_CRS o_CRS;
+typedef HRESULT (STDMETHODCALLTYPE* PFN_CSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
+typedef HRESULT (STDMETHODCALLTYPE* PFN_ATSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID, void**);
+static PFN_CSO o_CSO; static PFN_ATSO o_ATSO;
 
 // GLIDEPATH: the pipeline recorder and preloader (pso.cpp)
 void    PsoSetLog(void (*fn)(const char*, ...));
@@ -1265,6 +1541,15 @@ struct PsoAcc
     volatile LONG64 frameLongest;
     volatile LONG   libraries;        // the session
     volatile LONG   allocators[8];    // the session, by D3D12_COMMAND_LIST_TYPE
+    // GLIDEPATH 0.6.9: ray tracing pipelines (CreateStateObject / AddToStateObject)
+    volatile LONG   rtCount;          // this frame
+    volatile LONG64 rtTicks;
+    volatile LONG64 rtLongest;
+    volatile LONG   rtSession, rtSlowSession, rtBlockedSession;   // the session: made, 30 ms+, 30 ms+ on a normal-priority thread
+    volatile LONG64 rtSessionTicks;
+    // GLIDEPATH 0.6.9: ray tracing acceleration structures (BLAS / TLAS / compaction postbuild info)
+    volatile LONG   blasFrame, tlasFrame, rtPostFrame;
+    volatile LONG   blasSession, tlasSession, rtPostSession;
 };
 static PsoAcc g_pso;
 
@@ -1282,6 +1567,30 @@ static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
     { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
     if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes);
     else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms);
+}
+// GLIDEPATH 0.6.9: a ray tracing pipeline (state object) - timed per frame for HITCH lines. Unreal makes most
+// on its below-normal Background Workers (no frame waits); one made on a normal-priority thread for 30 ms or
+// more gets its own line, like PsoSlow.
+static void RtDone(LONGLONG t0, const char* call)
+{
+    LONGLONG d = Now() - t0;
+    InterlockedIncrement(&g_pso.rtCount);
+    InterlockedAdd64(&g_pso.rtTicks, d);
+    for (LONG64 m = g_pso.rtLongest; d > m; m = g_pso.rtLongest)
+        if (InterlockedCompareExchange64(&g_pso.rtLongest, d, m) == m) break;
+    InterlockedIncrement(&g_pso.rtSession);
+    InterlockedAdd64(&g_pso.rtSessionTicks, d);
+    double ms = Ms(d);
+    if (ms < 30.0) return;
+    InterlockedIncrement(&g_pso.rtSlowSession);
+    if (GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL) return;
+    InterlockedIncrement(&g_pso.rtBlockedSession);
+    if (g_cfg.logging < 2) return;
+    static volatile LONG n; if (InterlockedIncrement(&n) > 100) return;
+    char name[64] = ""; PWSTR w = NULL;
+    if (p_GetThreadDescription && SUCCEEDED(p_GetThreadDescription(GetCurrentThread(), &w)) && w)
+    { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
+    Log("RAYTRACING: %s kept %s (thread %lu) waiting %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms);
 }
 static void PsoDone(LONGLONG t0)
 {
@@ -1388,6 +1697,125 @@ static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STA
     PsoDone(t0);
     PsoSlow(t0, "CreatePipelineState", desc ? desc->SizeInBytes : 0);
     return hr;
+}
+static inline void SplitPinRtWorker()
+{
+    if (!g_splitOtherMask) return;
+    static thread_local bool pinned = false;
+    if (pinned) return;
+    if (GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL)
+    {
+        SetThreadAffinityMask(GetCurrentThread(), g_splitOtherMask);
+        pinned = true;
+    }
+}
+static HRESULT STDMETHODCALLTYPE h_CSO(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, REFIID riid, void** pp)
+{
+    SplitPinRtWorker();
+    LONGLONG t0 = Now();
+    GpuDiagRtPsoScope(+1);
+    HRESULT hr = o_CSO(d, desc, riid, pp);
+    GpuDiagRtPsoScope(-1);
+    RtDone(t0, "CreateStateObject");
+    GpuDiagRtPso("CreateStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, false, (long)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE h_ATSO(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent, REFIID riid, void** pp)
+{
+    SplitPinRtWorker();
+    LONGLONG t0 = Now();
+    GpuDiagRtPsoScope(+1);
+    HRESULT hr = o_ATSO(d, desc, parent, riid, pp);
+    GpuDiagRtPsoScope(-1);
+    RtDone(t0, "AddToStateObject");
+    GpuDiagRtPso("AddToStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, parent != NULL, (long)hr);
+    return hr;
+}
+// GLIDEPATH 0.6.9: hook ID3D12GraphicsCommandList4::BuildRaytracingAccelerationStructure and
+// EmitRaytracingAccelerationStructurePostbuildInfo to measure BLAS/TLAS bursts & compaction readbacks.
+typedef void (STDMETHODCALLTYPE* PFN_BuildRTAS)(ID3D12GraphicsCommandList4*, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC*, UINT, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*);
+typedef void (STDMETHODCALLTYPE* PFN_EmitRTASInfo)(ID3D12GraphicsCommandList4*, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*, UINT, const D3D12_GPU_VIRTUAL_ADDRESS*);
+static const int MAX_RTAS_HOOKS = 4;
+static void*            s_rtBuildT[MAX_RTAS_HOOKS]; static PFN_BuildRTAS    o_rtBuild[MAX_RTAS_HOOKS]; static int s_nRtBuild = 0;
+static void*            s_rtEmitT[MAX_RTAS_HOOKS];  static PFN_EmitRTASInfo o_rtEmit[MAX_RTAS_HOOKS];  static int s_nRtEmit  = 0;
+static bool             g_dxrAsHooked = false;
+
+static inline void CountBuildRTAS(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC* desc, UINT numPost)
+{
+    if (desc)
+    {
+        if (desc->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL)
+        { InterlockedIncrement(&g_pso.blasFrame); InterlockedIncrement(&g_pso.blasSession); }
+        else if (desc->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL)
+        { InterlockedIncrement(&g_pso.tlasFrame); InterlockedIncrement(&g_pso.tlasSession); }
+    }
+    if (numPost)
+    { InterlockedAdd(&g_pso.rtPostFrame, (LONG)numPost); InterlockedAdd(&g_pso.rtPostSession, (LONG)numPost); }
+}
+template <int I> static void STDMETHODCALLTYPE h_BuildRTAS(ID3D12GraphicsCommandList4* cl, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC* desc, UINT numPost, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* postDescs)
+{
+    CountBuildRTAS(desc, numPost);
+    o_rtBuild[I](cl, desc, numPost, postDescs);
+}
+template <int I> static void STDMETHODCALLTYPE h_EmitRTASInfo(ID3D12GraphicsCommandList4* cl, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* desc, UINT numSrc, const D3D12_GPU_VIRTUAL_ADDRESS* srcAddrs)
+{
+    LONG n = numSrc ? (LONG)numSrc : 1;
+    InterlockedAdd(&g_pso.rtPostFrame, n);
+    InterlockedAdd(&g_pso.rtPostSession, n);
+    o_rtEmit[I](cl, desc, numSrc, srcAddrs);
+}
+static void* const DET_BUILD_RTAS[MAX_RTAS_HOOKS] = { (void*)h_BuildRTAS<0>, (void*)h_BuildRTAS<1>, (void*)h_BuildRTAS<2>, (void*)h_BuildRTAS<3> };
+static void* const DET_EMIT_RTAS[MAX_RTAS_HOOKS]  = { (void*)h_EmitRTASInfo<0>, (void*)h_EmitRTASInfo<1>, (void*)h_EmitRTASInfo<2>, (void*)h_EmitRTASInfo<3> };
+
+static void HookDxrAccel(ID3D12Device* dev)
+{
+    auto tryList = [&](ID3D12GraphicsCommandList* l)
+    {
+        ID3D12GraphicsCommandList4* l4 = NULL;
+        if (FAILED(l->QueryInterface(IID_PPV_ARGS(&l4))) || !l4) return;
+        void** vt = *(void***)l4;
+        void* bT = vt[VT_L_BuildRaytracingAS];
+        void* eT = vt[VT_L_EmitRaytracingASInfo];
+        if (bT && s_nRtBuild < MAX_RTAS_HOOKS)
+        {
+            bool seen = false;
+            for (int i = 0; i < s_nRtBuild; ++i) if (s_rtBuildT[i] == bT) seen = true;
+            if (!seen && GpHookCode(bT, DET_BUILD_RTAS[s_nRtBuild], (void**)&o_rtBuild[s_nRtBuild]))
+                s_rtBuildT[s_nRtBuild++] = bT;
+        }
+        if (eT && s_nRtEmit < MAX_RTAS_HOOKS)
+        {
+            bool seen = false;
+            for (int i = 0; i < s_nRtEmit; ++i) if (s_rtEmitT[i] == eT) seen = true;
+            if (!seen && GpHookCode(eT, DET_EMIT_RTAS[s_nRtEmit], (void**)&o_rtEmit[s_nRtEmit]))
+                s_rtEmitT[s_nRtEmit++] = eT;
+        }
+        l4->Release();
+    };
+    D3D12_COMMAND_LIST_TYPE types[2] = { D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE };
+    for (auto t : types)
+    {
+        ID3D12CommandAllocator* al = NULL; ID3D12GraphicsCommandList* l = NULL;
+        if (SUCCEEDED(dev->CreateCommandAllocator(t, IID_PPV_ARGS(&al))) &&
+            SUCCEEDED(dev->CreateCommandList(0, t, al, NULL, IID_PPV_ARGS(&l))) && l)
+        { tryList(l); l->Close(); }
+        if (l) l->Release();
+        if (al) al->Release();
+    }
+    ID3D12Device4* dev4 = NULL;
+    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dev4))) && dev4)
+    {
+        for (auto t : types)
+        {
+            ID3D12GraphicsCommandList* l = NULL;
+            if (SUCCEEDED(dev4->CreateCommandList1(0, t, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&l))) && l)
+            { tryList(l); l->Release(); }
+        }
+        dev4->Release();
+    }
+    g_dxrAsHooked = s_nRtBuild > 0 || s_nRtEmit > 0;
+    if (g_dxrAsHooked)
+        Log("RAYTRACING: hooked acceleration structure builds (%d build, %d postbuild-info code hooks)", s_nRtBuild, s_nRtEmit);
 }
 static HRESULT STDMETHODCALLTYPE h_CRS(ID3D12Device* d, UINT node, const void* blob, SIZE_T len, REFIID riid, void** pp)
 {
@@ -1531,7 +1959,7 @@ struct SubBlock
 // does, for most of its resources). Its blocks are made zero-filled and only hand out pages never
 // used before (SubBlock::bump), so every resource gets zeroed memory as it asked; a block that is
 // used up and empty goes back to Windows (SubGiveBack) and a fresh one is made ahead of need.
-enum PoolId { POOL_DEFAULT, POOL_UPLOAD, POOL_READBACK, POOL_ZEROED, POOL_ZEROED_SM, POOL_ZUPLOAD, POOL_ZREADBACK, POOL_COUNT };
+enum PoolId { POOL_DEFAULT, POOL_UPLOAD, POOL_READBACK, POOL_ZEROED, POOL_ZEROED_SM, POOL_ZUPLOAD, POOL_ZREADBACK, POOL_SYSBUF, POOL_COUNT };
 static bool SubIsZeroed(const SubPool* p);   // below, once g_sub exists
 // A block's pages its pool can still hand out: free ones, or for ZEROED only never-used ones.
 static UINT SubBlockAvail(const SubBlock* b);
@@ -1540,6 +1968,9 @@ struct SubPool
     const char*      name;
     D3D12_HEAP_TYPE  type;
     D3D12_HEAP_FLAGS heapFlags;
+    D3D12_CPU_PAGE_PROPERTY cpuPage;   // CUSTOM pools only (0.6.9)
+    D3D12_MEMORY_POOL       memPool;
+    volatile LONG    armed;            // the grower makes blocks ahead of need only once set
     UINT64           blockBytes, maxResource;
     int              maxBlocks, prewarm;
     SubBlock*        blocks[SUB_MAX_BLOCKS];
@@ -1685,6 +2116,10 @@ static void SubSetupPools()
           g_cfg.hostBlockMB, g_cfg.subZeroed ? g_cfg.maxHostPoolMB / 2 : 0, g_cfg.subZeroed ? 1 : 0 },
         { "ZREADBACK", D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
           g_cfg.hostBlockMB, zReadbackMaxMB, g_cfg.subZeroed ? 1 : 0 },
+        // GLIDEPATH 0.6.9: buffers in system memory the CPU cannot map (CUSTOM heap, CPU page NOT_AVAILABLE,
+        // memory pool L0): Wukong's 32 MB mesh-data pages. No block until the game asks for the first one.
+        { "SYSBUF",    D3D12_HEAP_TYPE_CUSTOM,   D3D12_HEAP_FLAG_CREATE_NOT_ZEROED | D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+          g_cfg.hostBlockMB, g_cfg.subSysBuffers ? g_cfg.maxHostPoolMB : 0, 0 },
     };
     for (int i = 0; i < POOL_COUNT; ++i)
     {
@@ -1697,6 +2132,12 @@ static void SubSetupPools()
         // a resource never takes more than half a block, so one never strands most of one
         UINT64 cap = (UINT64)g_cfg.maxResourceKB * 1024;
         p.maxResource = cap < p.blockBytes / 2 ? cap : p.blockBytes / 2;
+        p.armed = i != POOL_SYSBUF;
+        if (i == POOL_SYSBUF)
+        {
+            p.cpuPage = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE; p.memPool = D3D12_MEMORY_POOL_L0;
+            p.maxResource = cap < p.blockBytes ? cap : p.blockBytes;   // its residents are whole pages: one may fill a block
+        }
         if (g_pt.v && !(i == POOL_DEFAULT ? g_pt.v->def : g_pt.v->host)) p.maxBlocks = p.prewarm = 0;   // takes nothing
         if (g_pt.v && g_pt.v->zeroed) p.heapFlags &= ~D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
         if (g_pt.v && g_pt.v->noPrewarm) p.prewarm = 0;
@@ -1802,6 +2243,7 @@ static SubBlock* SubGrow(SubPool& p, const char* why)
     D3D12_HEAP_DESC hd = {};
     hd.SizeInBytes = p.blockBytes;
     hd.Properties.Type = p.type;
+    if (p.type == D3D12_HEAP_TYPE_CUSTOM) { hd.Properties.CPUPageProperty = p.cpuPage; hd.Properties.MemoryPoolPreference = p.memPool; }
     hd.Flags = p.heapFlags;   // DEFAULT on tier 2: buffers and all textures together
     ID3D12Heap* heap = NULL;
     LONGLONG t0 = Now();
@@ -2209,7 +2651,7 @@ static DWORD WINAPI SubGrowThread(LPVOID)
         for (int i = 0; i < POOL_COUNT; ++i)
         {
             SubPool& p = g_sub.pools[i];
-            while (g_sub.on && g_sub.dev && p.count < p.maxBlocks && !(g_pt.v && g_pt.v->noGrower) &&   // dev: not while retired
+            while (g_sub.on && g_sub.dev && p.armed && p.count < p.maxBlocks && !(g_pt.v && g_pt.v->noGrower) &&   // dev: not while retired
                    p.freePages < SubTargetFreePages(p))
             {
                 AcquireSRWLockExclusive(&p.growLock);
@@ -2476,7 +2918,23 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
     if (rd->SampleDesc.Count != 1 || rd->Dimension == D3D12_RESOURCE_DIMENSION_UNKNOWN) SKIP(SK_MSAA);
     if (d != g_sub.dev && !SubAdopt(d)) return NULL;   // pools live on one device at a time
     SubPool* p = NULL;
-    switch (hp->Type)
+    // GLIDEPATH 0.6.9: [Fix] SuballocateSystemBuffers. Buffers a game keeps in a CUSTOM heap of system memory the CPU
+    // cannot map (CPU page NOT_AVAILABLE, memory pool L0) - Wukong holds mesh data that way in 32 MB pages: 6 made
+    // while loading, 1 mid-route whose committed create waited 11-24 ms on the paging fence on the render thread
+    // (runs 79-81). They get a pool of their own, its blocks made with the same heap properties ahead of need.
+    D3D12_HEAP_TYPE type = hp->Type;
+    SubPool& sys = g_sub.pools[POOL_SYSBUF];
+    if (type == D3D12_HEAP_TYPE_CUSTOM && sys.maxBlocks > 0 &&
+        hp->CPUPageProperty == sys.cpuPage && hp->MemoryPoolPreference == sys.memPool &&
+        rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && !(rd->Flags & ~D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
+    {
+        // (Run 85 tried video memory for them instead - the DEFAULT pool: no gain, builds and rays cost the same.)
+        p = &sys;
+        if (!InterlockedExchange(&sys.armed, 1))
+            Log2("SUB: system-memory buffers in CUSTOM heaps (CPU page %d, pool %d) come from the SYSBUF pool from here on (first: %llu KB, state 0x%X)",
+                 (int)hp->CPUPageProperty, (int)hp->MemoryPoolPreference, (unsigned long long)(rd->Width >> 10), (unsigned)t_createState);
+    }
+    else switch (type)
     {
     case D3D12_HEAP_TYPE_DEFAULT:
         if ((rd->Flags & ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !rt)
@@ -2524,6 +2982,14 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
         break;
     }
     default:
+        {   // GLIDEPATH 0.6.9: say what each one is (Wukong run 79: one 32 MB create of this kind waits 11-23 ms on the paging fence mid-route)
+            static volatile LONG told;
+            if (InterlockedIncrement(&told) <= 60)
+                Log2("SUB: heap type %d (CPU page %d, pool %d) flags 0x%X left with the game: dim %d, %llu x %u, mips %u, format %d, resource flags 0x%X, layout %d, state 0x%X, %llu KB, thread %lu",
+                     (int)hp->Type, (int)hp->CPUPageProperty, (int)hp->MemoryPoolPreference, (unsigned)hf, (int)rd->Dimension, (unsigned long long)rd->Width, (unsigned)rd->Height,
+                     (unsigned)rd->MipLevels, (int)rd->Format, (unsigned)rd->Flags, (int)rd->Layout, (unsigned)t_createState,
+                     (unsigned long long)(d->GetResourceAllocationInfo(0, 1, rd).SizeInBytes >> 10), GetCurrentThreadId());
+        }
         SKIP(SK_HEAPTYPE);   // CUSTOM, GPU_UPLOAD: left as the game made them
     }
     if (p->maxBlocks <= 0) return NULL;
@@ -2717,6 +3183,7 @@ static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERT
 {
     hf = RtNoZero(d, hf, hp, rd);
     CallScope s;
+    t_createState = (UINT)st;
     UINT64 bytes = 0; HRESULT hr;
     t_rtOk = true;
     bool sub = o_CPR && SubTry(d, hp, hf, rd, cv, pp, bytes, hr,
@@ -2727,8 +3194,11 @@ static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERT
         if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) RtInitQueue(*pp, st, rd);
         Finish(s, K_SUB, hr, bytes, hp, hf, rd, 0); return hr;
     }
+    UINT64 want = ResourceBytes(d, rd);
+    GpuDiagExpectBytes(want);   // GLIDEPATH 0.6.9: DriverCallLog sizing samples
     hr = o_CCR(d, hp, hf, rd, st, cv, riid, pp);
-    Finish(s, K_COMMITTED, hr, ResourceBytes(d, rd), hp, hf, rd, 0);
+    GpuDiagExpectBytes(0);
+    Finish(s, K_COMMITTED, hr, want, hp, hf, rd, 0);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CCR1(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
@@ -2737,6 +3207,7 @@ static HRESULT STDMETHODCALLTYPE h_CCR1(ID3D12Device* d, const D3D12_HEAP_PROPER
 {
     hf = RtNoZero(d, hf, hp, rd);
     CallScope s;
+    t_createState = (UINT)st;
     UINT64 bytes = 0; HRESULT hr;
     if (!ps && o_CPR && SubTry(d, hp, hf, rd, cv, pp, bytes, hr,
             [&](ID3D12Heap* h, UINT64 off) { return o_CPR(d, h, off, rd, st, NULL, riid, pp); }))
@@ -2776,7 +3247,9 @@ static HRESULT STDMETHODCALLTYPE h_CCR3(ID3D12Device* d, const D3D12_HEAP_PROPER
 static HRESULT STDMETHODCALLTYPE h_CH(ID3D12Device* d, const D3D12_HEAP_DESC* hd, REFIID riid, void** pp)
 {
     CallScope s;
+    GpuDiagExpectBytes(hd ? hd->SizeInBytes : 0);   // GLIDEPATH 0.6.9: DriverCallLog sizing samples
     HRESULT hr = o_CH(d, hd, riid, pp);
+    GpuDiagExpectBytes(0);
     Finish(s, K_HEAP, hr, hd ? hd->SizeInBytes : 0, hd ? &hd->Properties : NULL, hd ? hd->Flags : 0, NULL, 0);
     return hr;
 }
@@ -2792,6 +3265,7 @@ static HRESULT STDMETHODCALLTYPE h_CPR(ID3D12Device* d, ID3D12Heap* h, UINT64 of
     D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
 {
     CallScope s;
+    t_createState = (UINT)st;
     HRESULT hr = o_CPR(d, h, off, rd, st, cv, riid, pp);
     Finish(s, K_PLACED, hr, ResourceBytes(d, rd), NULL, 0, rd, 0);
     return hr;
@@ -2800,6 +3274,7 @@ static HRESULT STDMETHODCALLTYPE h_CPR1(ID3D12Device* d, ID3D12Heap* h, UINT64 o
     D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
 {
     CallScope s;
+    t_createState = (UINT)st;
     HRESULT hr = o_CPR1(d, h, off, rd, st, cv, riid, pp);
     Finish(s, K_PLACED1, hr, ResourceBytes(d, DESC(rd)), NULL, 0, DESC(rd), 0);
     return hr;
@@ -3083,10 +3558,12 @@ static HRESULT STDMETHODCALLTYPE h_SetResidencyPriority(ID3D12Device* d, UINT n,
 // ----------------------------------------------------------------------------
 typedef LONG (APIENTRY* PFN_KMTWAIT)(const void*);
 static PFN_KMTWAIT o_KmtWait;
+bool GpuDriverLogOn();                                             // GLIDEPATH 0.6.9: gpudiag.cpp, [Diagnostics] DriverCallLog
+LONG GpuDriverWait(LONG (APIENTRY* orig)(const void*), const void* args);
 static LONG APIENTRY h_KmtWait(const void* args)
 {
     LONGLONG t0 = Now();
-    LONG r = o_KmtWait(args);
+    LONG r = GpuDriverLogOn() ? GpuDriverWait(o_KmtWait, args) : o_KmtWait(args);
     LONGLONG dt = Now() - t0;
     t_waitTicks += dt;
     if (!t_inCreate) InterlockedAdd64(&g_frame.otherWaitTicks, dt);
@@ -3224,6 +3701,58 @@ template <int I> static LONG APIENTRY h_KmtP(void* a)
 }
 static void* const KMT_DETOURS[KMT_N] = { (void*)h_KmtP<0>, (void*)h_KmtP<1>, (void*)h_KmtP<2>, (void*)h_KmtP<3>, (void*)h_KmtP<4>, (void*)h_KmtP<5> };
 
+// GLIDEPATH 0.6.9: how busy the logical processors were over each frame (one NtQuerySystemInformation call a
+// frame), and how many processors' worth of time the game itself used - to tell a frame that waited for free
+// cores (every core of the game's die busy) from one that waited on one thread. Windows counts this time at
+// each timer tick (0.5 ms with Glidepath's timer resolution), so a 25 ms frame is measured to a few percent.
+struct GpCpuTimes { LARGE_INTEGER idle, kernel, user, dpc, intr; ULONG intrCount; };
+typedef LONG (NTAPI* PFN_NtQSI)(ULONG, PVOID, ULONG, PULONG);
+static PFN_NtQSI  g_ntqsi;
+static GpCpuTimes g_cpuPrev[64];
+static ULONGLONG  g_cpuProcPrev;
+static int        g_cpuN = -1;   // -1 = not set up, 0 = unavailable
+static void CpuFrame(bool report, char* out, size_t n)
+{
+    out[0] = 0;
+    if (g_cpuN < 0)
+    {
+        g_ntqsi = (PFN_NtQSI)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQuerySystemInformation");
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        g_cpuN = (g_ntqsi && GetActiveProcessorGroupCount() == 1) ? (int)min(si.dwNumberOfProcessors, (DWORD)64) : 0;
+    }
+    if (!g_cpuN) return;
+    GpCpuTimes cur[64]; ULONG got = 0;
+    if (g_ntqsi(8 /* SystemProcessorPerformanceInformation */, cur, sizeof(GpCpuTimes) * g_cpuN, &got) < 0) return;
+    int nc = (int)(got / sizeof(GpCpuTimes));
+    FILETIME c0, e0, k0, u0; ULONGLONG proc = 0;
+    if (GetProcessTimes(GetCurrentProcess(), &c0, &e0, &k0, &u0))
+        proc = (((ULONGLONG)k0.dwHighDateTime << 32) | k0.dwLowDateTime) + (((ULONGLONG)u0.dwHighDateTime << 32) | u0.dwLowDateTime);
+    if (report && g_cpuProcPrev)
+    {
+        double busyDie = 0, totDie = 0, busyOth = 0, totOth = 0, wall = 0; int full = 0, dieN = 0;
+        for (int i = 0; i < nc; ++i)
+        {
+            double tot = (double)((cur[i].kernel.QuadPart - g_cpuPrev[i].kernel.QuadPart) + (cur[i].user.QuadPart - g_cpuPrev[i].user.QuadPart));
+            double idl = (double)(cur[i].idle.QuadPart - g_cpuPrev[i].idle.QuadPart);
+            if (tot <= 0) continue;
+            double busy = tot - idl; if (busy < 0) busy = 0;
+            if (tot > wall) wall = tot;
+            bool die = !g_cacheDieMask || (g_cacheDieMask & ((DWORD_PTR)1 << i));
+            if (die) { busyDie += busy; totDie += tot; ++dieN; if (busy >= 0.9 * tot) ++full; }
+            else     { busyOth += busy; totOth += tot; }
+        }
+        double cores = wall > 0 ? (double)(proc - g_cpuProcPrev) / wall : 0;
+        if (g_cacheDieMask)
+            _snprintf_s(out, n, _TRUNCATE, " | cpu: V-Cache die %.0f%% busy (%d of %d over 90%%), other die %.0f%%, game used %.1f cores",
+                        totDie > 0 ? 100.0 * busyDie / totDie : 0.0, full, dieN, totOth > 0 ? 100.0 * busyOth / totOth : 0.0, cores);
+        else
+            _snprintf_s(out, n, _TRUNCATE, " | cpu: %.0f%% busy (%d of %d over 90%%), game used %.1f cores",
+                        totDie > 0 ? 100.0 * busyDie / totDie : 0.0, full, dieN, cores);
+    }
+    memcpy(g_cpuPrev, cur, sizeof(GpCpuTimes) * nc);
+    g_cpuProcPrev = proc;
+}
+
 static void OnFrame()
 {
     LONGLONG now = Now();
@@ -3231,10 +3760,14 @@ static void OnFrame()
     {
         g_stats.last = g_stats.windowStart = now;
         for (int c = 0; c < C_COUNT; ++c) InterlockedExchange(&g_frame.count[c], 0);
+        InterlockedExchange(&g_frame.kBuf, 0); InterlockedExchange(&g_frame.kTex, 0); InterlockedExchange(&g_frame.kAs, 0);
+        InterlockedExchange64(&g_frame.kBufBytes, 0); InterlockedExchange64(&g_frame.kTexBytes, 0); InterlockedExchange64(&g_frame.kAsBytes, 0);
         InterlockedExchange64(&g_frame.createTicks, 0); InterlockedExchange64(&g_frame.waitTicks, 0);
         InterlockedExchange64(&g_frame.otherWaitTicks, 0); InterlockedExchange64(&g_frame.bytes, 0);
         InterlockedExchange(&g_pso.frameCount, 0); InterlockedExchange64(&g_pso.frameTicks, 0);
         InterlockedExchange64(&g_pso.frameLongest, 0);
+        InterlockedExchange(&g_pso.rtCount, 0); InterlockedExchange64(&g_pso.rtTicks, 0); InterlockedExchange64(&g_pso.rtLongest, 0);
+        InterlockedExchange(&g_pso.blasFrame, 0); InterlockedExchange(&g_pso.tlasFrame, 0); InterlockedExchange(&g_pso.rtPostFrame, 0);
         return;
     }
     LONGLONG ft = now - g_stats.last;
@@ -3242,6 +3775,8 @@ static void OnFrame()
 
     LONG cnt[C_COUNT], creates = 0;
     for (int c = 0; c < C_COUNT; ++c) { cnt[c] = InterlockedExchange(&g_frame.count[c], 0); creates += cnt[c]; }
+    LONG kBuf = InterlockedExchange(&g_frame.kBuf, 0), kTex = InterlockedExchange(&g_frame.kTex, 0), kAs = InterlockedExchange(&g_frame.kAs, 0);
+    LONG64 kBufB = InterlockedExchange64(&g_frame.kBufBytes, 0), kTexB = InterlockedExchange64(&g_frame.kTexBytes, 0), kAsB = InterlockedExchange64(&g_frame.kAsBytes, 0);
     InputOnFrame(Ms(ft), creates);
     LONGLONG ct = InterlockedExchange64(&g_frame.createTicks, 0);
     LONGLONG wt = InterlockedExchange64(&g_frame.waitTicks, 0);
@@ -3250,6 +3785,12 @@ static void OnFrame()
     LONG psos = InterlockedExchange(&g_pso.frameCount, 0);
     double psoMs = Ms(InterlockedExchange64(&g_pso.frameTicks, 0));
     double psoLongest = Ms(InterlockedExchange64(&g_pso.frameLongest, 0));
+    LONG rts = InterlockedExchange(&g_pso.rtCount, 0);
+    double rtMs = Ms(InterlockedExchange64(&g_pso.rtTicks, 0));
+    double rtLongest = Ms(InterlockedExchange64(&g_pso.rtLongest, 0));
+    LONG blas = InterlockedExchange(&g_pso.blasFrame, 0);
+    LONG tlas = InterlockedExchange(&g_pso.tlasFrame, 0);
+    LONG rtPost = InterlockedExchange(&g_pso.rtPostFrame, 0);
 
     // the three threads that spent longest in create calls this frame
     struct Top { int slot; LONGLONG ticks, wait; LONG n; } top[3] = { {-1,0,0,0}, {-1,0,0,0}, {-1,0,0,0} };
@@ -3269,9 +3810,15 @@ static void OnFrame()
     }
 
     double ms = Ms(ft);
+    BenchFrame(ms, Ms(now - g_qpc0));   // GLIDEPATH 0.6.9: [Benchmark] Summary
     bool hitch = ms >= g_cfg.hitchMs;
+    char cpuTxt[160];
+    if (g_cfg.logging >= 2) CpuFrame(hitch, cpuTxt, sizeof(cpuTxt)); else cpuTxt[0] = 0;
+    static char ccTxt[1400];
+    CcFrame(hitch && g_cfg.logging >= 2, ccTxt, sizeof(ccTxt));
     NoteFrame(now, ms);
     PsoFrame(now, ms);
+    GpuDiagFrame();   // GLIDEPATH 0.6.9: GPU timer harvest + RTBUILD line
     PacingOnFrame(ms, g_sub.on != 0, g_cfg.maxFps > 0 || (g_cfg.autoCap && PacingAutoFps() > 0));
     g_stats.frames++; g_stats.frameMs += ms; if (ms > g_stats.worstMs) g_stats.worstMs = ms;
     g_stats.creates += creates; g_stats.mb += by / 1048576.0;
@@ -3305,26 +3852,47 @@ static void OnFrame()
         for (int k = 0; k < 3 && top[k].slot >= 0; ++k)
             p += _snprintf_s(tops + p, sizeof(tops) - p, _TRUNCATE, "%s%s %.1f ms/%ld (wait %.1f)",
                              k ? ", " : "", g_slots[top[k].slot].name, Ms(top[k].ticks), top[k].n, Ms(top[k].wait));
+        char rtAs[96] = "";
+        if (g_dxrAsHooked)
+            _snprintf_s(rtAs, sizeof(rtAs), _TRUNCATE, " | rt accel blas %ld tlas %ld post %ld", blas, tlas, rtPost);
         Log2("HITCH %.1f ms | creates %ld (committed %ld, sub %ld, heap %ld, placed %ld, reserved %ld, residency %ld) %.1f MB"
+            " | kinds: buffers %ld (%.1f MB; ray-tracing structures %ld, %.1f MB), textures %ld (%.1f MB)"
             " | thread-ms in creates %.1f (residency wait %.1f) | other KMT waits %.1f | pipelines %ld %.1f ms (longest %.1f)"
-            " | fix %s | top: %s | ends at %.1f ms",
+            " | ray tracing pipelines %ld %.1f ms (longest %.1f)%s%s | fix %s | top: %s | ends at %.1f ms",
             ms, creates, cnt[C_COMMITTED], cnt[C_SUB], cnt[C_HEAP], cnt[C_PLACED], cnt[C_RESERVED], cnt[C_RESIDENCY],
-            by / 1048576.0, Ms(ct), Ms(wt), Ms(ot), psos, psoMs, psoLongest, g_sub.on ? "on" : "off", tops[0] ? tops : "-",
+            by / 1048576.0, kBuf, kBufB / 1048576.0, kAs, kAsB / 1048576.0, kTex, kTexB / 1048576.0, Ms(ct), Ms(wt), Ms(ot), psos, psoMs, psoLongest, rts, rtMs, rtLongest, rtAs, cpuTxt, g_sub.on ? "on" : "off", tops[0] ? tops : "-",
             Ms(now - g_qpc0));
+        if (ccTxt[0]) Log2("%s", ccTxt);
     }
 
     if (Ms(now - g_stats.windowStart) >= 30000.0)
     {
         char vram[160];
         VramText(vram, sizeof(vram));
+        char rtAsSes[96] = "";
+        if (g_dxrAsHooked)
+            _snprintf_s(rtAsSes, sizeof(rtAsSes), _TRUNCATE, " | rt accel so far blas %ld tlas %ld post %ld", g_pso.blasSession, g_pso.tlasSession, g_pso.rtPostSession);
         Log2("STATS %.0f s: %ld frames, avg %.2f ms, worst %.1f ms, hitches %ld | creates %ld (%.1f/frame) %.1f MB"
             " | thread-ms in creates %.1f (residency wait %.1f) | pipelines %ld %.1f ms (longest %.1f)"
-            " | command allocators made: direct %ld, compute %ld, copy %ld | %s",
+            " | command allocators made: direct %ld, compute %ld, copy %ld | ray tracing pipelines so far %ld (%.0f ms, %ld over 30 ms, %ld of them on a normal-priority thread)%s | %s",
             Ms(now - g_stats.windowStart) / 1000.0, g_stats.frames, g_stats.frameMs / (g_stats.frames ? g_stats.frames : 1),
             g_stats.worstMs, g_stats.hitches, g_stats.creates,
             g_stats.creates / (double)(g_stats.frames ? g_stats.frames : 1), g_stats.mb, g_stats.createMs, g_stats.waitMs,
             g_stats.psos, g_stats.psoMs, g_stats.psoLongest, g_pso.allocators[D3D12_COMMAND_LIST_TYPE_DIRECT],
-            g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COMPUTE], g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COPY], vram);
+            g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COMPUTE], g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COPY],
+            g_pso.rtSession, Ms(g_pso.rtSessionTicks), g_pso.rtSlowSession, g_pso.rtBlockedSession, rtAsSes, vram);
+        {
+            char kt[400]; int q = 0; kt[0] = 0;
+            for (int r = 0; r < RK_COUNT; ++r)
+            {
+                LONG n = InterlockedExchange(&g_rk[r], 0);
+                LONG64 b = InterlockedExchange64(&g_rkBytes[r], 0);
+                q += _snprintf_s(kt + q, sizeof(kt) - q, _TRUNCATE, "%s%s %ld (%.0f MB)", r ? ", " : "", RK_NAME[r], n, b / 1048576.0);
+            }
+            LONG mips = InterlockedExchange(&g_rkMips, 0), big = InterlockedExchange(&g_rkBig, 0);
+            Log2("KINDS %.0f s: %s | plain textures with mips %ld, 2048+ wide %ld",
+                 Ms(now - g_stats.windowStart) / 1000.0, kt, mips, big);
+        }
         {
             char lows[192];
             PacingWindowLows(lows, sizeof(lows));
@@ -3465,7 +4033,7 @@ static HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* sc, UINT sync, UINT f
 {
     InterlockedIncrement(&g_presentCalls);
     g_lastPresentCaller = _ReturnAddress();
-    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { if (!g_kmtFrames) OnFrame(); NoteDisplay(sc); OverlayOnPresent(sc); }
+    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { if (!g_kmtFrames) OnFrame(); NoteDisplay(sc); OverlayOnPresent(sc); BenchPresent(sc); }
     HRESULT hr = o_Present(sc, sync, flags);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) CrashSeen(hr);
     if (t_inPresent == 1 && !(flags & DXGI_PRESENT_TEST)) { LatencyAfterPresent(sc); LimitFrame(); }
@@ -3476,7 +4044,7 @@ static HRESULT STDMETHODCALLTYPE h_Present1(IDXGISwapChain1* sc, UINT sync, UINT
 {
     InterlockedIncrement(&g_presentCalls);
     g_lastPresentCaller = _ReturnAddress();
-    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { if (!g_kmtFrames) OnFrame(); NoteDisplay(sc); OverlayOnPresent(sc); }
+    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { if (!g_kmtFrames) OnFrame(); NoteDisplay(sc); OverlayOnPresent(sc); BenchPresent(sc); }
     HRESULT hr = o_Present1(sc, sync, flags, pp);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) CrashSeen(hr);
     if (t_inPresent == 1 && !(flags & DXGI_PRESENT_TEST)) { LatencyAfterPresent(sc); LimitFrame(); }
@@ -3608,7 +4176,7 @@ typedef LONG (NTAPI* PFN_NtTerminateProcess)(HANDLE, LONG);
 static PFN_NtTerminateProcess o_NtTerminateProcess = NULL;
 static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
-    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); SafeModeNoteExit((DWORD)status); }
+    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); LoaderConsoleDump(); BenchExit(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
 }
 
@@ -4534,9 +5102,13 @@ static void STDMETHODCALLTYPE h_ExecuteCommandLists(ID3D12CommandQueue* q, UINT 
     if (i >= 0) { InterlockedIncrement(&g_queues[i].submits); InterlockedAdd(&g_queues[i].lists, (LONG)n); }
     if (OverlayWanted() && (i < 0 || g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT)) OverlayNoteQueue(q);
     if (LatencyWanted() && (i < 0 || g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT)) LatencyNoteQueue(q);   // GLIDEPATH 0.6.2
+    if (i < 0 || g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT) BenchNoteDirectQueue(q);   // GLIDEPATH 0.6.9: [Benchmark] frame dumps wait for this queue
     if ((g_rtQueued > 0 || g_rtInFlight) && q != g_rtQ)   // GLIDEPATH 0.4: pooled render targets are initialized first
         RtInitFlush(q, i >= 0 && g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT);
-    o_ExecuteCommandLists(q, n, lists);
+    GpuDiagSubmitScope(+1);   // GLIDEPATH 0.6.9: [Diagnostics] DriverCallLog tells the driver's calls made here apart
+    if (i >= 0 && GpuTimeWanted()) GpuTimeExecute(q, (D3D12_COMMAND_LIST_TYPE)g_queues[i].type, i, n, lists, o_ExecuteCommandLists);   // GLIDEPATH 0.6.9: [Diagnostics] GpuTimer
+    else o_ExecuteCommandLists(q, n, lists);
+    GpuDiagSubmitScope(-1);
 }
 
 static HRESULT STDMETHODCALLTYPE h_Signal(ID3D12CommandQueue* q, ID3D12Fence* fence, UINT64 v)
@@ -5598,6 +6170,8 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
         { VT_CreatePipelineState,      (void*)h_CPS,  (void**)&o_CPS,  3,  "CreatePipelineState" },
         { VT_CreateCommandAllocator,   (void*)h_CCA,  (void**)&o_CCA,  0,  "CreateCommandAllocator" },
         { VT_CreateRootSignature,      (void*)h_CRS,  (void**)&o_CRS,  0,  "CreateRootSignature" },
+        { VT_CreateStateObject,        (void*)h_CSO,  (void**)&o_CSO,  5,  "CreateStateObject" },
+        { VT_AddToStateObject,         (void*)h_ATSO, (void**)&o_ATSO, 7,  "AddToStateObject" },
     };
     char okList[1024] = {}, skipList[512] = {};
     for (auto& s : slots)
@@ -5616,6 +6190,10 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     // GLIDEPATH: the pipeline preload starts as soon as the device is there
     if (o_CPS && o_CRS) PsoDeviceReady(dev, o_CPS, o_CRS);
     else Log("SHADERS: CreatePipelineState or CreateRootSignature not hooked - no recording or preload");
+    // Off by default ([Diagnostics] RtAccelCounters = 1 turns it on): every Wukong launch with these hooks on hung
+    // the GPU right after the save loaded (DEVICE_HUNG, 2026-12-06 19:02, 19:04, 19:26); without them, none did.
+    if (level >= 5 && GetPrivateProfileIntA("Diagnostics", "RtAccelCounters", 0, g_files.iniPath)) HookDxrAccel(dev);
+    GpuListOpsDevice(dev, GpPatchSlot);   // [Diagnostics] GpuListOps: what each GPU submission's command lists held (off unless asked)
     if (g_cfg.deferVirtualFree) VfActivate();
     if (strncmp(how, "fallback", 8) == 0) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
 
@@ -6333,6 +6911,7 @@ static void LoadConfigLive()
         wait(c.maxResourceKB != g_cfg.maxResourceKB, "MaxResourceKB");
         wait(c.hostBlockMB != g_cfg.hostBlockMB, "HostBlockMB");
         wait(c.maxHostPoolMB != g_cfg.maxHostPoolMB, "MaxHostPoolMB");
+        wait(c.subSysBuffers != g_cfg.subSysBuffers, "SuballocateSystemBuffers");
         wait(c.probe != g_cfg.probe, "Probe");
         if (later[0]) Log2("config: %s changed - read at launch, so it takes effect next launch", later);
     }
@@ -6897,6 +7476,10 @@ static DWORD WINAPI InitThread(LPVOID)
     if (mh != MH_OK) Log("MinHook init FAILED (%s) - nothing hooked", MH_StatusToString(mh));
     else
     {
+        MonoGcInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.9: [Mono] GCParams - first: Mono starts early
+        LevelStreamInit(g_files.iniPath, Log, GpHookCode);           // GLIDEPATH 0.6.9: [Streaming] TimeSliceBlockingLevels
+        GpuDiagInit(g_files.iniPath, Log, GpHookCode);               // GLIDEPATH 0.6.9: [Diagnostics] GpuTimer, RtBuildLog
+        BenchInit(g_files.iniPath, Log);                             // GLIDEPATH 0.6.9: [Benchmark] Summary, FrameDumpSeconds
         HookExport("gdi32.dll", "D3DKMTWaitForSynchronizationObjectFromCpu", (void*)h_KmtWait,
                    (void**)&o_KmtWait, "residency wait (D3DKMTWaitForSynchronizationObjectFromCpu)");
         HookExport("ntdll.dll", "NtTerminateProcess", (void*)h_NtTerminateProcess, (void**)&o_NtTerminateProcess,

@@ -142,7 +142,7 @@ static const RUNTIME_FUNCTION* FuncOf(const Mod& m, UINT64 pc)
 // Samples
 // ----------------------------------------------------------------------------
 static const int MAX_FRAMES = 64;   // 0.6.8: was 28 - Unreal's game thread is often deeper, and a cut-off walk never reaches the thread's root
-static const int MAX_THREADS = 8;   // auto mode uses up to 5 of them
+static const int MAX_THREADS = 12;  // auto mode uses up to 5 of them (0.6.9: was 8)
 static const int RING = 12288;   // ~4 s at 1000 Hz x 3 threads (6.6 MB)
 
 struct Sample { LONGLONG qpc; DWORD tid; BYTE n; UINT64 pc[MAX_FRAMES]; };
@@ -153,6 +153,8 @@ struct Tracked { DWORD tid; HANDLE h; char name[64]; bool byName; };
 static Tracked s_threads[MAX_THREADS];
 static int     s_nThreads;
 static int     s_topSelf = 8, s_topStack = 24;   // [Diagnostics] TopSelf / TopStack
+static int     s_waitStacks = 0;   // GLIDEPATH 0.6.9: [Diagnostics] WaitStacks - per thread, the N most frequent full stacks of its waiting samples
+static int     s_timeline = 0;     // GLIDEPATH 0.6.9: [Diagnostics] Timeline - one state character per sample and thread, in time order
 
 // Walks the paused thread's stack into `out`. No locks, no allocation.
 static int Walk(CONTEXT* c, UINT64* out)
@@ -471,6 +473,31 @@ static void WriteModules(FILE* f)
     for (auto& m : s_mods) fprintf(f, "  %s | 0x%llX | %s\n", m.name, (unsigned long long)(m.end - m.base), m.path);
 }
 
+// GLIDEPATH 0.6.9: a sample's top frame is a wait when it is one of the kernel's wait calls
+static bool IsWaitLeaf(const std::string& w)
+{
+    return w.find("WaitForSingleObject") != std::string::npos || w.find("WaitForMultipleObjects") != std::string::npos
+        || w.find("WaitForAlertByThreadId") != std::string::npos || w.find("WaitForSynchronizationObject") != std::string::npos
+        || w.find("DelayExecution") != std::string::npos || w.find("WaitForWorkViaWorkerFactory") != std::string::npos
+        || w.find("RemoveIoCompletion") != std::string::npos;
+}
+static char StateChar(UINT64 pc)
+{
+    int mi = ModOf(pc);
+    if (mi < 0) return 'o';
+    const char* n = s_mods[mi].name;
+    if (_strnicmp(n, "ntdll", 5) == 0 || _strnicmp(n, "win32u", 6) == 0 || _strnicmp(n, "KERNELBASE", 10) == 0)
+    {
+        std::string w = Where(pc, true);
+        if (w.find("WaitForSynchronizationObject") != std::string::npos) return 'g';
+        return IsWaitLeaf(w) ? '.' : 'k';
+    }
+    if (_strnicmp(n, "nv", 2) == 0) return 'd';
+    if (_strnicmp(n, "D3D12", 5) == 0) return 'm';
+    if (strstr(n, ".exe")) return 'x';
+    return 'k';
+}
+
 static void Report(const Request& r)
 {
     LONGLONG margin = s_freq / 100;   // 10 ms before the frame: the game thread works a frame ahead
@@ -549,6 +576,47 @@ static void Report(const Request& r)
         };
         top(self, "self", (size_t)s_topSelf);
         top(incl, "stack", (size_t)s_topStack);
+        // GLIDEPATH 0.6.9: the flattened lists above cannot show which caller a wait belongs to. WaitStacks = N
+        // prints the N most frequent complete stacks (leaf first, "<" = called by) of this thread's samples that
+        // sit in a wait call, so "who waits for what" reads straight off the report.
+        if (s_waitStacks > 0)
+        {
+            std::unordered_map<std::string, int> stacks;
+            for (LONG64 i = last - 1; i >= first; --i)
+            {
+                const Sample& s = s_ring[i % RING];
+                if (s.qpc < from) break;
+                if (s.qpc > to || s.tid != tid || !s.n) continue;
+                if (!IsWaitLeaf(Where(s.pc[0], true))) continue;
+                std::string chain;
+                for (int k = 0; k < s.n && k < 40; ++k) { if (k) chain += " < "; chain += Where(s.pc[k], true); }
+                if (s.n > 40) chain += " < ...";
+                stacks[chain]++;
+            }
+            std::vector<std::pair<std::string, int>> v(stacks.begin(), stacks.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+            for (size_t i = 0; i < v.size() && i < (size_t)s_waitStacks; ++i)
+                fprintf(f, "    wait x%d: %s\n", v[i].second, v[i].first.c_str());
+        }
+    }
+    // GLIDEPATH 0.6.9: Timeline = 1 - every thread's samples in time order, one character each, so the lines can
+    // be read side by side: '.' waiting (a wait call on top), 'g' waiting for the GPU (WaitForSynchronizationObject),
+    // 'd' in the graphics driver, 'm' in D3D12Core, 'k' in another system DLL, 'x' in the game's code, 'o' elsewhere.
+    if (s_timeline)
+    {
+        fprintf(f, "  timeline (%d Hz, one character per sample, oldest first):\n", s_hz);
+        for (DWORD tid : tids)
+        {
+            std::string line;
+            for (LONG64 i = first; i < last; ++i)   // oldest first
+            {
+                const Sample& s = s_ring[i % RING];
+                if (s.qpc < from || s.qpc > to || s.tid != tid) continue;
+                line += s.n ? StateChar(s.pc[0]) : '?';
+            }
+            auto nm = s_names2.find(tid);
+            fprintf(f, "    %-28.28s %s\n", nm != s_names2.end() ? nm->second.c_str() : "thread", line.c_str());
+        }
     }
     fclose(f);
 }
@@ -649,6 +717,8 @@ void SamplerInit(const char* ini, const char* dir)
     // GLIDEPATH 0.6.8: how many functions each thread's lines list (more = a hitch can be added up by library)
     s_topSelf = GetPrivateProfileIntA("Diagnostics", "TopSelf", 8, ini); if (s_topSelf < 1) s_topSelf = 1;
     s_topStack = GetPrivateProfileIntA("Diagnostics", "TopStack", 24, ini); if (s_topStack < 1) s_topStack = 1;
+    s_waitStacks = GetPrivateProfileIntA("Diagnostics", "WaitStacks", 0, ini); if (s_waitStacks > 20) s_waitStacks = 20;
+    s_timeline = GetPrivateProfileIntA("Diagnostics", "Timeline", 0, ini);
     if (s_hz < 100 || s_hz > 4000) s_hz = 1000;
     s_testEverySec = GetPrivateProfileIntA("Diagnostics", "TestReportEverySec", 0, ini);
     GetPrivateProfileStringA("Diagnostics", "Threads", "GameThread,RenderThread,RHIThread", s_names, sizeof(s_names), ini);

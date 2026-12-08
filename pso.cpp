@@ -1926,7 +1926,22 @@ static int s_aheadWant = 0;               // [Shaders] Ahead = 1 (even without a
 static int s_aheadLiveOnly = 0;           // 1 when running live recipe-less compute build-ahead
 static volatile LONG s_liveStarted = 0;
 struct ComputeLayout { std::string prefix; std::string suffix; int hits = 0; bool ready = false; bool conflict = false; bool locked = false; };
-struct PendingGuess { std::string dg; std::vector<BYTE> code; };
+struct PendingGuess { std::string dg; std::vector<BYTE> code; UINT64 shape = 0; };
+// GLIDEPATH 0.6.9: compute layouts by resource 'shape' (ShaderStageAndCbs). Each shape keeps up
+// to four templates with their hit counts; the most-seen one is used once it has two hits and
+// the others together have no more than a quarter of that (plugin shaders with their own root
+// signatures land in Unreal's shapes now and then - 17 of 24,804 in Wukong).
+struct ShapeCand { std::string prefix, suffix; int hits = 0; };
+struct ShapeLayout { std::vector<ShapeCand> c; int total = 0; bool ready = false; };
+static std::unordered_map<UINT64, ShapeLayout> s_shapeLayouts;                  // (s_aheadLock)
+static int s_liveShapeLayouts = 0, s_liveShapeConfirmed = 0, s_liveShapeOutliers = 0, s_liveShapeTotalHits = 0;
+static volatile LONG s_guessByShape = 0;
+static const ShapeCand* ShapeBest(const ShapeLayout& sl)
+{
+    const ShapeCand* b = NULL;
+    for (auto& c : sl.c) if (!b || c.hits > b->hits) b = &c;
+    return b;
+}
 static ComputeLayout s_layouts[65];
 static bool s_layoutHave[65];
 static std::unordered_map<UINT64, ComputeLayout> s_bindLayouts;                 // DXIL PSV0 resource-binding hash -> layout (s_aheadLock)
@@ -1941,6 +1956,17 @@ static std::unordered_set<std::string> s_guessSeen;      // digests looked at al
 static std::unordered_set<std::string> s_guessKeys;      // pipeline keys built by guess (s_aheadLock)
 static volatile LONG s_guessShaders, s_guessBuilt, s_guessHad, s_guessFailed, s_guessUsed, s_guessNoLayout, s_guessUnpacked;
 static const size_t GUESS_MAX = 30000;
+// GLIDEPATH 0.6.9: [Shaders] AheadComputeFile - compute shaders listed in a local file ("GPCS", a count, then
+// size + DXBC container each) are queued like shaders found in memory, from the start of live build-ahead.
+// For an engine that keeps in-play compute shaders packed until the moment of use, where the memory scan
+// can't see them in time (Wukong 2026-12-06: 67-77 compute pipelines made in play, none found ahead).
+struct FileCs { UINT32 off, len; };
+static char s_csFilePath[MAX_PATH] = "";
+static const BYTE* s_csFile = NULL;   // a read-only view of the file: the memory scan reads only private read-write memory, so it never finds these
+static std::vector<FileCs> s_csFileEnt;
+static std::vector<UINT8> s_csFileDone;                                         // (s_aheadLock)
+static std::unordered_map<UINT64, std::vector<UINT32>> s_csFileByShape, s_csFileByBind;   // waiting for a layout (s_aheadLock)
+static volatile LONG s_csFileQueued, s_csFileWaiting, s_csFileSkipped, s_csFileLoaded;
 static double AheadSecs() { LARGE_INTEGER n; QueryPerformanceCounter(&n); return (n.QuadPart - s_aheadT0) / (double)s_freq; }
 static UINT32 Crc32(const BYTE* p, size_t n)
 {
@@ -2107,9 +2133,10 @@ static bool DxbcChecksumOk(const BYTE* code, size_t size)
 // From a verified shader's code: its stage (5 = compute) and how many constant buffers it
 // declares (highest register + 1). Unreal strips the reflection data, so the declarations
 // at the start of the code are read. -1 if the code can't be followed.
-static int ShaderStageAndCbs(const BYTE* code, size_t size, int* cbs, UINT64* bindHash = NULL)
+static int ShaderStageAndCbs(const BYTE* code, size_t size, int* cbs, UINT64* bindHash = NULL, UINT64* shapeKey = NULL)
 {
     if (bindHash) *bindHash = 0;
+    if (shapeKey) *shapeKey = 0;
     if (!code || size < 32 || memcmp(code, "DXBC", 4) != 0) return -1;
     UINT32 chunks = *(const UINT32*)(code + 28);
     for (UINT32 c = 0; c < chunks && 32 + c * 4 + 4 <= size; ++c)
@@ -2143,8 +2170,16 @@ static int ShaderStageAndCbs(const BYTE* code, size_t size, int* cbs, UINT64* bi
     // from the PSV0 part's resource table (FF7 Rebirth: cb count alone conflicts on 10/11
     // buckets, while sorted PSV0 (type, space, lower, upper) has 0 conflicts across all 17,744
     // compute pipelines).
+    // GLIDEPATH 0.6.9: plus a coarser 'shape' key - which kinds of resource the shader uses in
+    // space 0 (textures/buffers, samplers, GPU-written), its highest constant buffer + 1, and
+    // which kinds it uses in every other space. Unreal builds a compute root signature from
+    // exactly that (a 64-slot SRV table if any, a 16-slot sampler table if any, a 16-slot UAV
+    // table if any, one root CBV per buffer): in Wukong 24,787 of 24,804 recorded compute
+    // pipelines follow it with 41 keys (the exact bindings need 779), Galactic Racer 9,852 of
+    // 9,869, Cronos 6,990 of 7,007 - the rest are plugin shaders (upscaler/denoiser) with
+    // root signatures of their own (2026-12-06, scratchpad dxil_rule2.py).
     int stage = -1, top = -1;
-    UINT64 bhash = 0;
+    UINT64 bhash = 0, shape = 0;
     for (UINT32 c = 0; c < chunks && 32 + c * 4 + 4 <= size; ++c)
     {
         UINT32 off = *(const UINT32*)(code + 32 + c * 4);
@@ -2168,13 +2203,30 @@ static int ShaderStageAndCbs(const BYTE* code, size_t size, int* cbs, UINT64* bi
                 struct BindRec { UINT32 v[4]; };
                 std::vector<BindRec> recs;
                 if (bindHash && count <= 1024) recs.reserve(count);
+                UINT32 kinds0 = 0, top0 = 0;                                       // space 0: 1 SRV, 2 sampler, 4 UAV
+                std::vector<UINT64> other;                                         // (space << 8 | kind) elsewhere
                 for (UINT32 i = 0; i < count; ++i)
                 {
                     const UINT32* e = (const UINT32*)(d + p + (size_t)i * es);   // type, space, lower, upper
                     if (bindHash && count <= 1024) recs.push_back({ { e[0], e[1], e[2], e[3] } });
+                    UINT32 kind = e[0] == 1 ? 2 : (e[0] >= 3 && e[0] <= 5) ? 1 : (e[0] >= 6 && e[0] <= 9) ? 4 : e[0] == 2 ? 8 : 0;
+                    if (kind && kind != 8)
+                    {
+                        if (e[1] == 0) kinds0 |= kind;
+                        else if (other.size() < 64) other.push_back(((UINT64)e[1] << 8) | kind);
+                    }
                     if (e[0] != 2) continue;                                       // CBV
                     UINT32 hi = e[3] == 0xFFFFFFFFu ? e[2] : e[3];
                     if (hi < 64 && (int)hi + 1 > top) top = (int)hi + 1;
+                    if (e[1] != 0) { if (other.size() < 64) other.push_back(((UINT64)e[1] << 8) | 8); }
+                    else if (hi < 64 && hi + 1 > top0) top0 = hi + 1;
+                }
+                if (shapeKey)
+                {
+                    std::sort(other.begin(), other.end());
+                    other.erase(std::unique(other.begin(), other.end()), other.end());
+                    other.push_back(((UINT64)kinds0 << 32) | top0 | (1ull << 40));
+                    shape = Fnv(other.data(), other.size() * sizeof(UINT64)) | 1ull;
                 }
                 if (bindHash && count <= 1024)
                 {
@@ -2189,11 +2241,17 @@ static int ShaderStageAndCbs(const BYTE* code, size_t size, int* cbs, UINT64* bi
             {
                 bhash = Fnv("PSV0", 4) | 1ull;
             }
+            if (!count && shapeKey)
+            {
+                UINT64 none = 1ull << 40;
+                shape = Fnv(&none, sizeof(none)) | 1ull;
+            }
         }
     }
     if (stage < 0 || top < 0) return -1;
     *cbs = top;
     if (bindHash) *bindHash = bhash;
+    if (shapeKey) *shapeKey = shape;
     return stage;
 }
 
@@ -2279,8 +2337,8 @@ static void AheadGuess(const ScoutHit& h, const std::string& dg)
     }
     if (!ok) return;                                  // a plain copy still being written: looked at again next pass
     int cbs = 0;
-    UINT64 bindHash = 0;
-    int stage = ShaderStageAndCbs(copy.data(), copy.size(), &cbs, &bindHash);
+    UINT64 bindHash = 0, shape = 0;
+    int stage = ShaderStageAndCbs(copy.data(), copy.size(), &cbs, &bindHash, &shape);
     int idx = -1;
     AcquireSRWLockExclusive(&s_aheadLock);
     bool first = s_guessSeen.insert(dg).second;
@@ -2290,11 +2348,18 @@ static void AheadGuess(const ScoutHit& h, const std::string& dg)
         if (unpacked) InterlockedIncrement(&s_guessUnpacked);
         if (AheadSecs() > 35 && s_guessShaders < 2600) PLOG("AHEAD: unrecorded compute shader found at %.1f s (%s copy, %u bytes)", AheadSecs(), unpacked ? "compressed" : "plain", h.size);
         const ComputeLayout* lay = NULL;
+        ComputeLayout fromShape;
         if (bindHash)
         {
             auto it = s_bindLayouts.find(bindHash);
             if (it != s_bindLayouts.end() && it->second.ready && !it->second.conflict)
                 lay = &it->second;
+        }
+        if (!lay && shape)
+        {
+            auto it = s_shapeLayouts.find(shape);
+            const ShapeCand* b = it != s_shapeLayouts.end() && it->second.ready ? ShapeBest(it->second) : NULL;
+            if (b) { fromShape.prefix = b->prefix; fromShape.suffix = b->suffix; lay = &fromShape; InterlockedIncrement(&s_guessByShape); }
         }
         if (!lay && cbs >= 0 && cbs <= 64 && s_layoutHave[cbs] &&
             (s_layouts[cbs].locked || s_liveConflicts == 0 || s_liveBindConfirmed == 0))
@@ -2309,7 +2374,7 @@ static void AheadGuess(const ScoutHit& h, const std::string& dg)
                     s_bindWaitBytes + copy.size() <= BIND_WAIT_MAX_BYTES)
                 {
                     s_bindWaitBytes += copy.size();
-                    s_bindWait[bindHash].push_back({ dg, std::move(copy) });
+                    s_bindWait[bindHash].push_back({ dg, std::move(copy), shape });
                 }
             }
         }
@@ -2839,6 +2904,29 @@ static DWORD WINAPI AheadScanThread(LPVOID)
     return 0;
 }
 
+// GLIDEPATH 0.6.9: for a compute stand-in's log line - had build-ahead seen this shader before the game asked?
+static const char* AheadComputeNote(const std::string& key)
+{
+    if (!s_ahead || !s_aheadLiveOnly) return "";
+    std::string dg;
+    for (size_t q = 0; q + 8 <= key.size(); )
+    {
+        UINT type = *(const UINT*)&key[q];
+        UINT32 len = *(const UINT32*)&key[q + 4];
+        if (q + 8 + len > key.size()) break;
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS && len >= 20) { dg.assign(&key[q + 8], 16); break; }
+        q += 8 + len;
+    }
+    if (dg.empty()) return "";
+    AcquireSRWLockShared(&s_aheadLock);
+    bool seen = s_guessSeen.count(dg) != 0, taken = s_aheadShader.count(dg) != 0, guessed = s_guessKeys.count(key) != 0;
+    ReleaseSRWLockShared(&s_aheadLock);
+    if (!seen) return " | build-ahead: shader not found in memory before this";
+    if (guessed) return " | build-ahead: found, pipeline queued but not built yet";
+    if (taken) return " | build-ahead: found, but built with a different layout";
+    return " | build-ahead: found, no layout known";
+}
+
 static void AheadServed(const std::string& key)
 {
     if (!s_ahead || !s_aheadCompute) return;
@@ -2853,9 +2941,11 @@ static void AheadStatus()
     if (!s_ahead) return;
     if (s_aheadLiveOnly)
     {
-        PLOG("AHEAD (live compute): %ld shaders found (%ld unpacked) | %d cbv + %d binding layouts | built %ld, game had first %ld, failed %ld, no layout %ld | used %ld | %ld scans (%s)",
-             s_guessShaders, s_guessUnpacked, s_liveLayouts, s_liveBindLayouts, s_guessBuilt, s_guessHad, s_guessFailed, s_guessNoLayout, s_guessUsed, s_aheadPasses,
+        PLOG("AHEAD (live compute): %ld shaders found (%ld unpacked) | %d cbv + %d binding + %d shape layouts (%d off-shape) | built %ld (%ld queued by shape), game had first %ld, failed %ld, no layout %ld | used %ld | %ld scans (%s)",
+             s_guessShaders, s_guessUnpacked, s_liveLayouts, s_liveBindLayouts, s_liveShapeLayouts, s_liveShapeOutliers, s_guessBuilt, s_guessByShape, s_guessHad, s_guessFailed, s_guessNoLayout, s_guessUsed, s_aheadPasses,
              s_aheadScanning ? "still scanning" : "scan finished");
+        if (s_csFileLoaded)
+            PLOG("AHEAD FILE: %ld shaders | %ld pipelines queued, %ld still waiting for their layout, %ld skipped", s_csFileLoaded, s_csFileQueued, s_csFileWaiting, s_csFileSkipped);
         return;
     }
     PLOG("AHEAD: shaders found in memory %ld of %zu (%ld unpacked from compressed copies) | recipes ready %ld | built ahead %ld, the game had first %ld, failed %ld | %ld scans (%s)",
@@ -2864,6 +2954,127 @@ static void AheadStatus()
     if (s_aheadCompute)
         PLOG("AHEAD: unrecorded compute shaders found %ld (%ld unpacked from compressed copies) | pipelines guessed and built %ld, the game had first %ld, failed %ld, no layout known %ld | the game then asked for %ld of them",
              s_guessShaders, s_guessUnpacked, s_guessBuilt, s_guessHad, s_guessFailed, s_guessNoLayout, s_guessUsed);
+}
+
+// GLIDEPATH 0.6.9: make the pipeline recipe for a file shader whose layout is now known. Caller holds s_aheadLock.
+static void AheadFileMakeLocked(UINT32 i, const std::string& prefix, const std::string& suffix, std::vector<int>& out)
+{
+    if (i >= s_csFileDone.size() || s_csFileDone[i]) return;
+    s_csFileDone[i] = 1;
+    InterlockedDecrement(&s_csFileWaiting);
+    const FileCs& e = s_csFileEnt[i];
+    std::string dg((const char*)&s_csFile[e.off + 4], 16);
+    if (s_recipes.size() >= s_recipes.capacity() || s_aheadShader.count(dg) || s_liveLearnSeen.count(dg)) return;
+    Recipe r; r.missing = 0; r.seconds = 0; r.compute = true; r.guess = true;
+    r.key = prefix;
+    Put32(r.key, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS); Put32(r.key, 20); r.key.append(dg); Put32(r.key, e.len);
+    r.key += suffix;
+    s_guessKeys.insert(r.key);
+    s_aheadShader.emplace(dg, std::vector<BYTE>(s_csFile + e.off, s_csFile + e.off + e.len));
+    out.push_back((int)s_recipes.size());
+    s_recipes.push_back(std::move(r));
+    InterlockedIncrement(&s_csFileQueued);
+}
+
+static void AheadFileFlushLocked(std::unordered_map<UINT64, std::vector<UINT32>>& m, UINT64 key, const std::string& prefix,
+                                 const std::string& suffix, std::vector<int>& out)
+{
+    auto it = m.find(key);
+    if (it == m.end()) return;
+    std::vector<UINT32> v = std::move(it->second);
+    m.erase(it);
+    for (UINT32 i : v) AheadFileMakeLocked(i, prefix, suffix, out);
+}
+
+static DWORD WINAPI AheadFileThread(LPVOID)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadDescription(GetCurrentThread(), L"Glidepath build-ahead file");
+    HANDLE fh = CreateFileA(s_csFilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER li = {}; GetFileSizeEx(fh, &li);
+    size_t size = (size_t)li.QuadPart;
+    HANDLE map = li.QuadPart >= 8 && li.QuadPart <= (2ll << 30) ? CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL) : NULL;
+    const BYTE* view = map ? (const BYTE*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : NULL;
+    CloseHandle(fh);
+    if (map) CloseHandle(map);                                   // the view keeps the mapping (kept for the session)
+    if (!view) { PLOG("AHEAD FILE: %s is unreadable", s_csFilePath); return 0; }
+    if (memcmp(view, "GPCS", 4) != 0) { PLOG("AHEAD FILE: %s isn't a compute shader file", s_csFilePath); UnmapViewOfFile(view); return 0; }
+    UINT32 count = *(const UINT32*)(view + 4);
+    std::vector<FileCs> ent;
+    ent.reserve(count < 1000000 ? count : 1000000);
+    for (size_t q = 8; q + 4 <= size && ent.size() < count; )
+    {
+        UINT32 len = *(const UINT32*)(view + q);
+        if (len < 32 || q + 4 + len > size) break;
+        ent.push_back({ (UINT32)(q + 4), len });
+        q += 4 + len;
+    }
+    AcquireSRWLockExclusive(&s_aheadLock);
+    s_csFile = view; s_csFileEnt.swap(ent); s_csFileDone.assign(s_csFileEnt.size(), 1);
+    ReleaseSRWLockExclusive(&s_aheadLock);
+    LONG known = 0, seen = 0, bad = 0, waiting = 0;
+    std::vector<int> ready;
+    for (UINT32 i = 0; i < (UINT32)s_csFileEnt.size() && !s_aheadStop; ++i)
+    {
+        const BYTE* c = &s_csFile[s_csFileEnt[i].off]; UINT32 len = s_csFileEnt[i].len;
+        if (memcmp(c, "DXBC", 4) != 0 || *(const UINT32*)(c + 24) != len || !DxbcChecksumOk(c, len)) { ++bad; continue; }
+        std::string dg((const char*)c + 4, 16);
+        AcquireSRWLockShared(&s_lock);
+        bool rec = s_knownShader.count(dg) != 0;              // recorded: the recording builds it
+        ReleaseSRWLockShared(&s_lock);
+        if (rec) { ++known; continue; }
+        int cbs = 0; UINT64 bindHash = 0, shape = 0;
+        if (ShaderStageAndCbs(c, len, &cbs, &bindHash, &shape) != 5) { ++bad; continue; }
+        AcquireSRWLockExclusive(&s_aheadLock);
+        if (!s_guessSeen.insert(dg).second || s_liveLearnSeen.count(dg)) { ++seen; ReleaseSRWLockExclusive(&s_aheadLock); continue; }
+        const std::string* pre = NULL; const std::string* suf = NULL;
+        if (bindHash)
+        {
+            auto it = s_bindLayouts.find(bindHash);
+            if (it != s_bindLayouts.end() && it->second.ready && !it->second.conflict) { pre = &it->second.prefix; suf = &it->second.suffix; }
+        }
+        if (!pre && shape)
+        {
+            auto it = s_shapeLayouts.find(shape);
+            const ShapeCand* b = it != s_shapeLayouts.end() && it->second.ready ? ShapeBest(it->second) : NULL;
+            if (b) { pre = &b->prefix; suf = &b->suffix; }
+        }
+        // No guess by constant-buffer count here: at the start only a couple of those are known and they
+        // fit few shaders (harness 2026-12-06: 87 of 1384 file pipelines failed that way). A file shader
+        // waits for its exact binding or shape layout instead.
+        (void)cbs;
+        s_csFileDone[i] = 0;
+        InterlockedIncrement(&s_csFileWaiting);
+        if (pre) AheadFileMakeLocked(i, *pre, *suf, ready);
+        else
+        {
+            ++waiting;
+            if (shape) s_csFileByShape[shape].push_back(i);
+            if (bindHash) s_csFileByBind[bindHash].push_back(i);
+        }
+        ReleaseSRWLockExclusive(&s_aheadLock);
+        if (ready.size() >= 64 || (i + 1 == (UINT32)s_csFileEnt.size() && !ready.empty()))
+        {
+            AcquireSRWLockExclusive(&s_abLock);
+            for (int idx : ready) s_guessQueue.push_back(idx);
+            ReleaseSRWLockExclusive(&s_abLock);
+            WakeAllConditionVariable(&s_abCv);
+            ready.clear();
+        }
+    }
+    if (!ready.empty())
+    {
+        AcquireSRWLockExclusive(&s_abLock);
+        for (int idx : ready) s_guessQueue.push_back(idx);
+        ReleaseSRWLockExclusive(&s_abLock);
+        WakeAllConditionVariable(&s_abCv);
+    }
+    InterlockedExchange(&s_csFileLoaded, (LONG)s_csFileEnt.size());
+    InterlockedExchange(&s_csFileSkipped, known + seen + bad);
+    PLOG("AHEAD FILE: %zu compute shaders in %s at %.1f s | queued at once %ld, waiting for their layout %ld | skipped: recorded already %ld, found in memory first %ld, not usable %ld",
+         s_csFileEnt.size(), s_csFilePath, AheadSecs(), s_csFileQueued, waiting, known, seen, bad);
+    return 0;
 }
 
 // Lazily start live recipe-less compute build-ahead once the game has confirmed a consistent
@@ -2891,12 +3102,49 @@ static void AheadStartLive()
     HANDLE t = CreateThread(NULL, 0, AheadScanThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
     for (int i = 0; i < buildThreads; ++i) { t = CreateThread(NULL, 0, AheadBuildWorker, NULL, 0, NULL); if (t) CloseHandle(t); }
+    if (s_csFilePath[0] && GetFileAttributesA(s_csFilePath) != INVALID_FILE_ATTRIBUTES)
+    { t = CreateThread(NULL, 0, AheadFileThread, NULL, 0, NULL); if (t) CloseHandle(t); }
+}
+
+// GLIDEPATH 0.6.9: a resource shape's layout is now known - every waiting shader of that shape
+// (whatever its exact bindings) gets its pipeline queued. Caller holds s_aheadLock exclusively.
+static void AheadFlushShapeWaitLocked(UINT64 shape, const ShapeCand& lay, std::vector<int>& outIdxs)
+{
+    AheadFileFlushLocked(s_csFileByShape, shape, lay.prefix, lay.suffix, outIdxs);
+    for (auto it = s_bindWait.begin(); it != s_bindWait.end(); )
+    {
+        auto& list = it->second;
+        for (size_t i = 0; i < list.size(); )
+        {
+            PendingGuess& pg = list[i];
+            if (pg.shape != shape) { ++i; continue; }
+            s_bindWaitBytes = s_bindWaitBytes >= pg.code.size() ? s_bindWaitBytes - pg.code.size() : 0;
+            if (s_recipes.size() < s_recipes.capacity() && !s_aheadShader.count(pg.dg) && !s_liveLearnSeen.count(pg.dg))
+            {
+                UINT32 sz = (UINT32)pg.code.size();
+                Recipe r; r.missing = 0; r.seconds = 0; r.compute = true; r.guess = true;
+                r.key = lay.prefix;
+                Put32(r.key, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS); Put32(r.key, 20); r.key.append(pg.dg); Put32(r.key, sz);
+                r.key += lay.suffix;
+                s_guessKeys.insert(r.key);
+                s_aheadShader.emplace(pg.dg, std::move(pg.code));
+                outIdxs.push_back((int)s_recipes.size());
+                s_recipes.push_back(std::move(r));
+                InterlockedDecrement(&s_guessNoLayout);
+                InterlockedIncrement(&s_guessByShape);
+            }
+            list[i] = std::move(list.back());
+            list.pop_back();
+        }
+        if (list.empty()) it = s_bindWait.erase(it); else ++it;
+    }
 }
 
 // Promote any previously scanned DXIL compute shaders that were waiting for this binding layout.
 // Caller holds s_aheadLock exclusively.
 static void AheadFlushBindWaitLocked(UINT64 bindHash, const ComputeLayout& lay, std::vector<int>& outIdxs)
 {
+    AheadFileFlushLocked(s_csFileByBind, bindHash, lay.prefix, lay.suffix, outIdxs);
     auto it = s_bindWait.find(bindHash);
     if (it == s_bindWait.end()) return;
     std::vector<PendingGuess> list = std::move(it->second);
@@ -2953,8 +3201,8 @@ static void AheadLearnCompute(const std::string& key, const BYTE* cs, size_t csL
     if (csStart == std::string::npos || !rsHash) return;
 
     int cbs = 0;
-    UINT64 bindHash = 0;
-    if (ShaderStageAndCbs(cs, csLen, &cbs, &bindHash) != 5 || cbs < 0 || cbs > 64) return;
+    UINT64 bindHash = 0, shape = 0;
+    if (ShaderStageAndCbs(cs, csLen, &cbs, &bindHash, &shape) != 5 || cbs < 0 || cbs > 64) return;
     std::string prefix = key.substr(0, csStart);
     std::string suffix = key.substr(csEnd);
 
@@ -3060,17 +3308,53 @@ static void AheadLearnCompute(const std::string& key, const BYTE* cs, size_t csL
             }
         }
 
+        if (shape)
+        {
+            auto it = s_shapeLayouts.find(shape);
+            if (it != s_shapeLayouts.end() || s_shapeLayouts.size() < BIND_LAYOUT_MAX)
+            {
+                ShapeLayout& sl = it != s_shapeLayouts.end() ? it->second : s_shapeLayouts[shape];
+                ShapeCand* hit = NULL;
+                for (auto& c : sl.c) if (c.prefix == prefix && c.suffix == suffix) { hit = &c; break; }
+                if (!hit && sl.c.size() < 4) { sl.c.push_back({ prefix, suffix, 0 }); hit = &sl.c.back(); }
+                if (hit)
+                {
+                    ++hit->hits; ++sl.total; ++s_liveShapeTotalHits;
+                    const ShapeCand* b = ShapeBest(sl);
+                    int others = sl.total - b->hits;
+                    if (b == hit && hit->hits == 2) ++s_liveShapeConfirmed;
+                    if (b != hit) ++s_liveShapeOutliers;
+                    bool trusted = s_liveShapeConfirmed >= 2 && s_liveShapeOutliers * 8 <= s_liveShapeTotalHits;
+                    bool ready = others * 4 <= b->hits && (b->hits >= 2 || (trusted && others == 0));
+                    if (ready && !sl.ready) { ++s_liveShapeLayouts; sl.ready = true; AheadFlushShapeWaitLocked(shape, *b, flushed); }
+                    else if (!ready && sl.ready) { --s_liveShapeLayouts; sl.ready = false; }
+                    if (hit->hits == 2 && s_liveShapeConfirmed == 2 && trusted)
+                    {
+                        // two shapes confirmed and little disagreement: shapes seen once become usable too
+                        for (auto& kv : s_shapeLayouts)
+                        {
+                            if (kv.second.ready || kv.second.c.size() != 1) continue;
+                            kv.second.ready = true; ++s_liveShapeLayouts;
+                            AheadFlushShapeWaitLocked(kv.first, kv.second.c[0], flushed);
+                        }
+                    }
+                }
+            }
+        }
+
         bool cbsBad = s_liveConflicts > s_liveConfirmed + 4;
         bool bindBad = s_liveBindTotalHits == 0 || (s_liveBindConflicts > s_liveBindConfirmed + 4);
-        if (s_aheadLiveOnly && cbsBad && bindBad)
+        bool shapeBad = s_liveShapeTotalHits == 0 || s_liveShapeOutliers * 4 > s_liveShapeTotalHits;
+        if (s_aheadLiveOnly && cbsBad && bindBad && shapeBad)
         {
             stopLive = (InterlockedExchange(&s_aheadStop, 1) == 0);
-            if (stopLive) { s_bindWait.clear(); s_bindWaitBytes = 0; cbvConf = s_liveConflicts; bindConf = s_liveBindConflicts; }
+            if (stopLive) { s_bindWait.clear(); s_bindWaitBytes = 0; s_csFileByShape.clear(); s_csFileByBind.clear(); cbvConf = s_liveConflicts; bindConf = s_liveBindConflicts; }
         }
 
         bool cbsReady = s_liveConfirmed >= 1 && s_liveTotalHits >= 4 && s_liveConflicts <= s_liveConfirmed;
         bool bindReady = s_liveBindConfirmed >= 1 && s_liveBindTotalHits >= 4 && s_liveBindConflicts <= s_liveBindConfirmed;
-        startLive = !s_ahead && !s_aheadStop && !s_liveStarted && (s_async || s_aheadWant) && (cbsReady || bindReady);
+        bool shapeReady = s_liveShapeConfirmed >= 1 && s_liveShapeTotalHits >= 4 && s_liveShapeOutliers * 4 <= s_liveShapeTotalHits;
+        startLive = !s_ahead && !s_aheadStop && !s_liveStarted && (s_async || s_aheadWant) && (cbsReady || bindReady || shapeReady);
     }
     ReleaseSRWLockExclusive(&s_aheadLock);
 
@@ -3096,6 +3380,15 @@ static void AheadInit(const char* ini, const char* dir)
     s_aheadCompute = GetPrivateProfileIntA("Shaders", "AheadCompute", 1, ini) ? 1 : 0;
     s_aheadScanThreads = GetPrivateProfileIntA("Shaders", "AheadScanThreads", 0, ini);   // 0 = automatic
     if (s_aheadScanThreads < 1 || s_aheadScanThreads > 32) s_aheadScanThreads = AutoThreads(4, 8, 8);   // 12+: 8, 8: 2, 4-6: 1
+    {
+        char fp[MAX_PATH] = "";
+        GetPrivateProfileStringA("Shaders", "AheadComputeFile", "glidepath_compute_shaders.bin", fp, sizeof(fp), ini);
+        if (fp[0] && strcmp(fp, "0") != 0)
+        {
+            bool isAbs = fp[0] == '\\' || fp[0] == '/' || (fp[0] && fp[1] == ':');
+            _snprintf_s(s_csFilePath, sizeof(s_csFilePath), _TRUNCATE, "%s%s", isAbs ? "" : dir, fp);
+        }
+    }
     if (!s_ahead) return;
     s_aheadThreads = GetPrivateProfileIntA("Shaders", "AheadThreads", 0, ini);
     s_aheadDump = GetPrivateProfileIntA("Shaders", "AheadDump", 0, ini) ? 1 : 0;
@@ -3452,8 +3745,9 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
             if (a->no <= 400)
             {
                 char who[64]; ThreadLabel(who, sizeof(who));
-                PLOG("SHADERS: stand-in %ld (%s) asked by %s | last frame ended %.0f ms ago, last load ended %.1f s ago",
-                     a->no, a->compute ? "compute" : "graphics", who, sinceFrame, sinceLoad < 0 ? -1.0 : sinceLoad / 1000.0);
+                PLOG("SHADERS: stand-in %ld (%s) asked by %s | last frame ended %.0f ms ago, last load ended %.1f s ago%s",
+                     a->no, a->compute ? "compute" : "graphics", who, sinceFrame, sinceLoad < 0 ? -1.0 : sinceLoad / 1000.0,
+                     a->compute ? AheadComputeNote(key) : "");
             }
             stoodIn = true;
         }

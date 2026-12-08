@@ -105,6 +105,36 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     if (!removeOnly && !nSet)
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: [UE.SystemSettings] is empty - Engine.ini not written"); return; }
 
+    // GLIDEPATH 0.6.9: the keys written last launch, kept in glidepath_engineini.txt beside glidepath.ini. Wukong
+    // rewrites Engine.ini when it saves its settings and drops the marker lines, so a key taken out of
+    // [UE.SystemSettings] stayed in Engine.ini as "another tool's line" (2026-12-07: r.RDG.TransientAllocator=0
+    // lived on for a whole run after it was removed). A key from that list, still holding Glidepath's value, goes.
+    static Setting prev[256];
+    int nPrev = 0;
+    char side[MAX_PATH] = "";
+    {
+        strncpy_s(side, sizeof(side), glideIni, _TRUNCATE);
+        char* sl = strrchr(side, '\\');
+        if (sl) sl[1] = 0; else side[0] = 0;
+        strcat_s(side, sizeof(side), "glidepath_engineini.txt");
+        FILE* pf = NULL;
+        if (fopen_s(&pf, side, "rb") == 0 && pf)
+        {
+            char line[400];
+            while (nPrev < 256 && fgets(line, sizeof(line), pf))
+            {
+                char key[160];
+                if (!KeyOf(line, key, sizeof(key))) continue;
+                const char* eq = strchr(line, '=');
+                strncpy_s(prev[nPrev].key, sizeof(prev[nPrev].key), key, _TRUNCATE);
+                strncpy_s(prev[nPrev].val, sizeof(prev[nPrev].val), eq + 1, _TRUNCATE);
+                Trim(prev[nPrev].val);
+                ++nPrev;
+            }
+            fclose(pf);
+        }
+    }
+
     // GLIDEPATH: a ConfigFolder starting with "." is relative to the exe's folder, for
     // games that keep Saved beside the game (Lies of P: ConfigFolder = ..\..)
     char local[MAX_PATH] = "";
@@ -181,6 +211,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     bool inSys = false, wrote = false, inOurBlock = false;
     bool hasEnd = old && strstr(old, MARK_END) != NULL;   // a block written by 0.2.1 or later
     int kept = 0, replaced = 0, dropped = 0;
+    char keptList[700] = "";   // 0.6.9: name them - a cvar left by another tool hung Wukong's GPU (2026-12-06)
     if (old)
     {
         char* save = NULL;
@@ -224,7 +255,17 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
                         ours = false;
                     }
                     if (ours) { ++replaced; continue; }   // written above with Glidepath's value
+                    {
+                        // written by Glidepath last launch, no longer set, value untouched since: out
+                        const char* eq = strchr(t, '=');
+                        char v[160]; strncpy_s(v, sizeof(v), eq ? eq + 1 : "", _TRUNCATE); Trim(v);
+                        bool stale = false;
+                        for (int i = 0; i < nPrev && !stale; ++i) stale = !_stricmp(prev[i].key, key) && !_stricmp(prev[i].val, v);
+                        if (stale) { ++dropped; continue; }
+                    }
                     ++kept;
+                    size_t kl = strlen(keptList);
+                    _snprintf_s(keptList + kl, sizeof(keptList) - kl, _TRUNCATE, "%s%s", kl ? ", " : "", t);
                 }
             }
             fprintf(o, "%s\r\n", t);
@@ -258,12 +299,29 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     }
     if (ro) SetFileAttributesA(path, GetFileAttributesA(path) | FILE_ATTRIBUTE_READONLY);
 
+    // the record of what was written, for the next launch (see prev[] above)
+    if (side[0])
+    {
+        if (removeOnly) DeleteFileA(side);
+        else
+        {
+            FILE* pf = NULL;
+            if (fopen_s(&pf, side, "wb") == 0 && pf)
+            {
+                fprintf(pf, "; Glidepath: the [SystemSettings] lines written to Engine.ini at the last launch. Not a settings file.\r\n");
+                for (int i = 0; i < nSet; ++i) fprintf(pf, "%s=%s\r\n", set[i].key, set[i].val);
+                fclose(pf);
+            }
+        }
+    }
+
     if (removeOnly)
     {
         _snprintf_s(summary, summaryN, _TRUNCATE, "UE: safe mode - Glidepath's %d line%s taken out of %s", dropped, dropped == 1 ? "" : "s", path);
         return;
     }
     _snprintf_s(summary, summaryN, _TRUNCATE,
-                "UE: %d setting%s written to %s [SystemSettings]%s (%d of the game's own lines kept, %d replaced, %d old Glidepath lines removed)%s",
-                nSet, nSet == 1 ? "" : "s", path, oldN ? "" : " (new file)", kept, replaced, dropped, ro ? ", still read-only" : "");
+                "UE: %d setting%s written to %s [SystemSettings]%s (%d other lines kept, %d replaced, %d old Glidepath lines removed)%s%s%s",
+                nSet, nSet == 1 ? "" : "s", path, oldN ? "" : " (new file)", kept, replaced, dropped, ro ? ", still read-only" : "",
+                kept ? " | kept, not from Glidepath: " : "", keptList);
 }

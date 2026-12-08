@@ -1,5 +1,5 @@
 {
-  "version": "0.6.8",
+  "version": "0.6.9",
   "games": [
     {
       "id": "star-wars-galactic-racer",
@@ -303,6 +303,28 @@
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters."
+    },
+    {
+      "id": "black-myth-wukong",
+      "name": "Black Myth: Wukong",
+      "engine": "UE5",
+      "exeName": "b1-Win64-Shipping.exe",
+      "relativeBinDir": "b1\\Binaries\\Win64",
+      "folderHints": [
+        "BlackMythWukong",
+        "Black Myth Wukong"
+      ],
+      "proxyDll": "winmm.dll",
+      "defaultProfile": "BlackMythWukong.ini",
+      "variants": [
+        {
+          "label": "Standard",
+          "file": "BlackMythWukong.ini"
+        }
+      ],
+      "recipesFile": null,
+      "githubRepo": "Simon3Sarkis/glidepath",
+      "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Optional C# fixes (GpFix, GpWarm with B1CSharpLoader) are in profiles/BlackMythWukong. Reduces stutter but does not remove all of it yet: ray tracing build bursts remain."
     }
   ]
 }
