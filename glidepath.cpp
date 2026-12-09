@@ -1642,6 +1642,15 @@ void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void*
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);   // asbatch.cpp: [Fix] BatchAccelBuilds
 void LevelStreamInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // levelstream.cpp (0.6.9)
 void PreloadInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // preload.cpp (0.7.2)
+void PreloadExit();   // preload.cpp (0.7.4): saves the list when the game ends
+// rtpso.cpp (0.7.4): ray tracing pipelines recorded, preloaded and held
+void    RtPsoInit(const char* ini, const char* dir, void (*log)(const char*, ...));
+void    RtDeviceReady(ID3D12Device* dev, HRESULT (STDMETHODCALLTYPE* oCSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**),
+                      HRESULT (STDMETHODCALLTYPE* oATSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID, void**));
+HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12StateObject* parent, REFIID riid, void** pp,
+                 HRESULT (STDMETHODCALLTYPE* oCSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**),
+                 HRESULT (STDMETHODCALLTYPE* oATSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID, void**));
+void    RtExit();
 void GpuDiagSubmitScope(int d);                       // GLIDEPATH 0.6.9: gpudiag.cpp, [Diagnostics] DriverCallLog scopes
 void GpuDiagRtPsoScope(int d);
 void GpuDiagExpectBytes(UINT64 b);
@@ -1949,7 +1958,7 @@ static HRESULT STDMETHODCALLTYPE h_CSO(ID3D12Device* d, const D3D12_STATE_OBJECT
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'R');   // 0.7.2: for the hitch reports
     GpuDiagRtPsoScope(+1);
-    HRESULT hr = o_CSO(d, desc, riid, pp);
+    HRESULT hr = RtCreate(d, desc, NULL, riid, pp, o_CSO, o_ATSO);   // 0.7.4: recorded, or served from the preload
     GpuDiagRtPsoScope(-1);
     RtDone(t0, "CreateStateObject");
     GpuDiagRtPso("CreateStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, false, (long)hr);
@@ -1961,7 +1970,7 @@ static HRESULT STDMETHODCALLTYPE h_ATSO(ID3D12Device* d, const D3D12_STATE_OBJEC
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'R');   // 0.7.2: for the hitch reports
     GpuDiagRtPsoScope(+1);
-    HRESULT hr = o_ATSO(d, desc, parent, riid, pp);
+    HRESULT hr = RtCreate(d, desc, parent, riid, pp, o_CSO, o_ATSO);
     GpuDiagRtPsoScope(-1);
     RtDone(t0, "AddToStateObject");
     GpuDiagRtPso("AddToStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, parent != NULL, (long)hr);
@@ -4424,7 +4433,7 @@ typedef LONG (NTAPI* PFN_NtTerminateProcess)(HANDLE, LONG);
 static PFN_NtTerminateProcess o_NtTerminateProcess = NULL;
 static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
-    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); LoaderConsoleDump(); BenchExit(); SafeModeNoteExit((DWORD)status); }
+    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
 }
 
@@ -6438,6 +6447,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     // GLIDEPATH: the pipeline preload starts as soon as the device is there
     if (o_CPS && o_CRS) PsoDeviceReady(dev, o_CPS, o_CRS);
     else Log("SHADERS: CreatePipelineState or CreateRootSignature not hooked - no recording or preload");
+    if (o_CSO && o_CRS) RtDeviceReady(dev, o_CSO, o_ATSO);   // 0.7.4: ray tracing pipelines
     // Off by default ([Diagnostics] RtAccelCounters = 1 turns it on): every Wukong launch with these hooks on hung
     // the GPU right after the save loaded (DEVICE_HUNG, 2026-12-06 19:02, 19:04, 19:26); without them, none did.
     if (level >= 5 && GetPrivateProfileIntA("Diagnostics", "RtAccelCounters", 0, g_files.iniPath)) HookDxrAccel(dev);
@@ -7686,6 +7696,7 @@ static DWORD WINAPI InitThread(LPVOID)
         if (slash) slash[1] = 0;
         PsoSetLog(Log);
         PsoInit(g_files.iniPath, dir);
+        RtPsoInit(g_files.iniPath, dir, Log);   // GLIDEPATH 0.7.4: ray tracing pipelines
         SamplerSetLog(Log);
         SamplerInit(g_files.iniPath, dir);
         ExcLogInit(g_files.iniPath, dir, Log);   // GLIDEPATH 0.7.2: [Diagnostics] ExceptionLog

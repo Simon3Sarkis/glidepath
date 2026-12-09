@@ -9,6 +9,7 @@
   "glidepathVersion": "0.7.0",
   "settings": "Cronos.ini",
   "recipe": null,
+  "rtRecipe": "cronos.rtrecipe.bin",
   "extras": [],
   "data": [],
   "testedOn": {
@@ -17,5 +18,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Graphics memory pooling and remembered shaders. Unreal engine tweaks are off for this game."
+  "notes": "Graphics memory pooling and remembered shaders. Comes with a ray tracing recipe, so the game's ray tracing shaders are built at the menu on the first launch. Unreal engine tweaks are off for this game."
 }

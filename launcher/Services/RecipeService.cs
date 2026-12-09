@@ -47,6 +47,54 @@ public static class RecipeService
 
     public static ulong ExeSize(string exePath) { try { return (ulong)new FileInfo(exePath).Length; } catch { return 0; } }
 
+    // ---- Ray tracing (0.7.4): a recording (GPRTSO01) holds the state objects with their shader libraries; a
+    // recipe (GPRTRC01) keeps only the descriptions and root signatures - the DLL finds each library's code
+    // in the game's own memory by its digest.
+    static readonly byte[] RtRecMagic = Encoding.ASCII.GetBytes("GPRTSO01");
+    static readonly byte[] RtRcpMagic = Encoding.ASCII.GetBytes("GPRTRC01");
+    public record RtInfo(ulong ExeSize, int Objects, bool Recording);
+
+    /// <summary>What a ray tracing recording or recipe holds; null when it's neither.</summary>
+    public static RtInfo? ReadRt(string path)
+    {
+        byte[] b;
+        try { b = ReadShared(path); } catch { return null; }
+        if (b.Length < 16) return null;
+        bool rec = b.AsSpan(0, 8).SequenceEqual(RtRecMagic), rcp = b.AsSpan(0, 8).SequenceEqual(RtRcpMagic);
+        if (!rec && !rcp) return null;
+        int o = 0;
+        for (int q = 16; q + 5 <= b.Length;)
+        {
+            int n = BitConverter.ToInt32(b, q + 1);
+            if (n < 0 || q + 5 + n > b.Length) break;
+            if (b[q] == (byte)'O') o++;
+            q += 5 + n;
+        }
+        return new RtInfo(BitConverter.ToUInt64(b, 8), o, rec);
+    }
+
+    /// <summary>Makes a ray tracing recipe from a recording: every shader library is left out. Returns the state objects kept.</summary>
+    public static int MakeRt(string recording, string recipePath)
+    {
+        byte[] src = ReadShared(recording);
+        if (src.Length < 16 || !src.AsSpan(0, 8).SequenceEqual(RtRecMagic)) throw new InvalidDataException("Not a Glidepath ray tracing recording.");
+        using var outMs = new MemoryStream();
+        outMs.Write(RtRcpMagic);
+        outMs.Write(src, 8, 8);   // the game's exe size carries over
+        int objects = 0;
+        for (int q = 16; q + 5 <= src.Length;)
+        {
+            char kind = (char)src[q];
+            int n = BitConverter.ToInt32(src, q + 1);
+            if (n < 0 || q + 5 + n > src.Length || (kind != 'S' && kind != 'R' && kind != 'O')) break;
+            if (kind != 'S') outMs.Write(src, q, 5 + n);
+            if (kind == 'O') objects++;
+            q += 5 + n;
+        }
+        File.WriteAllBytes(recipePath, outMs.ToArray());
+        return objects;
+    }
+
     /// <summary>Makes a recipe file from a recording. Returns a line saying what's in it.</summary>
     public static string Make(string recording, string recipePath)
     {

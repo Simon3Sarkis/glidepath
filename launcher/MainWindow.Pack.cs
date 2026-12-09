@@ -178,6 +178,7 @@ public partial class MainWindow
         if (!string.IsNullOrEmpty(p.Settings)) what.Add(File.Exists(IniService.IniPath(g))
             ? "• its settings (your current ones are kept as glidepath.ini.before-pack)" : "• its settings");
         if (!string.IsNullOrEmpty(p.Recipe)) what.Add("• its shader recipe");
+        if (!string.IsNullOrEmpty(p.RtRecipe)) what.Add("• its ray tracing recipe");
         foreach (var c in boxes.Where(c => c.IsChecked == true)) what.Add("• " + ((string)c.Content).Replace(" (installed)", ""));
         if (p.Data.Count > 0) what.Add("• the lists its fixes learned in the tester's play, added to yours");
         if (Loc.Box(this, $"Install “{p.Title}” in {g.Name}?\n\nThis puts in:\n" + string.Join("\n", what) +

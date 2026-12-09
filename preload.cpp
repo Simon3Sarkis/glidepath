@@ -892,6 +892,19 @@ static DWORD WINAPI SetupThread(void*)
     }
 }
 
+// 0.7.4: the game is ending - save what was learned since the last 10-second save (Cronos: the in-game menu's
+// widget, learned 3 s before the game was closed, never reached the list, so the game stopped for it every launch)
+void PreloadExit()
+{
+    if (!s_learn || !s_listPath[0] || !InterlockedExchange(&s_dirty, 0)) return;
+    // a thread killed while holding the lock would hang a plain EnterCriticalSection
+    for (int i = 0; i < 50; ++i)
+    {
+        if (TryEnterCriticalSection(&s_cs)) { LeaveCriticalSection(&s_cs); SaveList(); return; }
+        Sleep(1);
+    }
+}
+
 void PreloadInit(const char* ini, const char* dir, PFN_Log log)
 {
     s_log = log;

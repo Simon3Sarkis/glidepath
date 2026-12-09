@@ -3516,6 +3516,30 @@ static void AheadInit(const char* ini, const char* dir)
 // ----------------------------------------------------------------------------
 void PsoSetLog(PFN_Log fn) { s_log = fn; }
 
+static void WaitLoaded();
+// GLIDEPATH 0.7.4: root signatures the game itself has made this session (hashes)
+void PsoLiveRootSigs(std::vector<UINT64>& out)
+{
+    AcquireSRWLockShared(&s_lock);
+    for (auto& kv : s_liveRsBytes) out.push_back(kv.first);
+    ReleaseSRWLockShared(&s_lock);
+}
+// GLIDEPATH 0.7.4: a shader container's own checksum holds (rtpso.cpp's recipe finds code in memory)
+bool PsoDxbcOk(const BYTE* code, size_t size) { return DxbcChecksumOk(code, size); }
+
+// GLIDEPATH 0.7.4: a root signature's blob by its hash, for rtpso.cpp's file
+bool PsoRootSigBytes(UINT64 h, std::vector<BYTE>& out)
+{
+    WaitLoaded();
+    AcquireSRWLockShared(&s_lock);
+    bool ok = false;
+    auto lt = s_liveRsBytes.find(h);
+    if (lt != s_liveRsBytes.end() && !lt->second.empty()) { out = lt->second; ok = true; }
+    else { auto ft = s_rsBytes.find(h); if (ft != s_rsBytes.end()) { out.assign(ft->second.p, ft->second.p + ft->second.n); ok = true; } }
+    ReleaseSRWLockShared(&s_lock);
+    return ok;
+}
+
 static DWORD WINAPI LoadThread(LPVOID) { LoadFile(); SetEvent(s_loaded); return 0; }
 
 void PsoInit(const char* ini, const char* dir)

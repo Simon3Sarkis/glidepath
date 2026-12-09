@@ -23,6 +23,8 @@ public class GamePack
     [JsonPropertyName("settings")] public string? Settings { get; set; }
     /// <summary>A shader recipe (GPRCP001), relative to the pack folder.</summary>
     [JsonPropertyName("recipe")] public string? Recipe { get; set; }
+    /// <summary>A ray tracing recipe (GPRTRC01, no shader code in it), relative to the pack folder.</summary>
+    [JsonPropertyName("rtRecipe")] public string? RtRecipe { get; set; }
     [JsonPropertyName("extras")] public List<PackExtra> Extras { get; set; } = new();
     [JsonPropertyName("data")] public List<PackData> Data { get; set; } = new();
     [JsonPropertyName("testedOn")] public PackMachine? TestedOn { get; set; }

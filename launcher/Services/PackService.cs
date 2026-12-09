@@ -138,6 +138,21 @@ public class PackService
             }
         }
 
+        // ray tracing recipe
+        if (!string.IsNullOrEmpty(pack.RtRecipe))
+        {
+            string src = Inside(pack.Dir, pack.RtRecipe);
+            var info = File.Exists(src) ? RecipeService.ReadRt(src) : null;
+            ulong exe = RecipeService.ExeSize(g.ExePath);
+            if (info == null || info.Recording) warn.Add("The pack's ray tracing recipe is missing or damaged, so it wasn't used.");
+            else if (exe != 0 && info.ExeSize != exe) warn.Add("The pack's ray tracing recipe was made for another version of the game, so it wasn't used.");
+            else
+            {
+                File.Copy(src, Path.Combine(g.BinDir, "glidepath_rtrecipe.bin"), true);
+                done.Add($"ray tracing recipe ({info.Objects:N0} shader setups)");
+            }
+        }
+
         // extras (always the built-in copy of their files)
         var rec = LoadRecords().TryGetValue(g.Id, out var r) ? r : new PackInstallRecord();
         rec.Title = pack.Title;
@@ -342,7 +357,8 @@ public class PackService
             foreach (string bin in Directory.GetFiles(tmp, "*.bin", SearchOption.AllDirectories))
             {
                 bool isRecipe = !string.IsNullOrEmpty(p.Recipe) && SamePath(Path.GetRelativePath(tmp, bin), p.Recipe);
-                if (!isRecipe || !HasMagic(bin, "GPRCP001"))
+                bool isRtRecipe = !string.IsNullOrEmpty(p.RtRecipe) && SamePath(Path.GetRelativePath(tmp, bin), p.RtRecipe);
+                if (!(isRecipe && HasMagic(bin, "GPRCP001")) && !(isRtRecipe && HasMagic(bin, "GPRTRC01")))
                     throw new InvalidDataException($"{Path.GetFileName(bin)} isn't a Glidepath shader recipe.");
             }
             foreach (var d in p.Data)
@@ -474,6 +490,17 @@ public class PackService
                 string dst = Path.Combine(tmp, pack.Recipe);
                 if (pv.RecipeSource == "recording") RecipeService.Make(Path.Combine(g.BinDir, "glidepath_pipelines.bin"), dst);
                 else File.Copy(Path.Combine(g.BinDir, "glidepath_recipes.bin"), dst);
+            }
+            if (o.Recipe)
+            {
+                // ray tracing: from this PC's recording, else the recipe that's installed (only for this version of the game)
+                ulong exe = RecipeService.ExeSize(g.ExePath);
+                string rtRec = Path.Combine(g.BinDir, "glidepath_rtpipelines.bin"), rtRcp = Path.Combine(g.BinDir, "glidepath_rtrecipe.bin");
+                var ri = RecipeService.ReadRt(rtRec);
+                var rr = RecipeService.ReadRt(rtRcp);
+                string rtDst = Path.Combine(tmp, stem + ".rtrecipe.bin");
+                if (ri != null && ri.Recording && ri.Objects > 0 && (exe == 0 || ri.ExeSize == exe)) { RecipeService.MakeRt(rtRec, rtDst); pack.RtRecipe = stem + ".rtrecipe.bin"; }
+                else if (rr != null && !rr.Recording && rr.Objects > 0 && (exe == 0 || rr.ExeSize == exe)) { File.Copy(rtRcp, rtDst); pack.RtRecipe = stem + ".rtrecipe.bin"; }
             }
             var b = BuiltIn(g);
             foreach (string id in pv.Extras)
