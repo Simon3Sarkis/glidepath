@@ -132,7 +132,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.3";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.7.4";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -161,7 +161,6 @@ struct Files
     char    iniPath[MAX_PATH] = {};
     char    logPath[MAX_PATH] = {};
     char    marksPath[MAX_PATH] = {};
-    char    memPath[MAX_PATH] = {};   // glidepath_memory.txt: the texture pool's remembered low
     SYSTEMTIME started = {};   // when the mod loaded, for the marks file's session header
     bool    iniCreated = false;
 };
@@ -181,9 +180,7 @@ struct Config
     int  hostBlockMB = 32;
     int  subSysBuffers = 0;   // GLIDEPATH 0.6.9: SuballocateSystemBuffers
     int  maxHostPoolMB = 512;
-    int  probe = 0;
     int  reflex = 1;   // GLIDEPATH: 1 = leave NVIDIA Reflex to the game (DLSS frame generation needs it)
-    int  dataReadMBs = 0;
     int  maxFps = 0;
     int  autoCap = 0;      // GLIDEPATH 0.6: [FrameRate] AutoCap - cap just under the screen's refresh rate when MaxFps = 0
     int  timerRes = 1;     // GLIDEPATH 0.6: [FrameRate] TimerResolution - 0.5 ms timer for the game (read at launch)
@@ -199,42 +196,9 @@ struct Config
     int  crashInfo = 1;
     int  fakeVramMB = 0;   // [Advanced] FakeVramMB: testing - leave the game about this much of the card (FillVram)
     int  debugLayer = 0;   // [Advanced] DebugLayer: testing - D3D12's debug layer on, its messages in the log
-    struct { char cls[96], fld[96], val[64]; bool cap; } engine[16];   // [Engine] Class.Field = value (cap: only ever lowered)
-    int  nEngine = 0;
-    int  autoPool = 0;     // GLIDEPATH: 0 - the texture pool cap is Frostbite's (AutoPoolWanted)
 };
 static Config g_cfg;
 
-// The test mode (see PoolTestStart): glidepath_test.txt lists the runs,
-// one per launch; this launch's run, and its settings that aren't ini keys.
-struct TestRun
-{
-    char name[128] = "";
-    bool def = true, host = true;   // PoolGpu, PoolCpu: the GPU pool (DEFAULT); the CPU-visible ones (UPLOAD, READBACK)
-    int  kinds = 3;                 // PoolKinds: into the GPU pool: 1 buffers, 2 textures, 3 both
-    bool noUav = false;             // PoolNoUav: no buffers the GPU writes itself (UAV) in the GPU pool
-    int  heapOnly = 0;              // PoolHeapOnly: the GPU pool's heaps flagged for one kind: 1 buffers, 2 textures
-    bool skipResidency = false;     // SkipResidency: the game's MakeResident / Evict calls leave pooled resources out
-    bool zeroed = false;            // ZeroedHeaps: heaps made without CREATE_NOT_ZEROED
-    bool noPrewarm = false;         // NoPrewarm: no blocks made when the device appears: only once the game asks
-    bool noGrower = false;          // NoGrower: no blocks made ahead of need: only when a pool runs dry
-    int  seconds = 0;               // Seconds: this launch's length (0: [Test] Seconds)
-    int  afterMark = 0;             // AfterMark: end this many seconds after the player's latest mark; Seconds only applies until the first
-    int  squeezeMB = 0, squeezeAt = 0;   // SqueezeMB, SqueezeAt: take this much graphics memory this many seconds in
-};
-struct PoolTest
-{
-    int           count = 0, seconds = 300;   // the runs in the file; how long a launch without a crash runs
-    int           n = 0, tries = 0;   // this launch's run (1-based) and its attempt
-    TestRun       run;
-    const TestRun* v = NULL;          // null: no test this launch
-    char          state[MAX_PATH] = {}, out[MAX_PATH] = {};   // the test file; the desktop folder (with its slash)
-    volatile LONG ended = 0, residencyPooled = 0;
-    volatile LONGLONG lastMark = 0;   // when the player last pressed the mark key (0: not yet)
-};
-static PoolTest g_pt;
-static void PoolTestStart(const char* gameDir);
-static DWORD WINAPI PoolTestTimer(LPVOID);
 static void VfStatsLog();
 static void VfActivate();
 static void VfDisable();
@@ -242,41 +206,11 @@ static void HookAdapterVram(IDXGIAdapter3* a);
 static void VramReportStatsLog();
 static UINT64 SubPoolFreeGpuBytes();
 
-// Test builds (build.bat test, TEST_BUILD) go to playtesters: the ini is five
-// keys with neutral names in one [Settings] section (everything else keeps
-// its default), the engine setting is one switch, StreamingFix, whose field
-// name is kept out of the binary's plain text, and the log says neutral words
-// (Neutral(), below; the word list is in context/test-build-words.md).
-#ifdef TEST_BUILD
-#define INI_FIX "Settings"
-#define INI_ADV "Settings"
-#define KEY_SUBALLOCATE "MemoryFix"
-#define BUILD_KIND " test build"
-#else
 #define INI_FIX "Fix"
 #define INI_ADV "Advanced"
 #define KEY_SUBALLOCATE "Suballocate"
 #define BUILD_KIND ""
-#endif
 
-#ifdef TEST_BUILD
-template <size_t N> struct Hidden
-{
-    char b[N];
-    constexpr Hidden(const char (&s)[N]) : b{} { for (size_t i = 0; i < N; ++i) b[i] = (char)(s[i] ^ (0x5A + 7 * i)); }
-    void Get(char* out) const { for (size_t i = 0; i < N; ++i) out[i] = (char)(b[i] ^ (0x5A + 7 * i)); }
-};
-static constexpr Hidden<sizeof("ForceLoadStreamingImmediate")> STREAMING_FLD("ForceLoadStreamingImmediate");
-static const char* STREAMING_CLS = "TextureStreamingSettings";   // in the binary anyway (frostbite.h SHAPES)
-
-static const char* DEFAULT_INI =
-"[Settings]\n"
-"MemoryFix = 1\n"
-"StreamingFix = 1\n"
-"ToggleKey = F9\n"
-"CaptureKey = F8\n"
-"Logging = 2\n";
-#else
 // GLIDEPATH: the Unreal Engine default ini ([UE] / [UE.SystemSettings] are read by ue5.cpp)
 static const char* DEFAULT_INI =
 "; ============================================================================\n"
@@ -595,18 +529,14 @@ static const char* DEFAULT_INI =
 "; (read at launch) Timeline = 1: each report adds one line per thread, one character per\n"
 "; sample in time order (. waiting, g waiting for the GPU, d driver, m D3D12, x game code).\n"
 "Timeline = 0\n";
-#endif
 
 // One reader for boot and live (the Mouse Fix rule). Every key falls back to
 // `fb` when it is missing: boot passes the declared defaults (a fresh
 // Config); live passes the same defaults except Logging, which keeps its
 // last value so a deleted Logging line can't silence a session's log. `c`
 // and `fb` must be different objects. Ranges are checked here, for both.
-// ReadKeys reads one file's sections; `over` (a test run's section, every key
-// in one) keeps fb's [Engine] lines, replacing or adding the section's, and
-// Engine = 0 there drops them and the texture pool cap.
 static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* fix, const char* adv, const char* rfx,
-                     const char* fps, const char* eng, bool over)
+                     const char* fps)
 {
     c.suballocate   = GetPrivateProfileIntA(fix, KEY_SUBALLOCATE, fb.suballocate, ini) ? 1 : 0;
     c.reflex        = GetPrivateProfileIntA(rfx, "Reflex", fb.reflex, ini) ? 1 : 0;
@@ -614,7 +544,6 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.autoCap       = GetPrivateProfileIntA(fps, "AutoCap", fb.autoCap, ini) ? 1 : 0;
     c.timerRes      = GetPrivateProfileIntA(fps, "TimerResolution", fb.timerRes, ini) ? 1 : 0;
     c.frameTimes    = GetPrivateProfileIntA(adv, "FrameTimes", fb.frameTimes, ini) ? 1 : 0;
-    c.dataReadMBs   = GetPrivateProfileIntA(adv, "DataReadMBs", fb.dataReadMBs, ini);
     GetPrivateProfileStringA(fix, "ToggleKey", fb.toggleKey, c.toggleKey, sizeof(c.toggleKey), ini);
     c.blockMB       = GetPrivateProfileIntA(fix, "BlockMB", fb.blockMB, ini);
     c.prewarmBlocks = GetPrivateProfileIntA(fix, "PrewarmBlocks", fb.prewarmBlocks, ini);
@@ -623,57 +552,9 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.hostBlockMB   = GetPrivateProfileIntA(fix, "HostBlockMB", fb.hostBlockMB, ini);
     c.subSysBuffers = GetPrivateProfileIntA(fix, "SuballocateSystemBuffers", fb.subSysBuffers, ini) != 0;
     c.maxHostPoolMB = GetPrivateProfileIntA(fix, "MaxHostPoolMB", fb.maxHostPoolMB, ini);
-    c.autoPool = fb.autoPool;
-    if (over)
-    {
-        memcpy(c.engine, fb.engine, sizeof(c.engine));
-        c.nEngine = fb.nEngine;
-        if (!GetPrivateProfileIntA(eng, "Engine", 1, ini)) { c.nEngine = 0; c.autoPool = 0; }
-    }
-#ifdef TEST_BUILD
-    if (!over)
-    {
-        c.nEngine = 0;
-        if (GetPrivateProfileIntA(fix, "StreamingFix", 1, ini))
-        {
-            auto& e = c.engine[c.nEngine++];
-            strcpy_s(e.cls, sizeof(e.cls), STREAMING_CLS);
-            STREAMING_FLD.Get(e.fld);
-            strcpy_s(e.val, sizeof(e.val), "0");
-            e.cap = false;
-        }
-    }
-#else
-    {
-        // [Engine]: every "Class.Field = value" line (a run's: replacing the same Class.Field)
-        static char sec[8192];
-        DWORD len = GetPrivateProfileSectionA(eng, sec, sizeof(sec), ini);
-        if (!over) c.nEngine = 0;
-        for (char* p = sec; len && *p; p += strlen(p) + 1)
-        {
-            if (*p == ';' || *p == '#') continue;
-            char key[200] = {}, val[64] = {};
-            if (sscanf_s(p, " %199[^=] = %63s", key, (unsigned)sizeof(key), val, (unsigned)sizeof(val)) != 2) continue;
-            for (char* k = key + strlen(key); k > key && (k[-1] == ' ' || k[-1] == '\t'); ) *--k = 0;
-            char* dot = strchr(key, '.');
-            if (!dot) continue;
-            *dot = 0;
-            int i = 0;
-            while (i < c.nEngine && (_stricmp(c.engine[i].cls, key) || _stricmp(c.engine[i].fld, dot + 1))) ++i;
-            if (i == 16) continue;
-            auto& e = c.engine[i];
-            strncpy_s(e.cls, sizeof(e.cls), key, _TRUNCATE);
-            strncpy_s(e.fld, sizeof(e.fld), dot + 1, _TRUNCATE);
-            strcpy_s(e.val, sizeof(e.val), val);
-            e.cap = false;
-            if (i == c.nEngine) c.nEngine++;
-        }
-    }
-#endif
     c.logging = GetPrivateProfileIntA(adv, "Logging", fb.logging, ini);
     c.hitchMs = GetPrivateProfileIntA(adv, "HitchMs", fb.hitchMs, ini);
     GetPrivateProfileStringA(adv, "CaptureKey", fb.captureKey, c.captureKey, sizeof(c.captureKey), ini);
-    c.probe   = GetPrivateProfileIntA(adv, "Probe", fb.probe, ini) ? 1 : 0;
     c.raiseDirectQueue = GetPrivateProfileIntA(adv, "RaiseDirectQueue", fb.raiseDirectQueue, ini) ? 1 : 0;
     c.subGpuTextures   = GetPrivateProfileIntA(adv, "SuballocateGpuWrittenTextures", fb.subGpuTextures, ini) ? 1 : 0;
     c.subZeroed        = GetPrivateProfileIntA(fix, "SuballocateZeroed", fb.subZeroed, ini) ? 1 : 0;
@@ -689,17 +570,7 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
 
 static void ReadConfig(Config& c, const Config& fb)
 {
-    ReadKeys(c, fb, g_files.iniPath, INI_FIX, INI_ADV, "Reflex", "FrameRate", "Engine", false);
-    if (g_pt.v)   // a test: the file's [Test] keys (every run), then this run's [RunN], over the ini
-    {
-        char run[16];
-        _snprintf_s(run, sizeof(run), _TRUNCATE, "Run%d", g_pt.n);
-        for (const char* sec : { "Test", (const char*)run })
-        {
-            Config b = c;
-            ReadKeys(c, b, g_pt.state, sec, sec, sec, sec, sec, true);
-        }
-    }
+    ReadKeys(c, fb, g_files.iniPath, INI_FIX, INI_ADV, "Reflex", "FrameRate");
 
     if (c.logging < 0 || c.logging > 3) c.logging = fb.logging;
     if (c.crashInfo < 0 || c.crashInfo > 3) c.crashInfo = fb.crashInfo;
@@ -715,9 +586,6 @@ static void ReadConfig(Config& c, const Config& fb)
     if (c.maxFps < 0) c.maxFps = 0;
     if (c.maxFps > 0 && c.maxFps < 20) c.maxFps = 20;
     if (c.maxFps > 2000) c.maxFps = 2000;
-    if (c.dataReadMBs && (c.dataReadMBs < 25 || c.dataReadMBs > 8000)) c.dataReadMBs = fb.dataReadMBs;
-    // GLIDEPATH: the Frostbite-only features stay off whatever the ini says
-    c.nEngine = 0; c.autoPool = 0; c.probe = 0; c.dataReadMBs = 0;
 }
 
 static void LoadConfig()
@@ -730,9 +598,7 @@ static void LoadConfig()
     _snprintf_s(g_files.iniPath, sizeof(g_files.iniPath), _TRUNCATE, "%sglidepath.ini", dir);
     _snprintf_s(g_files.logPath, sizeof(g_files.logPath), _TRUNCATE, "%sglidepath.log", dir);
     _snprintf_s(g_files.marksPath, sizeof(g_files.marksPath), _TRUNCATE, "%sglidepath_marks.txt", dir);
-    _snprintf_s(g_files.memPath, sizeof(g_files.memPath), _TRUNCATE, "%sglidepath_memory.txt", dir);
     GetLocalTime(&g_files.started);
-    PoolTestStart(dir);
 
     if (GetFileAttributesA(g_files.iniPath) == INVALID_FILE_ATTRIBUTES)
     {
@@ -848,45 +714,6 @@ static void LogRoll()
     g_log.bytes = (long)g_log.headLen + (n > 0 ? n : 0);
 }
 
-#ifdef TEST_BUILD
-// The log's revealing names and words, swapped for neutral ones as each line
-// is written. Longest first where one contains another.
-static size_t Neutral(const char* in, size_t n, char* out, size_t cap)
-{
-    static char full[160], fld[64];
-    if (!fld[0])
-    {
-        STREAMING_FLD.Get(fld);
-        _snprintf_s(full, sizeof(full), _TRUNCATE, "%s.%s", STREAMING_CLS, fld);
-    }
-    const char* words[][2] = {
-        { full, "StreamingFix" }, { fld, "StreamingFix" }, { STREAMING_CLS, "StreamingFix" },
-        { "SuballocateGpuWrittenTextures", "MemoryFixTextures" }, { "Suballocate", "MemoryFix" },
-        { "suballocation", "memory fix" }, { "suballocated", "taken by the memory fix" },
-        { "SUB: ", "MEM: " }, { "SUB fix", "MEM fix" }, { "[Engine]", "[Streaming]" }, { "ENGINE: ", "STREAMING: " },
-        { "RaiseCopyQueue", "QueueFix" }, { "RaiseDirectQueue", "QueueFix2" },
-        { "pooled", "reserved" }, { "pools", "caches" }, { "pool", "cache" }, { "Pool", "Cache" },
-    };
-    size_t o = 0;
-    for (size_t i = 0; i < n && o + 1 < cap; )
-    {
-        bool hit = false;
-        for (auto& w : words)
-        {
-            size_t k = strlen(w[0]);
-            if (k && i + k <= n && memcmp(in + i, w[0], k) == 0)
-            {
-                size_t m = strlen(w[1]);
-                if (o + m >= cap) return o;
-                memcpy(out + o, w[1], m); o += m; i += k; hit = true;
-                break;
-            }
-        }
-        if (!hit) out[o++] = in[i++];
-    }
-    return o;
-}
-#endif
 
 // stampTicks < 0: stamp with now. Stamps are written at Logging 3 only.
 static void LogWriteAt(LONGLONG stampTicks, const char* fmt, va_list ap)
@@ -912,16 +739,6 @@ static void LogWriteAt(LONGLONG stampTicks, const char* fmt, va_list ap)
     vsnprintf(text + pre, need - pre, fmt, ap);
     size_t len = (size_t)pre + body;
     text[len++] = '\n';
-#ifdef TEST_BUILD
-    {
-        size_t cap = len * 2 + 64;
-        char* swapped = (char*)malloc(cap);
-        if (!swapped) { if (text != stack) free(text); return; }
-        len = Neutral(text, len, swapped, cap);
-        if (text != stack) free(text);
-        text = swapped;
-    }
-#endif
 
     EnsureCs(g_log.cs);
     EnterCriticalSection(&g_log.cs.cs);
@@ -1127,8 +944,6 @@ static void KeepOnCacheCores(const char* ini)
     Log("CPU: game kept on the cores with the larger L3 cache (%lu MB against %lu MB): %d logical processors, mask 0x%llX ([Advanced] CacheCores)",
         bigSize >> 20, smallSize >> 20, n, (unsigned long long)want);
 }
-
-#include "frostbite.h"   // type records, memory scans, live settings objects
 
 // ----------------------------------------------------------------------------
 // Threads: a slot per thread that calls a hook, holding its name and this
@@ -1632,6 +1447,7 @@ void DisplayCacheInit(const char* ini, void (*log)(const char*, ...), bool (*hoo
 void DisplayCacheStatsLog();
 void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // deviceio.cpp (0.6.8)
 void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // functimer.cpp (0.7.2)
+void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
 void W3RtInit(const char* ini, const char* dir, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3rt.cpp (0.7.2)
 void W3ProxInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3prox.cpp (0.7.2)
 void DeviceIoStatsLog();
@@ -2383,11 +2199,6 @@ static void SubSetupPools()
             p.cpuPage = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE; p.memPool = D3D12_MEMORY_POOL_L0;
             p.maxResource = cap < p.blockBytes ? cap : p.blockBytes;   // its residents are whole pages: one may fill a block
         }
-        if (g_pt.v && !(i == POOL_DEFAULT ? g_pt.v->def : g_pt.v->host)) p.maxBlocks = p.prewarm = 0;   // takes nothing
-        if (g_pt.v && g_pt.v->zeroed) p.heapFlags &= ~D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
-        if (g_pt.v && g_pt.v->noPrewarm) p.prewarm = 0;
-        if (g_pt.v && i == POOL_DEFAULT && g_pt.v->heapOnly)
-            p.heapFlags |= g_pt.v->heapOnly == 1 ? D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
     }
 }
 
@@ -2896,7 +2707,7 @@ static DWORD WINAPI SubGrowThread(LPVOID)
         for (int i = 0; i < POOL_COUNT; ++i)
         {
             SubPool& p = g_sub.pools[i];
-            while (g_sub.on && g_sub.dev && p.armed && p.count < p.maxBlocks && !(g_pt.v && g_pt.v->noGrower) &&   // dev: not while retired
+            while (g_sub.on && g_sub.dev && p.armed && p.count < p.maxBlocks &&   // dev: not while retired
                    p.freePages < SubTargetFreePages(p))
             {
                 AcquireSRWLockExclusive(&p.growLock);
@@ -3198,8 +3009,6 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
         if (!rt && (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
             !g_cfg.subGpuTextures && !(wantZero && g_cfg.subZeroedUavTex))   // GLIDEPATH: fresh zero pages hold no leftovers
             SKIP(SK_UAVTEX);
-        if (g_pt.v && !(g_pt.v->kinds & (rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? 1 : 2))) return NULL;
-        if (g_pt.v && g_pt.v->noUav && (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return NULL;
         p = &g_sub.pools[wantZero ? POOL_ZEROED : POOL_DEFAULT];
         break;
     case D3D12_HEAP_TYPE_UPLOAD:
@@ -3397,7 +3206,6 @@ static void SubPrewarm(ID3D12Device* dev)
         (int)(g_sub.pools[POOL_DEFAULT].maxBlocks * (g_sub.pools[POOL_DEFAULT].blockBytes >> 20)), g_cfg.maxHostPoolMB);
     if (!g_cfg.maxPoolMB) Log("setup: GPU pool cap automatic (MaxPoolMB = 0): %s", g_autoPoolNote);
     if (g_smallCardNote[0]) Log("%s", g_smallCardNote);
-    if (g_pt.v) { dev->AddRef(); if ((t = CreateThread(NULL, 0, PoolTestTimer, dev, 0, NULL))) CloseHandle(t); else dev->Release(); }
 }
 
 // GLIDEPATH 0.4: [Fix] RenderTargetsNotZeroed. Render targets and depth buffers stay with
@@ -3560,9 +3368,8 @@ static HRESULT STDMETHODCALLTYPE h_CRR2(ID3D12Device* d, const D3D12_RESOURCE_DE
     Finish(s, K_RESERVED2, hr, 0, NULL, 0, rd, 0);
     return hr;
 }
-// The pool test: counts the game's residency calls on pooled resources and, in
-// the variant that says so, leaves those out (keep: the list to pass on, n its
-// length; free it after). Pooled = carries our tracker.
+// The game's residency calls: pooled resources (they carry our tracker) and stand-in
+// pipelines are left out or unwrapped (keep: the list to pass on, n its length; free it after).
 static bool PtPooled(ID3D12Pageable* o)
 {
     UINT size = 0;
@@ -3573,18 +3380,17 @@ static ID3D12Pageable* const* PtResidency(UINT& n, ID3D12Pageable* const* objs, 
     keep = NULL;
     if (!objs || !n) return objs;
     UINT pooled = 0, proxies = 0;
-    bool checkPooled = g_sub.made || g_pt.v;
+    bool checkPooled = g_sub.made != 0;
     for (UINT i = 0; i < n; ++i)
     {
         if (PsoIsProxy(objs[i])) ++proxies;
         else if (checkPooled && PtPooled(objs[i])) ++pooled;
     }
     if (!pooled && !proxies) return objs;
-    if (pooled && g_pt.v) InterlockedAdd(&g_pt.residencyPooled, (LONG)pooled);
     // D3D12 forbids MakeResident / Evict / EnqueueMakeResident on placed resources, and Glidepath's
-    // pool blocks are already resident. Always filter pooled resources out except in a PoolTest run
-    // that explicitly leaves skipResidency off. Stand-in PSO proxies must ALWAYS be unwrapped/filtered.
-    bool filterPooled = pooled && !(g_pt.v && !g_pt.v->skipResidency);
+    // pool blocks are already resident, so pooled resources are always left out. Stand-in PSO proxies
+    // must ALWAYS be unwrapped/filtered.
+    bool filterPooled = pooled != 0;
     if (!filterPooled && !proxies) return objs;
     if (filterPooled) InterlockedAdd(&g_sub.residencySkipped, (LONG)pooled);
     if (!(keep = (ID3D12Pageable**)malloc(n * sizeof(*keep)))) return objs;
@@ -4343,79 +4149,17 @@ static HRESULT STDMETHODCALLTYPE h_Present1Vt(IDXGISwapChain1* sc, UINT sync, UI
 // game's first Present that way (10/18, Steam overlay loaded). Hooks on the
 // code chain one after another whatever order they go in.
 // ----------------------------------------------------------------------------
-// The data read cap ([Advanced] DataReadMBs). At a streaming boundary the engine
-// decompresses the new area's bundles as jobs on the same 14 worker threads
-// the frame needs (~7.3 cores of work against 4.9 normally, ETW 10/19), and
-// the settings that would spread that work are read once at startup. This
-// caps how fast the game's .cas archives are read instead, so the chunks
-// arrive over more frames and their decompression is queued over more frames
-// too. It is the measured mechanism behind installing the game on a slow
-// drive, applied after the drive so nothing else is slowed.
-//
-// A read is only ever DELAYED: nothing is buffered, copied or reordered, and
-// the original call is made with every argument unchanged, so the data the
-// game receives cannot differ. 0 = off (the hook passes everything straight
-// through). The rate is live: it is read per call.
+// GLIDEPATH 0.6.2: file reads and closes, for [Prefetch] (what the game reads, read ahead next launch)
 // ----------------------------------------------------------------------------
 struct IoStatusLite { union { LONG Status; PVOID Pointer; }; ULONG_PTR Information; };
 typedef LONG (NTAPI* PFN_NtReadFile)(HANDLE, HANDLE, PVOID, PVOID, IoStatusLite*, PVOID, ULONG,
                                      LARGE_INTEGER*, ULONG*);
 static PFN_NtReadFile o_NtReadFile = NULL;
 
-static const int  THROTTLE_MIN_BYTES = 32 * 1024;   // metadata reads are left alone
-static const int  THROTTLE_MAX_SLEEP = 25;          // ms, per read
-
-static volatile LONGLONG g_thNextFree = 0;
-static volatile LONGLONG g_thReads = 0, g_thBytes = 0, g_thDelayTicks = 0, g_thPassed = 0;
-static __declspec(thread) int t_inReadHook = 0;
-
-// Asked per read, not cached: a closed handle's value is reused, and a stale
-// answer slowed an unrelated file in the out-of-game test (10/19). Only reads
-// of at least THROTTLE_MIN_BYTES ask, so the cost is bounded.
-static bool CasHandle(HANDLE h)
-{
-    char path[MAX_PATH];
-    DWORD n = GetFinalPathNameByHandleA(h, path, MAX_PATH, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    return n > 4 && n < MAX_PATH && !_stricmp(path + n - 4, ".cas");
-}
-
 static LONG NTAPI h_NtReadFile(HANDLE file, HANDLE event, PVOID apc, PVOID apcCtx, IoStatusLite* iosb,
                                PVOID buffer, ULONG length, LARGE_INTEGER* offset, ULONG* key)
 {
     PrefetchNoteRead(file, length, offset);   // GLIDEPATH 0.6.2: what the game reads, for the next launch
-    int rate = g_cfg.dataReadMBs;
-    if (rate > 0 && length >= THROTTLE_MIN_BYTES && !t_inReadHook)
-    {
-        ++t_inReadHook;                     // GetFinalPathNameByHandle must not re-enter
-        bool cas = CasHandle(file);
-        --t_inReadHook;
-        if (cas)
-        {
-            // one shared schedule: each read is owed length/rate of wall time
-            LONGLONG need = (LONGLONG)((double)length / (rate * 1048576.0) * (double)g_qpcFreq);
-            LONGLONG start, now;
-            for (;;)
-            {
-                now = Now();
-                LONGLONG cur = g_thNextFree;
-                start = cur > now ? cur : now;
-                if (InterlockedCompareExchange64(&g_thNextFree, start + need, cur) == cur) break;
-            }
-            double ms = Ms(start - now);
-            // Sleep rounds up to a whole millisecond, so ask for half a one
-            // less; the schedule is cumulative, so the rest is made up on the
-            // reads that follow.
-            if (ms > 1.0)
-            {
-                if (ms > THROTTLE_MAX_SLEEP) ms = THROTTLE_MAX_SLEEP;
-                Sleep((DWORD)(ms - 0.5));
-                InterlockedAdd64(&g_thDelayTicks, start - now);
-            }
-            InterlockedIncrement64(&g_thReads);
-            InterlockedAdd64(&g_thBytes, length);
-        }
-        else InterlockedIncrement64(&g_thPassed);
-    }
     return o_NtReadFile(file, event, apc, apcCtx, iosb, buffer, length, offset, key);
 }
 
@@ -4435,23 +4179,6 @@ static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
     if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
-}
-
-// Expires the handle classifications and reports what the cap did.
-static DWORD WINAPI ThrottleThread(LPVOID)
-{
-    LONGLONG reads = 0, bytes = 0, delay = 0;
-    for (int tick = 0;; ++tick)
-    {
-        Sleep(5000);
-        if (!g_cfg.dataReadMBs) continue;
-        LONGLONG r = g_thReads, b = g_thBytes, d = g_thDelayTicks;
-        if (r == reads) continue;
-        Log2("THROTTLE at %.0f s: %lld MB of game data in %lld reads in the last 5 s, %.0f ms of waiting"
-            " (cap %d MB/s); %lld larger reads of other files passed straight through",
-            Ms(Now() - g_qpc0) / 1000.0, (b - bytes) >> 20, r - reads, Ms(d - delay), g_cfg.dataReadMBs, g_thPassed);
-        reads = r; bytes = b; delay = d;
-    }
 }
 
 // ----------------------------------------------------------------------------
@@ -4742,545 +4469,6 @@ static HRESULT WINAPI h_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVE
 }
 
 // ----------------------------------------------------------------------------
-// [Engine] settings: once the game has its device (config parsed, settings
-// objects built), each "Class.Field = value" is resolved (frostbite.h finds
-// the live objects by shape) and written, retrying for two minutes while the
-// objects appear. Then every 2 s each is checked and restored if the engine
-// changed it back (logged; a setting restored 50 times is given up on).
-// The list is live: a saved ini adds, changes or takes out settings within a
-// second, and a setting taken out gets the game's own value back (each
-// object's value from before our first write).
-// Lift A/B, 10/18: with [Fix] on, ForceLoadStreamingImmediate = 0 took the
-// worst frame per pass from 14.5-20.5 ms to 11.5-12.5 ms over five passes
-// each; a 1 ms ForceLoadStreamingImmediateQuantumMs instead spiked to 22.9,
-// and splitting mesh streaming work over 4 frames made no real difference.
-// ----------------------------------------------------------------------------
-static bool DeviceReady();   // the game's D3D12 device has been found (below)
-
-// The [Engine] list lives in g_cfg; a live reload replaces it under this
-// section and raises the flag, and EngineThread works out what changed.
-static LazyCs        g_engineCs;
-static volatile LONG g_engineDirty = 1;     // the boot list counts as a change
-static HANDLE        g_engineWake = NULL;   // set by a reload, so it's seen at once
-
-struct EngineSlot
-{
-    SettingRef r;
-    bool resolved;
-    int  tries, restored;
-    int  addedTick;
-};
-
-static bool SameSetting(const SettingRef& r, const char* cls, const char* fld)
-{
-    return !strcmp(r.cls, cls) && !strcmp(r.fld, fld);
-}
-
-// The texture pool on small cards. The game sizes its texture pool
-// (TextureStreamingSettings.PoolSize) from the card it detects: 3000000 on a
-// 24 GB 4090. Near the memory budget the pools' blocks are held resident and
-// the game drops to a slideshow; with ~6 GB left, 1800000 cured it (10/27,
-// bench/lowmem-tuning.md R4: fewer hitches than the base game in the same
-// squeeze). So with [Fix] on and no PoolSize line in [Engine], the pool is
-// capped by the game's budget: 300 per MB up to 6 GB (R4's ratio), then
-// rising to 3000000 at 8 GB, where the game's own value passed (S8a; 2100000
-// at 6 GB played no better than 1800000, blind A/B 10/28). Only ever lowered,
-// so cards over ~8 GB keep the game's value.
-// The budget moves: other programs (OBS, a browser) take memory while the game
-// runs - Nahte's 10 GB 3080 went from 9283 MB at launch to about 7000 and hung
-// over it (0.3.11). So the budget is watched every second and the cap follows
-// it down (the game honours a new PoolSize the next time it streams, 10/28),
-// never up within a session. And the lowest budget is remembered per card in
-// glidepath_memory.txt, so the next launch starts with the pool that fits:
-//   [Memory] Card, LowMB (0 = none yet), Hold (sessions left before it may relax)
-//   [Last session] LowMB, Minutes, CrashedOver
-// Only while the game is the active window, from 30 s in (the launch reading
-// is high), and only falls of 512 MB or more (smaller ones are noise).
-// A low counts once the budget has stayed at or under it for 30 s (a moment's
-// dip doesn't hold the next launches back); a crash over the budget counts the
-// lowest second and holds that low for two sessions. A session of 10+ minutes
-// that stayed above LowMB moves it halfway up to its low, at the next launch.
-static const char  POOL_CLS[] = "TextureStreamingSettings", POOL_FLD[] = "PoolSize";
-static const int   POOL_LOW_MB = 6000, POOL_LOW = 1800000, POOL_HIGH_MB = 8000, POOL_HIGH = 3000000;
-static const int   POOL_DIP_MB = 512;       // a fall smaller than this is noise: it neither lowers the cap nor is remembered
-static const int   POOL_START_S = 30;       // seconds in the game before the budget is read as settled
-static const int   POOL_HOLD_S = 30;        // a low is remembered once the budget has stayed there this long
-static const int   POOL_RELAX_MIN = 10;     // minutes a session needs before its low may relax the remembered one
-static const int   POOL_SETTLE_S = 5;       // after the game is the active window again, seconds before the budget counts
-static volatile LONG g_autoPool = 0;
-
-static struct
-{
-    LazyCs cs;
-    int lowMB, hold;               // remembered (the file's [Memory])
-    int basisMB;                   // the budget the cap is set from
-    int sessLow, sessLowNow;       // this session: the low held for 30 s, the lowest second
-    int ring[POOL_HOLD_S], seen;   // the last 30 s of budget
-    int activeFor;                 // seconds the game has been the active window (-1: not active)
-    int settleFor, refMB;          // active seconds counted toward the settled budget; that budget (0 until then)
-    LONGLONG t0;
-} g_pm;
-
-static int PoolCap(int mb)
-{
-    if (mb <= POOL_LOW_MB) return mb * (POOL_LOW / POOL_LOW_MB);
-    return POOL_LOW + (int)((long long)(mb - POOL_LOW_MB) * (POOL_HIGH - POOL_LOW) / (POOL_HIGH_MB - POOL_LOW_MB));
-}
-
-// The game's budget in MB (the card's less FakeVramMB's filler), or 0 until
-// the numbers are in (the adapter opens about a second after the game makes
-// its device; with FakeVramMB, once the filler is made).
-static int BudgetMB()
-{
-    DXGI_QUERY_VIDEO_MEMORY_INFO m = {};
-    if (!g_adapter || (g_cfg.fakeVramMB > 0 && !g_fakeDone) || !MemoryInfo(true, m) || m.Budget <= g_fakeFill) return 0;
-    return (int)((m.Budget - g_fakeFill) >> 20);
-}
-
-// The card as the file names it; a FakeVramMB test is a card of its own.
-static void PoolCard(char* out, size_t n)
-{
-    if (g_cfg.fakeVramMB > 0) _snprintf_s(out, n, _TRUNCATE, "%s (FakeVramMB %d)", g_cardName, g_cfg.fakeVramMB);
-    else strncpy_s(out, n, g_cardName, _TRUNCATE);
-}
-
-static void PoolSave(bool crashedOver)
-{
-    const char* p = g_files.memPath;
-    if (!p[0]) return;
-    char card[224], v[16];
-    PoolCard(card, sizeof(card));
-    int minutes = g_pm.t0 ? (int)((Now() - g_pm.t0) / (g_qpcFreq * 60)) : 0;
-    WritePrivateProfileStringA("Memory", "Card", card, p);
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", g_pm.lowMB);   WritePrivateProfileStringA("Memory", "LowMB", v, p);
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", g_pm.hold);    WritePrivateProfileStringA("Memory", "Hold", v, p);
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", g_pm.sessLow); WritePrivateProfileStringA("Last session", "LowMB", v, p);
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", minutes);      WritePrivateProfileStringA("Last session", "Minutes", v, p);
-    WritePrivateProfileStringA("Last session", "CrashedOver", crashedOver ? "1" : "0", p);
-}
-
-// At launch: the file's low for this card, after weighing the last session.
-static void PoolRecall()
-{
-    const char* p = g_files.memPath;
-    char card[224], had[224] = "";
-    PoolCard(card, sizeof(card));
-    if (p[0]) GetPrivateProfileStringA("Memory", "Card", "", had, sizeof(had), p);
-    if (strcmp(had, card))
-    {
-        if (had[0]) Log("TEXTURE POOL: a different card than last time (%s) - nothing remembered", had);
-        g_pm.lowMB = g_pm.hold = 0;
-    }
-    else
-    {
-        g_pm.lowMB = GetPrivateProfileIntA("Memory", "LowMB", 0, p);
-        g_pm.hold = GetPrivateProfileIntA("Memory", "Hold", 0, p);
-        int last = GetPrivateProfileIntA("Last session", "LowMB", 0, p);
-        int minutes = GetPrivateProfileIntA("Last session", "Minutes", 0, p);
-        bool crashed = GetPrivateProfileIntA("Last session", "CrashedOver", 0, p) != 0;
-        if (g_pm.lowMB > 0 && last > g_pm.lowMB && minutes >= POOL_RELAX_MIN && !crashed)
-        {
-            if (g_pm.hold > 0)
-            {
-                --g_pm.hold;
-                Log("TEXTURE POOL: last session (%d min) stayed above %d MB, but a crash over the budget holds it (%d more)", minutes, g_pm.lowMB, g_pm.hold);
-            }
-            else
-            {
-                int was = g_pm.lowMB;
-                g_pm.lowMB += (last - was) / 2;
-                Log("TEXTURE POOL: last session (%d min) stayed above %d MB (low %d) - remembered low relaxed to %d MB", minutes, was, last, g_pm.lowMB);
-            }
-        }
-    }
-    g_pm.t0 = Now();
-    PoolSave(false);
-}
-
-// The cap, or 0 until the card's numbers are in. The first call sets it from
-// the budget or the remembered low, whichever is lower.
-static int AutoPoolSize()
-{
-    if (g_autoPool) return g_autoPool;
-    int mb = BudgetMB();
-    if (mb <= 0) return 0;
-    EnsureCs(g_pm.cs);
-    EnterCriticalSection(&g_pm.cs.cs);
-    if (!g_autoPool)
-    {
-        PoolRecall();
-        g_pm.basisMB = g_pm.lowMB > 0 && g_pm.lowMB < mb ? g_pm.lowMB : mb;
-        g_pm.sessLowNow = mb;
-        char low[32] = "none";
-        if (g_pm.lowMB > 0) _snprintf_s(low, sizeof(low), _TRUNCATE, "%d MB", g_pm.lowMB);
-        Log("TEXTURE POOL: %d MB budget%s, remembered low %s - the game's %s.%s capped at %d", mb,
-            g_cfg.fakeVramMB > 0 ? " (FakeVramMB)" : "", low, POOL_CLS, POOL_FLD, PoolCap(g_pm.basisMB));
-        InterlockedExchange(&g_autoPool, PoolCap(g_pm.basisMB));
-    }
-    LeaveCriticalSection(&g_pm.cs.cs);
-    return g_autoPool;
-}
-
-// Every second while the cap applies: true when the budget fell far enough to
-// lower it (EngineThread then writes the new value). Also keeps the remembered
-// low and the session in the file (a new low at once, else once a minute).
-static bool PoolWatch(int tick)
-{
-    int mb = BudgetMB();
-    if (mb <= 0 || !g_autoPool) return false;
-    EnterCriticalSection(&g_pm.cs.cs);
-    bool lowered = false, save = tick % 60 == 0;
-    if (mb < g_pm.sessLowNow) g_pm.sessLowNow = mb;
-    // Only while the game is the active window, and a few seconds after it becomes so: alt-tabbed, other
-    // programs draw and the game's budget shrinks for a moment (the user's 4090, 11-02: 8266 -> 7377 MB).
-    // Something that keeps eating memory (OBS, a browser) is still there once the game is back.
-    DWORD pid = 0;
-    HWND fg = GetForegroundWindow();
-    if (fg) GetWindowThreadProcessId(fg, &pid);
-    if (pid != GetCurrentProcessId())
-    {
-        if (g_pm.activeFor >= 0) Log("TEXTURE POOL: the game isn't the active window - budget changes ignored until it's back");
-        g_pm.activeFor = -1;
-        g_pm.seen = 0;   // the 30 s hold starts over once it's back
-        if (save) PoolSave(false);
-        LeaveCriticalSection(&g_pm.cs.cs);
-        return false;
-    }
-    if (g_pm.activeFor < 0) Log("TEXTURE POOL: the game is the active window again - budget counts in %d s", POOL_SETTLE_S);
-    if (g_pm.activeFor < POOL_SETTLE_S)
-    {
-        if (g_pm.activeFor < 0) g_pm.activeFor = 0;
-        ++g_pm.activeFor;
-        if (save) PoolSave(false);
-        LeaveCriticalSection(&g_pm.cs.cs);
-        return false;
-    }
-    // The budget at launch reads high: Windows takes ~500 MB more once the game's full-size window is up (the
-    // user's 4090, 11-02: 8266 -> ~7840 MB in every session, before any play). So falls count from the budget
-    // after POOL_START_S s in the game, and only POOL_DIP_MB or more (play itself drifts ~300 MB).
-    if (!g_pm.refMB)
-    {
-        if (++g_pm.settleFor < POOL_START_S)
-        {
-            if (save) PoolSave(false);
-            LeaveCriticalSection(&g_pm.cs.cs);
-            return false;
-        }
-        g_pm.refMB = mb;
-        if (mb < g_pm.basisMB) g_pm.basisMB = mb;   // the cap stays where it is; falls count from here
-        g_pm.seen = 0;
-        Log("TEXTURE POOL: budget settled at %d MB after %d s in the game - a fall of %d MB or more lowers the cap",
-            mb, POOL_START_S, POOL_DIP_MB);
-    }
-    if (mb <= g_pm.basisMB - POOL_DIP_MB && PoolCap(mb) < g_autoPool)
-    {
-        Log("TEXTURE POOL: budget fell to %d MB - cap %ld -> %d", mb, g_autoPool, PoolCap(mb));
-        g_pm.basisMB = mb;
-        InterlockedExchange(&g_autoPool, PoolCap(mb));
-        lowered = true;
-    }
-    g_pm.ring[g_pm.seen++ % POOL_HOLD_S] = mb;
-    if (g_pm.seen >= POOL_HOLD_S)
-    {
-        int held = 0;
-        for (int i = 0; i < POOL_HOLD_S; ++i) if (g_pm.ring[i] > held) held = g_pm.ring[i];
-        if (!g_pm.sessLow || held < g_pm.sessLow)
-        {
-            g_pm.sessLow = held;
-            int ref = g_pm.lowMB > 0 && g_pm.lowMB < g_pm.refMB ? g_pm.lowMB : g_pm.refMB;
-            if (held <= ref - POOL_DIP_MB)
-            {
-                Log("TEXTURE POOL: budget at or under %d MB for %d s - remembered for the next launches", held, POOL_HOLD_S);
-                g_pm.lowMB = held;
-                save = true;
-            }
-        }
-    }
-    if (save) PoolSave(false);
-    LeaveCriticalSection(&g_pm.cs.cs);
-    return lowered;
-}
-
-// The crash file: a crash over the budget remembers the session's lowest
-// second and holds it for two sessions.
-static void PoolCrashed()
-{
-    DXGI_QUERY_VIDEO_MEMORY_INFO m = {};
-    if (!g_autoPool || !MemoryInfo(true, m) || m.CurrentUsage <= m.Budget) return;
-    EnterCriticalSection(&g_pm.cs.cs);
-    if (g_pm.sessLowNow > 0 && (!g_pm.lowMB || g_pm.sessLowNow < g_pm.lowMB)) g_pm.lowMB = g_pm.sessLowNow;
-    g_pm.hold = 2;
-    PoolSave(true);
-    LeaveCriticalSection(&g_pm.cs.cs);
-    Log("TEXTURE POOL: crashed over the budget - %d MB remembered, held for two sessions", g_pm.lowMB);
-}
-
-// Whether the cap applies to this [Engine] list: [Fix] on and no PoolSize line.
-static bool AutoPoolWanted(const decltype(g_cfg.engine)& list, int n)
-{
-    if (!g_cfg.suballocate || !g_cfg.autoPool) return false;
-    for (int i = 0; i < n; ++i) if (!strcmp(list[i].cls, POOL_CLS) && !strcmp(list[i].fld, POOL_FLD)) return false;
-    return n < 16;
-}
-
-static DWORD WINAPI EngineThread(LPVOID)
-{
-    static EngineSlot slots[16], next[16];
-    int n = 0;
-    bool poolPending = false;   // the cap is wanted but the card's numbers aren't in yet
-    for (int w = 0; w < 600 && !DeviceReady(); ++w) Sleep(100);
-    Sleep(5000);
-    ImgInit();
-    for (int tick = 0;; ++tick)
-    {
-        if (InterlockedExchange(&g_engineDirty, 0))
-        {
-            decltype(g_cfg.engine) want;
-            EnsureCs(g_engineCs);
-            EnterCriticalSection(&g_engineCs.cs);
-            int nw = g_cfg.nEngine;
-            memcpy(want, g_cfg.engine, sizeof(want));
-            LeaveCriticalSection(&g_engineCs.cs);
-            poolPending = false;
-            if (AutoPoolWanted(want, nw))
-            {
-                if (int cap = AutoPoolSize())
-                {
-                    auto& e = want[nw++];
-                    strcpy_s(e.cls, sizeof(e.cls), POOL_CLS);
-                    strcpy_s(e.fld, sizeof(e.fld), POOL_FLD);
-                    _snprintf_s(e.val, sizeof(e.val), _TRUNCATE, "%d", cap);
-                    e.cap = true;
-                }
-                else poolPending = true;
-            }
-            bool taken[16] = {};
-            int nn = 0;
-            for (int i = 0; i < nw; ++i)
-            {
-                EngineSlot& s = next[nn++];
-                int j = 0;
-                while (j < n && (taken[j] || !SameSetting(slots[j].r, want[i].cls, want[i].fld))) ++j;
-                if (j < n)
-                {
-                    // kept: a new value is written at once; objects and originals stay
-                    taken[j] = true;
-                    s = slots[j];
-                    s.r.cap = want[i].cap;
-                    if (strcmp(s.r.val, want[i].val))
-                    {
-                        strncpy_s(s.r.val, sizeof(s.r.val), want[i].val, _TRUNCATE);
-                        s.restored = 0;
-                        Log2("ENGINE: %s.%s = %s (live)", s.r.cls, s.r.fld, s.r.val);
-                        if (s.resolved && EncodeSetting(s.r)) ApplySetting(s.r, "ENGINE: set");
-                    }
-                    continue;
-                }
-                s = EngineSlot();
-                strncpy_s(s.r.cls, sizeof(s.r.cls), want[i].cls, _TRUNCATE);
-                strncpy_s(s.r.fld, sizeof(s.r.fld), want[i].fld, _TRUNCATE);
-                strncpy_s(s.r.val, sizeof(s.r.val), want[i].val, _TRUNCATE);
-                s.r.cap = want[i].cap;
-                s.addedTick = tick;
-                if (tick) Log2("ENGINE: %s.%s = %s added (live)", s.r.cls, s.r.fld, s.r.val);
-            }
-            for (int j = 0; j < n; ++j)
-            {
-                if (taken[j]) continue;
-                bool ours = SettingWritten(slots[j].r);
-                Log2("ENGINE: %s.%s taken out (live)%s", slots[j].r.cls, slots[j].r.fld,
-                    ours ? " - the game's own value goes back" : " - it was never changed");
-                if (ours) PutBackSetting(slots[j].r, "ENGINE: put back");
-            }
-            memcpy(slots, next, sizeof(slots));
-            n = nn;
-        }
-        if (poolPending && AutoPoolSize()) InterlockedExchange(&g_engineDirty, 1);   // added next tick
-        if (!poolPending && g_autoPool && PoolWatch(tick)) InterlockedExchange(&g_engineDirty, 1);   // lowered: written next tick
-        for (int i = 0; i < n; ++i)
-        {
-            EngineSlot& s = slots[i];
-            int age = tick - s.addedTick;
-            if (!s.resolved)
-            {
-                // objects can appear late: every 5 s for two minutes
-                if (s.tries >= 24 || age % 5) continue;
-                bool last = ++s.tries == 24;
-                if (ResolveSetting(s.r, "ENGINE", !last))
-                {
-                    s.resolved = true;
-                    if (ApplySetting(s.r, "ENGINE: set") == 0 && !s.r.cap) Log("ENGINE: %s.%s already %s", s.r.cls, s.r.fld, s.r.val);
-                }
-                else if (last || !s.r.width)   // !width: no such class, field or writable type
-                {
-                    s.tries = 24;
-                    Log("ENGINE: %s.%s NOT applied - the game keeps its own value", s.r.cls, s.r.fld);
-                }
-                continue;
-            }
-            // kept: the engine may write its own value back
-            if (age % 2 || s.restored >= 50) continue;
-            int done = ApplySetting(s.r, "ENGINE: restored");
-            if (done < 0)
-            {
-                Log("ENGINE: %s.%s object no longer readable - finding it again", s.r.cls, s.r.fld);
-                if (ResolveSetting(s.r, "ENGINE")) ApplySetting(s.r, "ENGINE: set");
-                continue;
-            }
-            if (done > 0 && ++s.restored >= 50)
-                Log("ENGINE: %s.%s keeps being reset by the game - no longer enforced", s.r.cls, s.r.fld);
-        }
-        WaitForSingleObject(g_engineWake, 1000);
-    }
-}
-
-// Some engine settings are read once, while the engine starts (the loader's
-// FlurryLoaderSettings.MaxAsyncIoReads: a live write changed nothing, 10/19),
-// so [Engine] is also enforced from the moment the mod loads: find the objects
-// as soon as they exist, then rewrite any value the engine's config sets over
-// ours, every millisecond for the first minute (logged with times). After
-// that EngineThread keeps them as usual.
-static DWORD WINAPI EarlyEngineThread(LPVOID)
-{
-    static SettingRef refs[16];
-    int n = g_cfg.nEngine;
-    bool found[16] = {}, failed[16] = {}, haveRec[16] = {};
-    for (int i = 0; i < n; ++i)
-    {
-        refs[i] = SettingRef();
-        strncpy_s(refs[i].cls, sizeof(refs[i].cls), g_cfg.engine[i].cls, _TRUNCATE);
-        strncpy_s(refs[i].fld, sizeof(refs[i].fld), g_cfg.engine[i].fld, _TRUNCATE);
-        strncpy_s(refs[i].val, sizeof(refs[i].val), g_cfg.engine[i].val, _TRUNCATE);
-    }
-    if (AutoPoolWanted(g_cfg.engine, n))
-    {
-        // the texture pool cap: its value comes once the card's numbers are in
-        refs[n] = SettingRef();
-        strcpy_s(refs[n].cls, sizeof(refs[n].cls), POOL_CLS);
-        strcpy_s(refs[n].fld, sizeof(refs[n].fld), POOL_FLD);
-        refs[n++].cap = true;
-    }
-    ImgInit();
-    LONGLONG t0 = Now(), until = t0 + g_qpcFreq * 60;
-    int rewrites[16] = {}, scans[16] = {};
-    LONGLONG lastScan[16] = {};
-    while (Now() < until)
-    {
-        bool searching = false;
-        for (int i = 0; i < n; ++i)
-        {
-            if (failed[i]) continue;
-            if (refs[i].cap && (!refs[i].val[0] || atoi(refs[i].val) > g_autoPool))
-            {
-                int cap = AutoPoolSize();
-                if (!cap) continue;
-                _snprintf_s(refs[i].val, sizeof(refs[i].val), _TRUNCATE, "%d", cap);
-                if (found[i]) EncodeSetting(refs[i]);   // lowered since: the new value from now on
-            }
-            if (!found[i])
-            {
-                searching = true;
-                if (!haveRec[i])
-                {
-                    if (!(haveRec[i] = FindTypeRecord(refs[i].cls) != NULL)) continue;   // type info not filled in yet
-                    Log("EARLY: %s type info readable at %.0f ms", refs[i].cls, Ms(Now() - g_qpc0));
-                }
-                LONGLONG s0 = Now();
-                bool ok = ResolveSetting(refs[i], "EARLY", true);
-                if (++scans[i] <= 3 || ok)
-                    Log("EARLY: %s scan %d took %.0f ms (%s)", refs[i].cls, scans[i], Ms(Now() - s0), ok ? "found" : "not yet");
-                if (!ok)
-                {
-                    if (!refs[i].width && refs[i].type[0]) failed[i] = true;   // a type we don't write
-                    continue;
-                }
-                found[i] = true;
-                Log("EARLY: %s.%s found %d object%s %.0f ms after the mod loaded", refs[i].cls, refs[i].fld, refs[i].k,
-                    refs[i].k == 1 ? "" : "s", Ms(Now() - g_qpc0));
-            }
-            // more copies can appear later (Dx12DisplaySettings: one at 0.3 s, the
-            // one the game uses after that, 10/19): look again 4x a second
-            if (refs[i].k < 4 && Now() - lastScan[i] > g_qpcFreq / 4 && Now() - t0 < g_qpcFreq * 30)
-            {
-                lastScan[i] = Now();
-                SettingRef more = refs[i];
-                if (ResolveSetting(more, "EARLY", true) && more.k > refs[i].k)
-                {
-                    Log("EARLY: %s.%s now %d objects (%.0f ms)", refs[i].cls, refs[i].fld, more.k, Ms(Now() - g_qpc0));
-                    refs[i] = more;
-                }
-            }
-            int done = ApplySetting(refs[i], "EARLY: set");
-            if (done > 0 && ++rewrites[i] <= 20)
-                Log("EARLY: %s.%s written at %.1f ms", refs[i].cls, refs[i].fld, Ms(Now() - g_qpc0));
-            if (done < 0) found[i] = false;
-        }
-        Sleep(searching ? 5 : 1);
-    }
-    for (int i = 0; i < n; ++i)
-    {
-        Log("EARLY: %s.%s %s, %d write%s in the first minute", refs[i].cls, refs[i].fld,
-            found[i] ? "kept" : "never found", rewrites[i], rewrites[i] == 1 ? "" : "s");
-        if (refs[i].cap && !found[i] && !rewrites[i])
-            Log("TEXTURE POOL: NOT applied - the game's %s.%s was never found, so the cap above didn't take effect", refs[i].cls, refs[i].fld);
-    }
-    return 0;
-}
-
-// ----------------------------------------------------------------------------
-// The development probe: glidepath_probe.dll beside the .asi holds
-// reverse-engineering code that changes often (now: the settings inspector,
-// see probe.cpp). This thread watches the file; each new version is copied
-// to %TEMP%, loaded, run once (ProbeRun) and unloaded, so a probe runs in
-// the live game without a restart. [Advanced] Probe = 1 turns it on.
-// ----------------------------------------------------------------------------
-struct ProbeApi
-{
-    void (*log)(const char* line);
-    LONGLONG qpcFreq;
-};
-typedef void (*PFN_ProbeRun)(const ProbeApi*);
-static void ProbeLog(const char* line) { Log("%s", line); }
-
-static DWORD WINAPI ProbeWatchThread(LPVOID)
-{
-    char src[MAX_PATH];
-    strncpy_s(src, sizeof(src), g_files.logPath, _TRUNCATE);
-    char* slash = strrchr(src, '\\');
-    if (!slash) return 0;
-    strcpy_s(slash + 1, src + sizeof(src) - slash - 1, "glidepath_probe.dll");
-    Sleep(20000);   // past the boot-time config parse
-    FILETIME last = {};
-    int gen = 0;
-    for (;; Sleep(1000))
-    {
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (!GetFileAttributesExA(src, GetFileExInfoStandard, &fa) || !CompareFileTime(&fa.ftLastWriteTime, &last)) continue;
-        Sleep(500);   // let whoever is writing it finish
-        if (!GetFileAttributesExA(src, GetFileExInfoStandard, &fa)) continue;
-        last = fa.ftLastWriteTime;
-        char dst[MAX_PATH];
-        GetTempPathA(MAX_PATH, dst);
-        char name[64];
-        _snprintf_s(name, sizeof(name), _TRUNCATE, "glidepath_probe_%lu_%d.dll", GetCurrentProcessId(), ++gen);
-        strcat_s(dst, sizeof(dst), name);
-        if (!CopyFileA(src, dst, FALSE)) { Log("PROBE: copy FAILED (%lu)", GetLastError()); continue; }
-        HMODULE h = LoadLibraryA(dst);
-        PFN_ProbeRun run = h ? (PFN_ProbeRun)GetProcAddress(h, "ProbeRun") : NULL;
-        Log("PROBE: generation %d %s", gen, run ? "loaded, running" : "could not be loaded");
-        LONGLONG t0 = Now();
-        if (run)
-        {
-            ProbeApi api = { ProbeLog, g_qpcFreq };
-            run(&api);
-        }
-        if (h) FreeLibrary(h);
-        DeleteFileA(dst);
-        Log("PROBE: generation %d finished in %.0f ms, unloaded", gen, Ms(Now() - t0));
-    }
-}
-
-// ----------------------------------------------------------------------------
 // The device: found when the game creates it, or created by us if the game
 // beat the hook (D3D12 returns the one device per adapter either way).
 // ----------------------------------------------------------------------------
@@ -5288,8 +4476,6 @@ typedef HRESULT (WINAPI* PFN_D3D12CreateDevice)(IUnknown*, D3D_FEATURE_LEVEL, RE
 static PFN_D3D12CreateDevice o_D3D12CreateDevice;      // the d3d12.dll the mod's LoadLibrary found
 static PFN_D3D12CreateDevice o_D3D12CreateDeviceSys;   // Windows' own, when that was a replacement (I16)
 static volatile LONG g_foreignCalls = 0;               // calls the replacement's export saw
-// g_devicePatched: defined before the Direct3D 11 setup (0.6.2), which checks it
-static bool DeviceReady() { return g_devicePatched != 0; }
 
 // ----------------------------------------------------------------------------
 // GPU queues (diagnostic). ETW at the lift (10/19): with the same submission
@@ -5549,152 +4735,12 @@ static DWORD WINAPI QueueStatsThread(LPVOID)
 }
 
 // ----------------------------------------------------------------------------
-// The test mode: glidepath_test.txt in the game folder lists runs, one
-// per launch, so a tester's whole test is that file and the released mod:
-//   [Test]  Next = 1, Seconds = 300 (a launch without a crash ends then),
-//           optional Folder (where results go; the desktop otherwise), and any
-//           settings for every run
-//   [Run1]  Name = what it tries, then its settings: any ini key (Suballocate,
-//           RaiseCopyQueue, CrashInfo, DebugLayer, ...), Class.Field = value
-//           lines (replacing the ini's), Engine = 0 (no [Engine] lines and no
-//           texture pool cap), and the pools' insides: PoolGpu, PoolCpu,
-//           PoolKinds, PoolNoUav, PoolHeapOnly, SkipResidency, ZeroedHeaps,
-//           NoPrewarm, NoGrower (TestRun); Seconds (this launch's length);
-//           AfterMark: end this many seconds after the mark key instead (a
-//           later press restarts it; Seconds is the limit until a first press);
-//           SqueezeMB + SqueezeAt: take that much graphics memory that many
-//           seconds in, as another program (OBS, a browser) would - the game's
-//           budget falls by it (the texture pool test)
-// Settings go [Test] then [RunN] over the player's ini, which isn't changed.
-// A GPU crash, or Seconds without one, ends a launch with a box saying what
-// to do next, and the result, the log and any crash report go to "Glidepath
-// Patch test" on the desktop. A launch that ends without a result (the game
-// closed early) runs again, once. After the last run Next is 0, the folder is
-// zipped and the mod runs as the ini says. A run with DebugLayer = 1 is
-// skipped where Windows' Graphics Tools aren't installed.
+// The D3D12 debug layer ([Advanced] DebugLayer)
 // ----------------------------------------------------------------------------
-static void PtCopy(const char* from, const char* name)
-{
-    char to[MAX_PATH];
-    _snprintf_s(to, sizeof(to), _TRUNCATE, "%s%s", g_pt.out, name);
-    FILE* in = _fsopen(from, "rb", _SH_DENYNO);   // the log is open for writing
-    FILE* out = NULL;
-    if (in && fopen_s(&out, to, "wb") == 0 && out)
-    {
-        char buf[65536];
-        size_t got;
-        while ((got = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, got, out);
-    }
-    if (out) fclose(out);
-    if (in) fclose(in);
-}
-
-// A run's name and its keys that aren't ini settings, from the file.
-static TestRun PtRunName(int n)
-{
-    TestRun r;
-    char sec[16];
-    _snprintf_s(sec, sizeof(sec), _TRUNCATE, "Run%d", n);
-    GetPrivateProfileStringA(sec, "Name", sec, r.name, sizeof(r.name), g_pt.state);
-    auto key = [&](const char* k, int def) {
-        return GetPrivateProfileIntA(sec, k, GetPrivateProfileIntA("Test", k, def, g_pt.state), g_pt.state);
-    };
-    r.def = key("PoolGpu", 1) != 0;
-    r.host = key("PoolCpu", 1) != 0;
-    r.kinds = key("PoolKinds", 3) & 3;
-    r.noUav = key("PoolNoUav", 0) != 0;
-    r.heapOnly = key("PoolHeapOnly", 0);
-    r.skipResidency = key("SkipResidency", 0) != 0;
-    r.zeroed = key("ZeroedHeaps", 0) != 0;
-    r.noPrewarm = key("NoPrewarm", 0) != 0;
-    r.noGrower = key("NoGrower", 0) != 0;
-    r.seconds = GetPrivateProfileIntA(sec, "Seconds", 0, g_pt.state);
-    r.afterMark = key("AfterMark", 0);
-    r.squeezeMB = key("SqueezeMB", 0);
-    r.squeezeAt = key("SqueezeAt", 120);
-    return r;
-}
-
-// One test's result: a line in results.txt and the state file, the files copied, and on to the next test.
-static void PtRecord(int n, const char* result, const char* crashPath, bool copyLog = true)
-{
-    char line[1200], key[8], name[64];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "Test %d of %d (%s): %s", n, g_pt.count, PtRunName(n).name, result);
-    char path[MAX_PATH];
-    _snprintf_s(path, sizeof(path), _TRUNCATE, "%sresults.txt", g_pt.out);
-    FILE* f = _fsopen(path, "a", _SH_DENYNO);
-    if (f) { fprintf(f, "%s\n", line); fclose(f); }
-    _snprintf_s(key, sizeof(key), _TRUNCATE, "%d", n);
-    WritePrivateProfileStringA("Results", key, result, g_pt.state);
-    _snprintf_s(name, sizeof(name), _TRUNCATE, "test %d log.txt", n);
-    if (copyLog) PtCopy(g_files.logPath, name);
-    if (crashPath)
-    {
-        _snprintf_s(name, sizeof(name), _TRUNCATE, "test %d crash report.txt", n);
-        PtCopy(crashPath, name);
-    }
-    _snprintf_s(key, sizeof(key), _TRUNCATE, "%d", n < g_pt.count ? n + 1 : 0);
-    WritePrivateProfileStringA("Test", "Next", key, g_pt.state);
-    WritePrivateProfileStringA("Test", "Running", "0", g_pt.state);
-    WritePrivateProfileStringA("Test", "Tries", "0", g_pt.state);
-    Log("POOL TEST: %s", line);
-}
-
-static void PtBox(const char* text)
-{
-    MessageBoxA(NULL, text, "Glidepath test", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-}
-// After the last test: the folder zipped beside itself with Windows' own tar
-// (in Windows 10 1803 and later), so the tester sends one file. False: no zip.
-static bool PtZip(char* zip, size_t size)
-{
-    char parent[MAX_PATH];
-    strcpy_s(parent, sizeof(parent), g_pt.out);
-    size_t n = strlen(parent);
-    if (n && parent[n - 1] == '\\') parent[n - 1] = 0;
-    char* name = strrchr(parent, '\\');
-    if (!name) return false;
-    *name++ = 0;   // parent: the desktop; name: the folder's
-    _snprintf_s(zip, size, _TRUNCATE, "%s\\%s.zip", parent, name);
-    DeleteFileA(zip);
-    char sys[MAX_PATH], cmd[4 * MAX_PATH];
-    if (!GetSystemDirectoryA(sys, MAX_PATH)) return false;
-    _snprintf_s(cmd, sizeof(cmd), _TRUNCATE, "\"%s\\tar.exe\" -a -c -f \"%s\" -C \"%s\" \"%s\"", sys, zip, parent, name);
-    STARTUPINFOA si = { sizeof(si) };
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return false;
-    DWORD waited = WaitForSingleObject(pi.hProcess, 30000), code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    bool ok = waited == WAIT_OBJECT_0 && code == 0 && GetFileAttributesA(zip) != INVALID_FILE_ATTRIBUTES;
-    Log("POOL TEST: results %s", ok ? "zipped" : "NOT zipped (the folder is still there)");
-    return ok;
-}
-
-// The last box's text, once the results are zipped (or not).
-static void PtDoneText(char* text, size_t size)
-{
-    char zip[MAX_PATH];
-    bool zipped = PtZip(zip, sizeof(zip));
-    _snprintf_s(text, size, _TRUNCATE, "That was the last test - thank you!\n\n%s\n\nThe mod is back to your normal settings now.",
-        zipped ? "Everything is in \"Glidepath test.zip\" on your desktop. Please send that file."
-               : "Everything is in the \"Glidepath test\" folder on your desktop. Please send that folder "
-                 "(right-click it > Send to > Compressed (zipped) folder, and send the zip).");
-}
-static DWORD WINAPI PtDoneBox(LPVOID)
-{
-    char text[768];
-    PtDoneText(text, sizeof(text));
-    PtBox(text);
-    return 0;
-}
-
-// The debug-layer test: D3D12's validation, switched on before the game makes
-// its device. Its errors and warnings go to the log every 100 ms and before a
-// crash report, each kind of message 5 times at most (one bad call a frame
-// would bury the rest). results.txt gets the first error about heaps or placed
-// resources - the pools' side - and the first error of any kind.
+// [Advanced] DebugLayer = 1 (testing): D3D12's validation, switched on before the
+// game makes its device. Its errors and warnings go to the log every 100 ms and
+// before a crash report, each kind of message 5 times at most (one bad call a
+// frame would bury the rest).
 struct PtDebug
 {
     SRWLOCK          lock = SRWLOCK_INIT;
@@ -5706,15 +4752,6 @@ struct PtDebug
 };
 static PtDebug g_ptd;
 
-static bool PtGraphicsTools()
-{
-    char path[MAX_PATH];
-    UINT n = GetSystemDirectoryA(path, MAX_PATH);
-    if (!n || n >= MAX_PATH - 24) return false;
-    strcat_s(path, sizeof(path), "\\d3d12SDKLayers.dll");
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
-
 static void PtEnableDebugLayer()
 {
     typedef HRESULT (WINAPI* PFN_DEBUG)(REFIID, void**);
@@ -5725,9 +4762,9 @@ static void PtEnableDebugLayer()
         d->EnableDebugLayer();
         d->Release();
         g_ptd.on = true;
-        Log("POOL TEST: D3D12 debug layer on");
+        Log("DEBUG LAYER: on");
     }
-    else Log("POOL TEST: the D3D12 debug layer could not be switched on");
+    else Log("DEBUG LAYER: could not be switched on (are Windows' Graphics Tools installed?)");
 }
 
 static void PtDrain()
@@ -5766,175 +4803,6 @@ static void PtDrain()
 static DWORD WINAPI PtDebugThread(LPVOID)
 {
     for (;;) { PtDrain(); Sleep(100); }
-}
-
-// The box after a test: what happened and what's next. OK closes the game
-// (at the menu, or already crashed: nothing to lose), so the tester only
-// relaunches. Everything is on disk by now; the log is flushed per line.
-static void PtNextBox(const char* what)
-{
-    char text[768];
-    if (g_pt.n == g_pt.count)
-    {
-        PtDoneText(text, sizeof(text) - 40);
-        strcat_s(text, sizeof(text), "\n\nPress OK to close the game.");
-    }
-    else
-        _snprintf_s(text, sizeof(text), _TRUNCATE, "Test %d of %d is done%s.\n\nPress OK to close the game, then launch it again for test %d.",
-            g_pt.n, g_pt.count, what, g_pt.n + 1);
-    PtBox(text);
-    Log("POOL TEST: closing the game (the tester pressed OK)");
-    TerminateProcess(GetCurrentProcess(), 0);
-}
-
-// At launch (LoadConfig, before the ini is read): is a test on, and which run?
-static void PoolTestStart(const char* gameDir)
-{
-    _snprintf_s(g_pt.state, sizeof(g_pt.state), _TRUNCATE, "%sglidepath_test.txt", gameDir);
-    int next = GetPrivateProfileIntA("Test", "Next", 0, g_pt.state);
-    if (next < 1) return;
-    char sec[16], probe[8];
-    for (g_pt.count = 0;; ++g_pt.count)   // the runs: [Run1], [Run2], ... while they have keys
-    {
-        _snprintf_s(sec, sizeof(sec), _TRUNCATE, "Run%d", g_pt.count + 1);
-        if (!GetPrivateProfileSectionA(sec, probe, sizeof(probe), g_pt.state)) break;
-    }
-    if (next > g_pt.count) return;
-    g_pt.seconds = GetPrivateProfileIntA("Test", "Seconds", 300, g_pt.state);
-    if (g_pt.seconds < 10) g_pt.seconds = 10;
-    char desk[MAX_PATH];   // where the folder goes: the desktop, or [Test] Folder (for trying the test out)
-    GetPrivateProfileStringA("Test", "Folder", "", desk, sizeof(desk), g_pt.state);
-    if (!desk[0] && FAILED(SHGetFolderPathA(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, desk))) strcpy_s(desk, sizeof(desk), gameDir);
-    _snprintf_s(g_pt.out, sizeof(g_pt.out), _TRUNCATE, "%s\\Glidepath test\\", desk);
-    SHCreateDirectoryExA(NULL, g_pt.out, NULL);
-    int running = GetPrivateProfileIntA("Test", "Running", 0, g_pt.state);
-    int tries = running == next ? GetPrivateProfileIntA("Test", "Tries", 0, g_pt.state) : 0;
-    bool tools = PtGraphicsTools();
-    for (;;)   // past a run that ended twice without a result, or one this PC can't run
-    {
-        _snprintf_s(sec, sizeof(sec), _TRUNCATE, "Run%d", next);
-        bool debug = GetPrivateProfileIntA(sec, "DebugLayer", GetPrivateProfileIntA("Test", "DebugLayer", 0, g_pt.state), g_pt.state) != 0;
-        if (tries >= 2)
-            PtRecord(next, "no result, twice (the game closed before the test ended: closed early, or a crash the mod didn't catch)", NULL);
-        else if (debug && !tools)
-            PtRecord(next, "skipped (Windows' Graphics Tools aren't installed)", NULL, false);
-        else break;
-        tries = 0;
-        if (++next > g_pt.count)
-        {
-            HANDLE t = CreateThread(NULL, 0, PtDoneBox, NULL, 0, NULL);
-            if (t) CloseHandle(t);
-            return;
-        }
-    }
-    char v[8];
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", next);
-    WritePrivateProfileStringA("Test", "Running", v, g_pt.state);
-    _snprintf_s(v, sizeof(v), _TRUNCATE, "%d", tries + 1);
-    WritePrivateProfileStringA("Test", "Tries", v, g_pt.state);
-    g_pt.n = next;
-    g_pt.tries = tries + 1;
-    g_pt.run = PtRunName(next);
-    g_pt.v = &g_pt.run;
-}
-
-// The end of this launch's test: a GPU crash (crashName set), or the timer.
-static void PoolTestEnd(const char* crashName, HRESULT reason, const char* crashPath)
-{
-    if (!g_pt.v || InterlockedCompareExchange(&g_pt.ended, 1, 0) != 0) return;
-    char result[1024];
-    double upS = Ms(Now() - g_qpc0) / 1000.0;
-    if (crashName)
-        _snprintf_s(result, sizeof(result), _TRUNCATE, "CRASHED %.0f s in (%s 0x%08lX)", upS, crashName, (unsigned long)reason);
-    else
-        _snprintf_s(result, sizeof(result), _TRUNCATE, "no crash in %.0f s", upS);
-    _snprintf_s(result + strlen(result), sizeof(result) - strlen(result), _TRUNCATE,
-        " | %ld resources pooled, %ld fell back | %ld priority calls on pooled resources, %ld MakeResident/Evict | texture pool cap %ld, remembered low %d MB",
-        g_sub.made, g_sub.fellBack, g_sub.priorityMoved, g_pt.residencyPooled, g_autoPool, g_pm.lowMB);
-    if (g_ptd.on)
-    {
-        PtDrain();
-        _snprintf_s(result + strlen(result), sizeof(result) - strlen(result), _TRUNCATE,
-            " | debug layer: %ld errors, %ld warnings%s%s%s%s", g_ptd.errors, g_ptd.warnings,
-            g_ptd.firstPool[0] ? "; first about heaps: " : "", g_ptd.firstPool, g_ptd.first[0] ? "; first: " : "", g_ptd.first);
-    }
-    PtRecord(g_pt.n, result, crashPath);
-    // a crash: the game waits for the OK, so it can't quit under the box
-    PtNextBox(crashName ? " (the game crashed)" : " (no crash)");
-}
-
-// The game couldn't make its device with the debug layer on (it can't be
-// switched off again): this test can't run here.
-static void PoolTestDebugFailed(HRESULT hr)
-{
-    if (!g_pt.v || InterlockedCompareExchange(&g_pt.ended, 1, 0) != 0) return;
-    char result[128];
-    _snprintf_s(result, sizeof(result), _TRUNCATE, "couldn't run: the game's device failed with the debug layer on (0x%08lX)", (unsigned long)hr);
-    PtRecord(g_pt.n, result, NULL);
-    PtNextBox(" (it couldn't run on this PC - that's fine)");
-}
-
-// SqueezeMB: graphics memory taken mid-session, as another program would. The
-// heaps are the game's own, so like FakeVramMB's filler they come off the
-// budget the mod reads (g_fakeFill); kept until the game closes.
-static void PtSqueeze(ID3D12Device* dev, int mb)
-{
-    UINT64 step = 256ull << 20;
-    int want = (mb + 255) / 256, made = 0;
-    ID3D12Pageable** heaps = new ID3D12Pageable*[want];
-    D3D12_HEAP_DESC hd = {};
-    hd.SizeInBytes = step;
-    hd.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
-    hd.Flags = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
-    for (; made < want; ++made)
-    {
-        ID3D12Heap* h = NULL;
-        if (FAILED(o_CH ? o_CH(dev, &hd, IID_PPV_ARGS(&h)) : dev->CreateHeap(&hd, IID_PPV_ARGS(&h))) || !h) break;
-        h->SetName(L"Glidepath test squeeze");
-        heaps[made] = h;
-    }
-    ID3D12Device1* d1 = NULL;
-    if (made && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&d1))))
-    {
-        D3D12_RESIDENCY_PRIORITY* pr = new D3D12_RESIDENCY_PRIORITY[made];
-        for (int i = 0; i < made; ++i) pr[i] = D3D12_RESIDENCY_PRIORITY_MAXIMUM;
-        d1->SetResidencyPriority(made, heaps, pr);
-        delete[] pr;
-        d1->Release();
-    }
-    delete[] heaps;
-    g_fakeFill += (UINT64)made * step;
-    char vram[160];
-    VramText(vram, sizeof(vram));
-    Log("POOL TEST: took %d MB of graphics memory (SqueezeMB), as another program would - the budget the mod reads falls by it | %s",
-        made * 256, vram);
-}
-
-// No crash in Seconds since the device was set up: this test passes.
-static DWORD WINAPI PoolTestTimer(LPVOID param)
-{
-    ID3D12Device* dev = (ID3D12Device*)param;
-    int total = g_pt.run.seconds > 0 ? g_pt.run.seconds : g_pt.seconds, waited = 0;
-    if (g_pt.run.squeezeMB > 0 && g_pt.run.squeezeAt < total)
-    {
-        Sleep(g_pt.run.squeezeAt * 1000);
-        waited = g_pt.run.squeezeAt;
-        PtSqueeze(dev, g_pt.run.squeezeMB);
-    }
-    dev->Release();
-    if (g_pt.run.afterMark > 0)
-    {
-        LONGLONG t0 = Now();
-        for (;;)
-        {
-            Sleep(250);
-            LONGLONG mark = g_pt.lastMark, now = Now();
-            if (mark ? now - mark >= g_pt.run.afterMark * g_qpcFreq : now - t0 >= (total - waited) * g_qpcFreq) break;
-        }
-    }
-    else Sleep((total - waited) * 1000);
-    PoolTestEnd(NULL, S_OK, NULL);
-    return 0;
 }
 
 // ----------------------------------------------------------------------------
@@ -6086,12 +4954,11 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
     char sum[640] = "", vram[160] = "";
     if (g_sub.tierOk) SubSummary(sum, sizeof(sum));
     VramText(vram, sizeof(vram));
-    PoolCrashed();
     fprintf(f, "THE MOD\nMemory fix (Suballocate): %s | %s\n%ld live, %ld made, %ld fell back, %ld block failures, growth held at the budget %ld times, %ld empty blocks given back, %ld residency priorities moved to blocks\n%s\n",
             g_sub.on ? "on" : "off", sum[0] ? sum : "no pools", g_sub.live, g_sub.made, g_sub.fellBack, g_sub.heapFails,
             g_sub.budgetHeld, g_sub.givenBack, g_sub.priorityMoved, vram);
-    fprintf(f, "Logging %d | RaiseCopyQueue %d | Reflex %d | MaxFps %d | engine settings %d | CrashInfo %d (DRED %s)\n\n",
-            g_cfg.logging, g_cfg.raiseCopyQueue, g_cfg.reflex, g_cfg.maxFps, g_cfg.nEngine, g_cfg.crashInfo, g_crash.dredOn ? "on" : "off");
+    fprintf(f, "Logging %d | RaiseCopyQueue %d | Reflex %d | MaxFps %d | CrashInfo %d (DRED %s)\n\n",
+            g_cfg.logging, g_cfg.raiseCopyQueue, g_cfg.reflex, g_cfg.maxFps, g_cfg.crashInfo, g_crash.dredOn ? "on" : "off");
 
     // DRED: the bad memory access, if that's what it was, and the GPU work in flight
     ID3D12DeviceRemovedExtendedData1* dred = NULL;
@@ -6188,7 +5055,6 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
     fclose(f);
     Log("CRASH: the GPU device was removed (%s, 0x%08lX) - details saved to %s", name, (unsigned long)reason, path);
     CrashKeepNewest(path, 10);
-    PoolTestEnd(name, reason, path);
 }
 
 // Polls the device every 50 ms (one cheap call), for a removal the game reports
@@ -6525,7 +5391,6 @@ static HRESULT CreateDeviceBody(PFN_D3D12CreateDevice orig, const char* how, IUn
     PsoDeviceCreateBegin();
     HRESULT hr = orig(adapter, fl, riid, pp);
     PsoDeviceCreateEnd();
-    if (FAILED(hr) && pp && g_ptd.on && !g_devicePatched) PoolTestDebugFailed(hr);
     if (SUCCEEDED(hr) && pp && *pp && !g_devicePatched)
     {
         ID3D12Device* dev = NULL;
@@ -7061,7 +5926,6 @@ static DWORD WINAPI KeyThread(LPVOID)
             SYSTEMTIME st;
             GetLocalTime(&st);
             LONGLONG press = Now();
-            InterlockedExchange64(&g_pt.lastMark, press);
             PacingMark();
             Log2("MARK %d by the player at %02d:%02d:%02d (%.0f ms)", ++marks, st.wHour, st.wMinute, st.wSecond,
                 Ms(press - g_qpc0));
@@ -7086,10 +5950,9 @@ static DWORD WINAPI KeyThread(LPVOID)
 
 // ----------------------------------------------------------------------------
 // LIVE CONFIG RELOAD (the Mouse Fix design). Live: Suballocate, ToggleKey,
-// [Engine], Logging 0-2, HitchMs, CaptureKey. Read at launch (a change is
-// logged as waiting for the next launch): the pool sizes, which are made
-// once the device exists, Logging 3, whose ring is allocated at init, and
-// Probe, a thread started at init.
+// Logging 0-2, HitchMs, CaptureKey. Read at launch (a change is logged as
+// waiting for the next launch): the pool sizes, which are made once the
+// device exists, and Logging 3, whose ring is allocated at init.
 // ----------------------------------------------------------------------------
 static void LoadConfigLive()
 {
@@ -7118,12 +5981,6 @@ static void LoadConfigLive()
         Log2("config: AutoCap = %d (live)%s", c.autoCap, c.autoCap && g_cfg.maxFps > 0 ? " - MaxFps is set, so MaxFps wins" : "");
     }
     if (c.timerRes != g_cfg.timerRes) Log2("config: TimerResolution = %d - read at launch, so it takes effect next launch", c.timerRes);
-    if (c.dataReadMBs != g_cfg.dataReadMBs)
-    {
-        g_cfg.dataReadMBs = c.dataReadMBs;
-        if (c.dataReadMBs) Log2("FIX: data reads capped at %d MB/s (live)", c.dataReadMBs);
-        else Log2("FIX: data read cap off (live)");
-    }
     if (c.subGpuTextures != g_cfg.subGpuTextures)
     {
         g_cfg.subGpuTextures = c.subGpuTextures;
@@ -7173,22 +6030,7 @@ static void LoadConfigLive()
         wait(c.hostBlockMB != g_cfg.hostBlockMB, "HostBlockMB");
         wait(c.maxHostPoolMB != g_cfg.maxHostPoolMB, "MaxHostPoolMB");
         wait(c.subSysBuffers != g_cfg.subSysBuffers, "SuballocateSystemBuffers");
-        wait(c.probe != g_cfg.probe, "Probe");
         if (later[0]) Log2("config: %s changed - read at launch, so it takes effect next launch", later);
-    }
-    bool engine = c.nEngine != g_cfg.nEngine;
-    for (int i = 0; i < c.nEngine && !engine; ++i)
-        engine = strcmp(c.engine[i].cls, g_cfg.engine[i].cls) || strcmp(c.engine[i].fld, g_cfg.engine[i].fld) ||
-                 strcmp(c.engine[i].val, g_cfg.engine[i].val);
-    if (engine)
-    {
-        EnsureCs(g_engineCs);
-        EnterCriticalSection(&g_engineCs.cs);
-        memcpy(g_cfg.engine, c.engine, sizeof(g_cfg.engine));
-        g_cfg.nEngine = c.nEngine;
-        LeaveCriticalSection(&g_engineCs.cs);
-        InterlockedExchange(&g_engineDirty, 1);
-        if (g_engineWake) SetEvent(g_engineWake);
     }
     Log2("config reloaded");
 }
@@ -7628,30 +6470,21 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("--- Glidepath v%s%s (build %s) --- %s", MOD_VERSION, BUILD_KIND, BUILD_STAMP, ts);
     Log(g_files.iniCreated ? "glidepath.ini not found - created with defaults"
                            : "config loaded from glidepath.ini");
-#ifdef TEST_BUILD
-    Log("config: MemoryFix = %d | StreamingFix = %d | ToggleKey = %s | CaptureKey = %s | Logging = %d (the rest: defaults)",
-        g_cfg.suballocate, g_cfg.nEngine ? 1 : 0, g_cfg.toggleKey[0] ? g_cfg.toggleKey : "(off)",
-        g_cfg.captureKey[0] ? g_cfg.captureKey : "(off)", g_cfg.logging);
-#else
     Log("config: Logging = %d | HitchMs = %d | CaptureKey = %s", g_cfg.logging, g_cfg.hitchMs,
         g_cfg.captureKey[0] ? g_cfg.captureKey : "(off)");
     Log("config: Suballocate = %d | ToggleKey = %s | BlockMB = %d | PrewarmBlocks = %d | MaxPoolMB = %d | MaxResourceKB = %d"
         " | HostBlockMB = %d | MaxHostPoolMB = %d",
         g_cfg.suballocate, g_cfg.toggleKey[0] ? g_cfg.toggleKey : "(off)", g_cfg.blockMB, g_cfg.prewarmBlocks,
         g_cfg.maxPoolMB, g_cfg.maxResourceKB, g_cfg.hostBlockMB, g_cfg.maxHostPoolMB);
-    Log("config: MaxFps = %d | Reflex = %d | DataReadMBs = %d | RaiseDirectQueue = %d", g_cfg.maxFps, g_cfg.reflex,
-        g_cfg.dataReadMBs, g_cfg.raiseDirectQueue);
+    Log("config: MaxFps = %d | Reflex = %d | RaiseDirectQueue = %d", g_cfg.maxFps, g_cfg.reflex, g_cfg.raiseDirectQueue);
     Log("config: AutoCap = %d | TimerResolution = %d | FrameTimes = %d", g_cfg.autoCap, g_cfg.timerRes, g_cfg.frameTimes);
     Log("config: RaiseCopyQueue = %d | SuballocateGpuWrittenTextures = %d | SuballocateZeroed = %d", g_cfg.raiseCopyQueue,
         g_cfg.subGpuTextures, g_cfg.subZeroed);
     Log("config: ZeroedGpuWrittenTextures = %d | SuballocateNotResident = %d | DeferVirtualFree = %d",
         g_cfg.subZeroedUavTex, g_cfg.subNotResident, g_cfg.deferVirtualFree);
-    Log("config: Probe = %d | CrashInfo = %d | [Engine] %d setting%s", g_cfg.probe, g_cfg.crashInfo, g_cfg.nEngine, g_cfg.nEngine == 1 ? "" : "s");
+    Log("config: CrashInfo = %d", g_cfg.crashInfo);
     if (g_cfg.fakeVramMB || g_cfg.debugLayer)
         Log("config: TESTING - FakeVramMB = %d | DebugLayer = %d", g_cfg.fakeVramMB, g_cfg.debugLayer);
-    for (int i = 0; i < g_cfg.nEngine; ++i)
-        Log("config:   %s.%s = %s", g_cfg.engine[i].cls, g_cfg.engine[i].fld, g_cfg.engine[i].val);
-#endif
     {
         char exe[MAX_PATH] = {};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -7711,8 +6544,6 @@ static DWORD WINAPI InitThread(LPVOID)
         UeConSetLog(Log);           // GLIDEPATH (experimental): console variables set after startup
         UeConInit(g_files.iniPath);
     }
-    if (g_pt.v)
-        Log("POOL TEST: test %d of %d - %s (try %d) | results to %s", g_pt.n, g_pt.count, g_pt.v->name, g_pt.tries, g_pt.out);
     {   // OptiScaler's frame generation needs NVIDIA Reflex, which Reflex = 0 keeps out (trexy, I15; Q37)
         char opti[MAX_PATH];
         DWORD len = GetModuleFileNameA(NULL, opti, MAX_PATH);
@@ -7751,6 +6582,7 @@ static DWORD WINAPI InitThread(LPVOID)
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
+        SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
         { char pd[MAX_PATH]; strncpy_s(pd, sizeof(pd), g_files.iniPath, _TRUNCATE); char* sl = strrchr(pd, '\\'); if (sl) *sl = 0; PreloadInit(g_files.iniPath, pd, Log); }   // GLIDEPATH 0.7.2: [Preload] Learn, Keep, Preload
@@ -7808,7 +6640,6 @@ static DWORD WINAPI InitThread(LPVOID)
             HookExport("d3d11.dll", "D3D11CreateDeviceAndSwapChain", (void*)h_D3D11CreateDeviceAndSwapChain,
                        (void**)&o_D3D11CreateDeviceAndSwapChain, "D3D11CreateDeviceAndSwapChain");
         }
-        // GLIDEPATH: no NtReadFile hook - the read throttle targets Frostbite's archives
         if (!g_cfg.reflex)
         {
             if (GetModuleHandleA("sl.reflex.dll")) Log("REFLEX: sl.reflex.dll already loaded - too late to keep it out this session");
@@ -7819,11 +6650,8 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("--- glidepath init done ---");
 
     HANDLE t;
-    // GLIDEPATH: no EarlyEngineThread / EngineThread / probe - they read and write
-    // Frostbite's settings objects in the game's memory (frostbite.h)
     if ((t = CreateThread(NULL, 0, FallbackThread, NULL, 0, NULL))) CloseHandle(t);
     if ((t = CreateThread(NULL, 0, QueueStatsThread, NULL, 0, NULL))) CloseHandle(t);
-    if (o_NtReadFile && (t = CreateThread(NULL, 0, ThrottleThread, NULL, 0, NULL))) CloseHandle(t);
     if (g_cfg.logging >= 3 && g_ring)
         if ((t = CreateThread(NULL, 0, WriterThread, NULL, 0, NULL))) CloseHandle(t);
     if ((t = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL))) CloseHandle(t);

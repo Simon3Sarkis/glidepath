@@ -277,6 +277,35 @@ static BYTE* ObjItem(void* obj)
     return item && *(void**)item == obj ? item : NULL;   // the item points back at the object: layout confirmed
 }
 
+// for sweeplog.cpp (0.7.4): a weak object pointer (index, serial) -> the object, and "Class Name in Outer"
+void* PreloadWeakObject(UINT64 weak)
+{
+    if (!s_objects) return NULL;
+    __try
+    {
+        BYTE* item = ItemAt((INT32)(UINT32)weak);
+        if (!item || *(INT32*)(item + 0x10) != (INT32)(weak >> 32)) return NULL;
+        return *(void**)item;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+}
+bool PreloadDescribeObject(void* obj, char* out, int cap)
+{
+    if (!obj || !s_namePool || cap < 16) return false;
+    __try
+    {
+        wchar_t cn[128] = L"?", on[160] = L"?", un[160] = L"";
+        void* cls = *(void**)((BYTE*)obj + 0x10);
+        void* outer = *(void**)((BYTE*)obj + 0x20);
+        if (cls) NameText(*(UINT64*)((BYTE*)cls + 0x18), cn, 128);
+        NameText(*(UINT64*)((BYTE*)obj + 0x18), on, 160);
+        if (outer) NameText(*(UINT64*)((BYTE*)outer + 0x18), un, 160);
+        sprintf_s(out, cap, "%ls %ls%s%ls", cn, on, un[0] ? " in " : "", un);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // ---- checks by content (exceptions caught: these read memory the pattern only guessed at) --------------------------
 // FUObjectArray::ObjObjects: chunk table, MaxElements, NumElements, MaxChunks, NumChunks; objects 0..31 numbered 0..31
 static bool ObjectsLookRight(BYTE* o)

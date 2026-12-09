@@ -272,10 +272,17 @@ Marked `GLIDEPATH` in the source.
 - `ue5.cpp`: writes the game's `Engine.ini` at launch from `[UE.SystemSettings]`.
 - `pso.cpp`: records the game's pipelines (CreatePipelineState, CreateRootSignature),
   preloads them at the next launch and hands back pipelines that already exist.
-- Dead Space / Frostbite-only parts left out: engine settings in memory
-  (`frostbite.h`), the texture pool cap, the data read throttle, the development
-  probe. Reflex is left to the game.
+- Dead Space / Frostbite-only parts removed (0.7.4): engine settings in memory, the
+  texture pool cap, the data read throttle, the development probe and the playtest
+  mode (`glidepath_test.txt`). Reflex is left to the game.
 - Unreal Engine default settings (`glidepath.default.ini`) and one profile per game in `profiles/`.
+- `rtpso.cpp` (0.7.4): ray tracing pipelines (CreateStateObject, AddToStateObject) recorded,
+  built ahead at the next launch, and repaired where a game pairs them with the wrong global
+  root signature; a shipped recipe (no shader code) lets a first launch build them too.
+- `sweeplog.cpp` (0.7.4): `[Fix] AreaSweepFast` answers big Unreal area checks
+  (`SphereTraceMulti` at one point against exact triangles) with the simple collision shapes
+  first and exact triangles only where an object has none; `[Diagnostics] SweepLog` and
+  `SweepBench` measure them.
 - 0.4.0: stand-in pipelines (`[Shaders] Async`, `pso.cpp`); frame timing that falls back to
   the kernel's present calls when something else takes over DXGI's Present; a controller
   recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last

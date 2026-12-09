@@ -186,10 +186,6 @@ int SafeModeStart(const char* dir, const char* ini, char* effIni, size_t effN, c
     summary[0] = 0;
     if (!GetPrivateProfileIntA("Advanced", "SafeMode", 1, ini))
     { _snprintf_s(summary, sumN, _TRUNCATE, "safe mode: off ([Advanced] SafeMode = 0)"); return 0; }
-    char test[MAX_PATH];
-    _snprintf_s(test, sizeof(test), _TRUNCATE, "%sglidepath_test.txt", dir);
-    if (GetFileAttributesA(test) != INVALID_FILE_ATTRIBUTES)
-    { _snprintf_s(summary, sumN, _TRUNCATE, "safe mode: not counting crashes (a test run, glidepath_test.txt)"); return 0; }
 
     _snprintf_s(s_state, sizeof(s_state), _TRUNCATE, "%sglidepath_safemode.txt", dir);
     {
