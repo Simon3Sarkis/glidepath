@@ -253,24 +253,31 @@ public class SettingRow : Observable
         _value = Original;
     }
 
-    public string Label => Def.Label;
-    public string Info => Def.Info;
+    public string Label => Loc.T(Def.Label);
+    public string Info => Loc.T(Def.Info);
+    /// <summary>GLIDEPATH 0.7.2: one plain line under the title, always visible.</summary>
+    public string Hint => Loc.T(Def.Hint);
+    public bool HasHint => Def.Hint.Length > 0;
+    /// <summary>A key setting: highlighted, listed first in its group.</summary>
+    public bool Essential => Def.Essential;
+    /// <summary>Set on the first fine-tuning row of a group, which shows the "Fine-tuning" heading above it.</summary>
+    public bool FineTuneHeader { get; set; }
     public bool IsToggle => Def.Kind == SettingKind.Toggle;
     public bool IsChoice => Def.Kind == SettingKind.Choice;
     public bool IsNumber => Def.Kind == SettingKind.Number;
     public bool IsText => Def.Kind == SettingKind.Text;
     public SettingOption[] Options => Def.Options ?? Array.Empty<SettingOption>();
-    public string Unit => Def.Unit;
+    public string Unit => Loc.T(Def.Unit);
     public bool Experimental => Def.Experimental;
     public string IniName => $"[{Def.Section}] {Def.Key}";
     public string InfoFooter =>
-        $"{IniName} · default: {DefaultLabel}" + (Def.LiveReload ? " · applies while playing" : " · applies at next launch");
+        Loc.F("{0} · default: {1}", IniName, DefaultLabel) + " · " + Loc.T(Def.LiveReload ? "applies while playing" : "applies at next launch");
 
     string DefaultLabel => Def.Kind switch
     {
-        SettingKind.Toggle => Def.Default == "1" ? "on" : "off",
-        SettingKind.Choice => Options.FirstOrDefault(o => o.Value.Equals(Def.Default, StringComparison.OrdinalIgnoreCase))?.Label ?? Def.Default,
-        _ => string.IsNullOrEmpty(Def.Default) ? "empty" : Def.Default,
+        SettingKind.Toggle => Loc.T(Def.Default == "1" ? "on" : "off"),
+        SettingKind.Choice => Options.FirstOrDefault(o => o.Value.Equals(Def.Default, StringComparison.OrdinalIgnoreCase))?.Shown ?? Def.Default,
+        _ => string.IsNullOrEmpty(Def.Default) ? Loc.T("empty") : Def.Default,
     };
 
     string _value;
@@ -341,9 +348,9 @@ public class SettingGroupView : Observable
     public SettingGroup Group { get; }
     public List<SettingRow> Rows { get; }
     public SettingGroupView(SettingGroup g, List<SettingRow> rows) { Group = g; Rows = rows; }
-    public string Title => Group.Title;
+    public string Title => Loc.T(Group.Title);
     public string Glyph => Group.Glyph;
-    public string Summary => Group.Summary;
+    public string Summary => Loc.T(Group.Summary);
 }
 
 public class StatsWindow
@@ -387,10 +394,10 @@ public class HitchEvent
     {
         get
         {
-            if (PipelinesMs >= Math.Max(10, ResidencyWaitMs) && PipelinesMs > CreateMs) return "Shader building";
-            if (ResidencyWaitMs >= 10 || CreateMs >= 10) return "Graphics memory requests";
-            if (Creates > 50) return "Graphics memory requests";
-            return "Other (game's own work)";
+            if (PipelinesMs >= Math.Max(10, ResidencyWaitMs) && PipelinesMs > CreateMs) return Loc.T("Shader building");
+            if (ResidencyWaitMs >= 10 || CreateMs >= 10) return Loc.T("Graphics memory requests");
+            if (Creates > 50) return Loc.T("Graphics memory requests");
+            return Loc.T("Other (game's own work)");
         }
     }
 }
@@ -445,7 +452,8 @@ public class AppSettings
 {
     public string SteamGridDbKey { get; set; } = "";
     public string Theme { get; set; } = "System";   // System | Light | Dark
-    public bool ShowAdvanced { get; set; }
+    /// <summary>GLIDEPATH 0.7.2: app language code (Loc.Languages), "auto" = the Windows display language.</summary>
+    public string Language { get; set; } = "auto";
     public List<string> ExtraLibraryFolders { get; set; } = new();
     /// <summary>Game ids the user hid from the library.</summary>
     public List<string> HiddenGames { get; set; } = new();

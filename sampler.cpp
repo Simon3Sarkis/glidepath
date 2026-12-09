@@ -563,6 +563,50 @@ static char StateChar(UINT64 pc)
     return 'k';
 }
 
+// GLIDEPATH 0.7.2: glidepath.cpp - the pipeline builds (2 ms or more) that overlap a time window; t1 = 0 = still running
+struct GpPsoSpan { LONGLONG t0, t1; DWORD tid; char kind; bool background; };
+int GpPsoSpansIn(LONGLONG from, LONGLONG to, GpPsoSpan* out, int max);
+
+// GLIDEPATH 0.7.2: which pipeline builds overlapped this frame, and how soon before the frame ended the nearest one
+// finished. A frame that ends a moment after a build on another thread ends was waiting for that build.
+static void ReportPsoBuilds(FILE* f, const Request& r, LONGLONG from, LONGLONG to)
+{
+    static GpPsoSpan sp[512];   // the sampler thread only
+    int n = GpPsoSpansIn(from, to, sp, 512);
+    if (n <= 0) { fprintf(f, "  shader builds: none of 2 ms or more during this frame\n"); return; }
+    auto ms = [](LONGLONG t) { return t * 1000.0 / s_freq; };
+    auto name = [](DWORD tid) {
+        static char b[80];
+        auto it = s_names2.find(tid);
+        if (it != s_names2.end()) _snprintf_s(b, sizeof(b), _TRUNCATE, "%s", it->second.c_str());
+        else _snprintf_s(b, sizeof(b), _TRUNCATE, "thread %lu", tid);
+        return std::string(b);
+    };
+    int bg = 0, running = 0, nearI = -1, longI = 0; double longest = -1, nearGap = 1e30, fg = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const GpPsoSpan& s = sp[i];
+        if (s.background) ++bg;
+        LONGLONG e = s.t1 ? s.t1 : to;
+        if (!s.t1) ++running;
+        if (ms(e - s.t0) > longest) { longest = ms(e - s.t0); longI = i; }
+        if (!s.background) fg += ms(std::min(e, to) - std::max(s.t0, from));
+        if (s.t1 && s.t1 <= to && ms(to - s.t1) < nearGap) { nearGap = ms(to - s.t1); nearI = i; }
+    }
+    auto kind = [](char k) { return k == 'R' ? "ray tracing" : k == 'C' ? "compute" : k == 'G' ? "graphics" : "stream"; };
+    fprintf(f, "  shader builds: %d during this frame (%d on background threads), %d still running at its end | longest %.1f ms (%s, %s%s)\n",
+            n, bg, running, longest, name(sp[longI].tid).c_str(), kind(sp[longI].kind), sp[longI].t1 ? "" : ", still running");
+    if (nearI >= 0)
+    {
+        const GpPsoSpan& s = sp[nearI];
+        LONGLONG began = r.end - r.dur;
+        fprintf(f, "  nearest build end: %.1f ms before the frame ended | %s, %s, %.1f ms build, started %.1f ms %s the frame began\n",
+                nearGap, name(s.tid).c_str(), kind(s.kind), ms(s.t1 - s.t0),
+                s.t0 <= began ? ms(began - s.t0) : ms(s.t0 - began), s.t0 <= began ? "before" : "after");
+    }
+    if (fg > 0) fprintf(f, "  builds on normal-priority threads: %.1f ms inside this frame\n", fg);
+}
+
 static void Report(const Request& r)
 {
     LONGLONG margin = s_freq / 100;   // 10 ms before the frame: the game thread works a frame ahead
@@ -601,6 +645,7 @@ static void Report(const Request& r)
         }
         fprintf(f, "\n");
     }
+    ReportPsoBuilds(f, r, from, to);
     LONG64 last = s_written;
     LONG64 first = last > RING ? last - RING : 0;
     // every thread with samples in the window (auto mode can change threads between reports)

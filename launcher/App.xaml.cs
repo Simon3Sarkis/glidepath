@@ -15,6 +15,7 @@ public partial class App : Application
         try { UpdateService.CleanUpOldFiles(); } catch { }
         Settings = new AppSettingsService(new AppPaths());
         ApplyTheme(Settings.Current.Theme);
+        Loc.Init(Settings.Current.Language);
         DispatcherUnhandledException += OnUnhandled;
         base.OnStartup(e);
     }
@@ -52,7 +53,7 @@ public partial class App : Application
             {
                 try
                 {
-                    MessageBox.Show($"Something went wrong:\n\n{e.Exception.Message}\n\nThe details were saved to %LOCALAPPDATA%\\GlidepathManager\\errors.log.",
+                    MessageBox.Show(Loc.T("Something went wrong:") + $"\n\n{e.Exception.Message}\n\nThe details were saved to %LOCALAPPDATA%\\GlidepathManager\\errors.log.",
                         "Glidepath", MessageBoxButton.OK, MessageBoxImage.Error);
                 }
                 finally { _showingError = false; }

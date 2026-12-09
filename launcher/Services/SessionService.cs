@@ -150,13 +150,13 @@ public static class SessionService
             var def = sep > 0 ? SettingCatalog.Find(k[..sep], k[(sep + 1)..]) : null;
             // written out in one file and left at its default in the other: the same setting
             if (def != null && string.Equals(va ?? def.Default, vb ?? def.Default, StringComparison.OrdinalIgnoreCase)) continue;
-            if (def != null) name = def.Label;
+            if (def != null) name = Loc.T(def.Label);
             string Show(string? v)
             {
-                if (v == null) return def != null ? Show(def.Default) + " (default)" : "(not set)";
-                if (def?.Kind == SettingKind.Toggle) return v == "0" ? "Off" : "On";
+                if (v == null) return def != null ? Show(def.Default) + Loc.T(" (default)") : Loc.T("(not set)");
+                if (def?.Kind == SettingKind.Toggle) return Loc.T(v == "0" ? "Off" : "On");
                 var opt = def?.Options?.FirstOrDefault(o => o.Value.Equals(v, StringComparison.OrdinalIgnoreCase));
-                return opt?.Label ?? (def?.Unit is { Length: > 0 } u ? $"{v} {u}" : v);
+                return opt?.Label is string l ? Loc.T(l) : def?.Unit is { Length: > 0 } u ? $"{v} {Loc.T(u)}" : v;
             }
             list.Add($"{name}: {Show(va)} → {Show(vb)}");
         }
@@ -168,9 +168,9 @@ public static class SessionService
 
     public static string Describe(SessionFile f)
     {
-        string day = f.Start.Date == DateTime.Today ? "Today" : f.Start.Date == DateTime.Today.AddDays(-1) ? "Yesterday" : f.Start.ToString("ddd d MMM");
+        string day = f.Start.Date == DateTime.Today ? Loc.T("Today") : f.Start.Date == DateTime.Today.AddDays(-1) ? Loc.T("Yesterday") : Loc.Date(f.Start, true, false);
         double minutes = (System.IO.File.GetLastWriteTime(f.FramesPath) - f.Start).TotalMinutes;   // last frame written ≈ end
-        return minutes >= 1 ? $"{day} {f.Start:HH:mm} · {minutes:F0} min" : $"{day} {f.Start:HH:mm} · under a minute";
+        return minutes >= 1 ? Loc.F("{0} {1} · {2} min", day, $"{f.Start:HH:mm}", $"{minutes:F0}") : Loc.F("{0} {1} · under a minute", day, $"{f.Start:HH:mm}");
     }
 
     // ------------------------------------------------------------------ report

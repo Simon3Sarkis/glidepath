@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:GlidepathManager"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              ThemeMode="System"
              StartupUri="MainWindow.xaml"
              ShutdownMode="OnMainWindowClose">
@@ -12,6 +13,9 @@
             <local:InverseBoolToVisConverter x:Key="InverseBoolToVis"/>
             <local:BetterBrushConverter x:Key="BetterBrush"/>
             <local:NullToCollapsedConverter x:Key="NullToCollapsed"/>
+            <local:TrConverter x:Key="Tr"/>
+            <sys:String x:Key="Loc.On">On</sys:String>
+            <sys:String x:Key="Loc.Off">Off</sys:String>
 
             <!-- Filter tab: a rounded chip, accent when selected -->
             <Style x:Key="FilterChip" TargetType="RadioButton">
@@ -169,7 +173,7 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="CheckBox">
                             <StackPanel Orientation="Horizontal" Background="Transparent">
-                                <TextBlock x:Name="state" Text="Off" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0" MinWidth="24"
+                                <TextBlock x:Name="state" Text="{DynamicResource Loc.Off}" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0" MinWidth="24"
                                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                 <Grid Width="40" Height="20" VerticalAlignment="Center">
                                     <Border x:Name="track" CornerRadius="10" BorderThickness="1"
@@ -185,7 +189,7 @@
                             </StackPanel>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsChecked" Value="True">
-                                    <Setter TargetName="state" Property="Text" Value="On"/>
+                                    <Setter TargetName="state" Property="Text" Value="{DynamicResource Loc.On}"/>
                                     <Setter TargetName="track" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                                     <Setter TargetName="track" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
                                     <Setter TargetName="thumb" Property="Fill" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>

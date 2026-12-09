@@ -186,6 +186,24 @@ static volatile LONG   s_preCold = 0;              // 1 when preload detects col
 static volatile LONG   s_preColdRun = 0;           // consecutive >=10 ms cold preload compiles (empty driver cache)
 static volatile LONG   s_preColdWarned = 0;
 static volatile LONG   s_preActive = 0;            // preload workers currently inside BuildFromKey
+// GLIDEPATH 0.7.2: D3D12CreateDevice calls in progress. A preload compile and a device creation at the same time
+// deadlocked inside the NVIDIA driver's shader cache (Metal Eden, 2026-12-09: the preload worker in D3DSCache ->
+// nvwgf2umx compile waiting on a lock, the game's main thread making a probe device for another adapter waiting
+// in D3DSCache), with a cold driver cache that makes each compile slow. The two never overlap now: workers don't
+// start a build while a device is being made, and a device creation waits for builds already running.
+static volatile LONG   s_devCreating = 0;
+void PsoDeviceCreateBegin()
+{
+    InterlockedIncrement(&s_devCreating);
+    for (int waited = 0; s_preActive > 0 && waited < 20000; waited += 2) Sleep(2);
+}
+static volatile LONG64 s_lastDevCreate = 0;   // QPC of the last D3D12CreateDevice return
+void PsoDeviceCreateEnd()
+{
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    InterlockedExchange64(&s_lastDevCreate, q.QuadPart);
+    InterlockedDecrement(&s_devCreating);
+}
 static volatile LONG   s_gameCompiling = 0;        // game threads currently inside synchronous driver PSO compile
 
 // ----------------------------------------------------------------------------
@@ -686,6 +704,7 @@ static DWORD WINAPI PreloadWorker(LPVOID)
         ID3D12PipelineState* pso = NULL;
         const char* why = "";
         InterlockedIncrement(&s_preActive);
+        while (s_devCreating > 0 && !s_preStop) { InterlockedDecrement(&s_preActive); Sleep(5); InterlockedIncrement(&s_preActive); }
         LARGE_INTEGER bt0, bt1; QueryPerformanceCounter(&bt0);
         HRESULT hr = BuildFromKey(key, &pso, &why);
         QueryPerformanceCounter(&bt1);
@@ -760,6 +779,22 @@ static DWORD WINAPI PreloadStart(LPVOID)
         Sleep(100);
     }
     Sleep(PRELOAD_EXTRA_WAIT_MS);
+    // GLIDEPATH 0.7.2: Unreal makes a test device for every adapter (6 on a PC with an iGPU and several outputs)
+    // after the first device and queue already exist. A preload running then froze Metal Eden in the NVIDIA
+    // driver's shader cache at every launch (2026-12-09; the game started normally with Preload = 0), so the
+    // preload starts only once no device has been created for 3 s.
+    {
+        int waited = 0;
+        for (;;)
+        {
+            LARGE_INTEGER q; QueryPerformanceCounter(&q);
+            double quiet = (q.QuadPart - s_lastDevCreate) * 1000.0 / s_freq;
+            if (s_devCreating == 0 && quiet >= 3000.0) break;
+            if (waited >= 60000) break;
+            Sleep(50); waited += 50;
+        }
+        if (waited > 0) PLOG("SHADERS: preload waited %.1f s for the game to finish creating devices", waited / 1000.0);
+    }
     int n = s_cfg.threads > 0 ? s_cfg.threads : AutoThreads(4, 4, 4);   // 16+ threads: 4, 8: 2, 4-6: 1
     s_preTotal = (LONG)s_work.size();
     s_preRunning = n;

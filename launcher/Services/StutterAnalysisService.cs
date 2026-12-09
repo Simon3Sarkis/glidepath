@@ -18,7 +18,7 @@ public record SettingChange(string Section, string Key, string Value, string Rea
             return opt ?? (def?.Unit is { Length: > 0 } u ? $"{Value} {u}" : Value);
         }
     }
-    public string Line => $"• {Label}: {ValueText} ({Reason})";
+    public string Line => $"• {Loc.T(Label)}: {Loc.T(ValueText)} ({Loc.T(Reason)})";
 }
 
 /// <summary>Hitches that share a cause.</summary>
@@ -37,7 +37,8 @@ public class StutterGroup
 
     /// <summary>Replaces the hitch count line (frame pacing isn't counted in hitches).</summary>
     public string? CountNote { get; set; }
-    public string CountText => CountNote ?? $"{Count} {(Count == 1 ? "hitch" : "hitches")} · worst {WorstMs:F0} ms";
+    public string CountText => CountNote ?? (Count == 1 ? Loc.F("1 hitch · worst {0} ms", $"{WorstMs:F0}")
+                                                     : Loc.F("{0} hitches · worst {1} ms", Count, $"{WorstMs:F0}"));
     public string WhenText
     {
         get
@@ -45,7 +46,7 @@ public class StutterGroup
             if (Times.Count == 0) return "";
             static string T(double s) => $"{(int)s / 60}:{(int)s % 60:00}";
             double a = Times.Min(), b = Times.Max();
-            return a == b ? $"at {T(a)}" : $"between {T(a)} and {T(b)}";
+            return a == b ? Loc.F("at {0}", T(a)) : Loc.F("between {0} and {1}", T(a), T(b));
         }
     }
     public string VerdictLabel => Verdict switch
@@ -222,7 +223,7 @@ public static class StutterAnalysisService
                 memory.Changes.Add(new("Fix", "MaxHostPoolMB", "2048", "raises the upload pool limit so streaming bursts don't fall back to Windows"));
             }
             memory.VerdictText = why.Count > 0
-                ? "The fix was on, but part of these requests are kinds it leaves to the game: " + string.Join("; ", why) + "."
+                ? Loc.T("The fix was on, but part of these requests are kinds it leaves to the game: ") + string.Join("; ", why.Select(w => Loc.T(w))) + Loc.T(".")
                 : "The fix was on and already takes what it safely can. The rest are kinds of memory that have to come from the driver, so part of this stays.";
             if (memory.Changes.Count == 0) memory.Verdict = FixVerdict.CannotFix;
         }
@@ -250,7 +251,7 @@ public static class StutterAnalysisService
             if ((!ueEnabled || ueLines.Count == 0) && ueStreamingSpikes > 0)
             {
                 game.Verdict = FixVerdict.CanFix;
-                game.VerdictText = $"{ueStreamingSpikes} of these look like Unreal Engine level streaming or forced garbage collection stalls on the game thread, and Glidepath's UE streaming tweaks are currently off. Click Optimize to turn them on.";
+                game.VerdictText = $"{ueStreamingSpikes} of these look like Unreal Engine level streaming or forced garbage collection stalls on the game thread, and Glidepath's UE streaming tweaks are currently off. Click Tune for my PC on the Settings tab to turn them on.";
             }
             else
             {
@@ -279,17 +280,22 @@ public static class StutterAnalysisService
             r.Headline = loading.Count + afterLoad.Count > 0 ? "Smooth while playing: the only hitches were around loading." : "No stutters in the last session.";
         else
         {
-            r.Headline = top == null ? "" : $"Mostly: {top.Title.ToLowerInvariant()}.";
-            r.Summary = $"{gameplay} hitch{(gameplay == 1 ? "" : "es")} while playing" + (minutes >= 1 ? $" in about {minutes:F0} min" : "") +
-                        (loading.Count + afterLoad.Count > 0 ? $", plus {loading.Count + afterLoad.Count} around loading." : ".");
+            r.Headline = top == null ? "" : Loc.F("Mostly: {0}.", Loc.T(top.Title));
+            // whole sentences per count (whole sentences translate; pieces don't)
+            string mins = $"{minutes:F0}";
+            int around = loading.Count + afterLoad.Count;
+            r.Summary = (gameplay == 1
+                    ? (minutes >= 1 ? Loc.F("1 hitch while playing, in about {0} min.", mins) : Loc.T("1 hitch while playing."))
+                    : (minutes >= 1 ? Loc.F("{0} hitches while playing, in about {1} min.", gameplay, mins) : Loc.F("{0} hitches while playing.", gameplay)))
+                + (around == 0 ? "" : around == 1 ? " " + Loc.T("Plus 1 around loading.") : " " + Loc.F("Plus {0} around loading.", around));
         }
         var rec = HitchRecorderService.Read(g.BinDir, g.ExeName, Math.Max(1, int.TryParse(Get(ini, "Advanced", "HitchMs"), out int hms) ? hms : 20));
         if (rec != null) r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad)), Recorder(rec, log));
         if (pacing != null)
         {
             r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad)), pacing);
-            if (gameplay == 0) r.Headline = "No big stutters, but frames arrive unevenly.";
-            else r.Summary += " Frames also arrive unevenly between the hitches (see Uneven frame pacing).";
+            if (gameplay == 0) r.Headline = Loc.T("No big stutters, but frames arrive unevenly.");
+            else r.Summary += Loc.T(" Frames also arrive unevenly between the hitches (see Uneven frame pacing).");
         }
         // a quiet second half means the trouble was early
         int half = log.StatsWindows.Count / 2;
@@ -297,7 +303,7 @@ public static class StutterAnalysisService
         {
             int early = log.StatsWindows.Take(half).Sum(w => w.Hitches), late = log.StatsWindows.Skip(half).Sum(w => w.Hitches);
             if (early >= 10 && late <= early / 5)
-                r.Summary += $" Most came early ({early} in the first half, {late} in the second), so it settled down as you played.";
+                r.Summary += Loc.F(" Most came early ({0} in the first half, {1} in the second), so it settled down as you played.", early, late);
         }
         return r;
     }
@@ -306,8 +312,8 @@ public static class StutterAnalysisService
     static StutterGroup Recorder(HitchFindings f, LogSummary log)
     {
         static string List(IEnumerable<(string What, double Share)> xs) =>
-            string.Join(", ", xs.Where(x => x.Share >= 0.05).Take(4).Select(x => $"{x.What} {x.Share:P0}"));
-        string when = log.LogTime != default && Math.Abs((f.When - log.LogTime).TotalMinutes) > 30 ? $"an earlier session ({f.When:ddd d MMM, HH:mm})" : "the last session";
+            string.Join(Loc.T(", "), xs.Where(x => x.Share >= 0.05).Take(4).Select(x => $"{Loc.T(x.What)} {x.Share:P0}"));
+        string when = log.LogTime != default && Math.Abs((f.When - log.LogTime).TotalMinutes) > 30 ? $"an earlier session ({Loc.Date(f.When, true)})" : "the last session";
         var grp = new StutterGroup
         {
             Title = "What the game was doing in the hitches",
@@ -317,8 +323,8 @@ public static class StutterAnalysisService
             CountNote = $"{f.Hitches} hitches sampled by the hitch recorder in {when}",
         };
         var parts = new List<string>();
-        if (f.FrameThread.Count > 0) parts.Add("The thread that hands frames to the screen spent its time on: " + List(f.FrameThread) + ".");
-        if (f.Busy.Count > 0) parts.Add("The game's other threads were busiest with: " + List(f.Busy) + ".");
+        if (f.FrameThread.Count > 0) parts.Add(Loc.T("The thread that hands frames to the screen spent its time on: ") + List(f.FrameThread) + Loc.T("."));
+        if (f.Busy.Count > 0) parts.Add(Loc.T("The game's other threads were busiest with: ") + List(f.Busy) + Loc.T("."));
         grp.Explanation = string.Join(" ", parts);
 
         double Share(List<(string What, double Share)> l, string w) => l.FirstOrDefault(x => x.What == w).Share;

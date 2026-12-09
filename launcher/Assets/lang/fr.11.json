@@ -1,0 +1,12 @@
+{
+ "81e93fa515": "Découvre ce qui fait saccader ce jeu : supprime ses caches de shaders, enregistre chaque saccade et lance le jeu.",
+ "50c697e17d": "Montre ce qui fait saccader ce jeu la première fois qu'on y joue, c'est-à-dire le pire cas.\n\nLe test supprime les caches de shaders de ce jeu : l'enregistrement de Glidepath, le cache de shaders du jeu et les caches du pilote graphique et de Windows, pour ce jeu uniquement. Les autres jeux gardent les leurs, et ce jeu reconstruit ses caches pendant qu'on y joue. Il active aussi l'enregistrement détaillé des saccades, puis lance le jeu.\n\nJouez 5 à 10 minutes, dont au moins une nouvelle zone, puis fermez le jeu. L'onglet Sessions montre chaque saccade et sa cause. « Terminer le test » désactive à nouveau l'enregistrement détaillé.",
+ "6af51851e3": "Terminer le test",
+ "b2503ba0f4": "Un test de saccades est en cours depuis {0} : les caches de shaders de ce jeu ont été vidés et chaque saccade est enregistrée. Jouez, fermez le jeu, puis consultez l'onglet Sessions. « Terminer le test » désactive à nouveau l'enregistrement détaillé.",
+ "de46cb1e2e": "Montre ce qui fait saccader ce jeu la première fois qu'on y joue. Les caches de shaders de ce jeu sont supprimés (ils se reconstruisent en jouant), chaque saccade est enregistrée et le jeu se lance.",
+ "c49eef736b": "Rejouer le test de saccades de {0} ?",
+ "467f70736e": "Ces caches sont supprimés définitivement (les autres jeux gardent les leurs ; ce jeu les reconstruit pendant qu'on y joue) :",
+ "2e2d60a3b4": "Ces fichiers sont utilisés et ont été laissés tels quels ; le test fonctionne quand même :",
+ "b489e88bf6": "Le test de saccades est terminé ; l'enregistrement détaillé est à nouveau désactivé.",
+ "e8d8b98b77": "Impossible de terminer le test de saccades :"
+}

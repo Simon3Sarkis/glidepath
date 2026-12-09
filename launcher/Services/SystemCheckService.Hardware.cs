@@ -187,13 +187,15 @@ public static partial class SystemCheckService
             .Where(gr => gr.Key != "?" && !gr.Key.Equals("dwm", StringComparison.OrdinalIgnoreCase) && gr.Sum(x => x.mb) <= usedMB)
             .Select(gr => (name: gr.Key, mb: gr.Sum(x => x.mb)))
             .OrderByDescending(x => x.mb).Take(4).ToList();
-        string who = perProcess.Count > 0 ? " Most of it: " + string.Join(", ", perProcess.Select(p => $"{p.name} {(p.mb >= 1024 ? $"{p.mb / 1024:F1} GB" : $"{p.mb:F0} MB")}")) + "." : "";
+        string who = perProcess.Count > 0
+            ? Loc.T(" Most of it: ") + string.Join(", ", perProcess.Select(p => $"{p.name} {(p.mb >= 1024 ? Loc.F("{0} GB", $"{p.mb / 1024:F1}") : Loc.F("{0} MB", $"{p.mb:F0}"))}")) + "."
+            : "";
         double total = hw.VramMB;
         string status = $"{usedMB / 1024:F1} GB of {total / 1024:F0} GB in use right now";
         bool tight = total <= 8500 ? usedMB >= 1200 : total <= 12500 ? usedMB >= 2000 : usedMB >= 3500;
         const string why = "Run this check with no game open. Video memory other programs hold (browser, Discord, wallpaper apps, Windows itself) is not available to a game. Games that run short of it move data in and out of the card, which stutters.";
         return tight
-            ? new("Video memory in use before playing", status, why + who + " Close what you don't need before starting a game.", CheckState.Consider)
-            : new("Video memory in use before playing", status, why + who, CheckState.Good);
+            ? new("Video memory in use before playing", status, Loc.T(why) + who + Loc.T(" Close what you don't need before starting a game."), CheckState.Consider)
+            : new("Video memory in use before playing", status, Loc.T(why) + who, CheckState.Good);
     }
 }

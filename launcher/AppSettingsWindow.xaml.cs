@@ -24,6 +24,7 @@ public partial class AppSettingsWindow : Window
     public AppSettingsWindow(AppSettingsService settings, AppPaths paths)
     {
         InitializeComponent();
+        Loc.Attach(this);
         _settings = settings;
         _paths = paths;
         _themeAtOpen = settings.Current.Theme;
@@ -31,6 +32,10 @@ public partial class AppSettingsWindow : Window
         foreach (ComboBoxItem item in CmbTheme.Items)
             if ((string)item.Tag == settings.Current.Theme) CmbTheme.SelectedItem = item;
         if (CmbTheme.SelectedItem == null) CmbTheme.SelectedIndex = 0;
+        var langs = new List<Loc.Language> { new("auto", Loc.T("Same as Windows")) };
+        langs.AddRange(Loc.Languages);
+        CmbLanguage.ItemsSource = langs;
+        CmbLanguage.SelectedItem = langs.FirstOrDefault(l => l.Code == settings.Current.Language) ?? langs[0];
 
         TxtKey.Password = settings.Current.SteamGridDbKey;
         ChkUpdates.IsChecked = settings.Current.CheckForUpdates;
@@ -38,7 +43,7 @@ public partial class AppSettingsWindow : Window
         LstFolders.SelectionChanged += (_, _) => BtnRemoveFolder.IsEnabled = LstFolders.SelectedItem != null;
 
         var v = Assembly.GetExecutingAssembly().GetName().Version;
-        TxtVersion.Text = $"Glidepath Manager {v?.Major}.{v?.Minor}.{v?.Build}";
+        TxtVersion.Text = Loc.T($"Glidepath Manager {v?.Major}.{v?.Minor}.{v?.Build}");
         Closed += (_, _) => { if (!_saved) App.ApplyTheme(_themeAtOpen); };
     }
 
@@ -53,11 +58,11 @@ public partial class AppSettingsWindow : Window
     {
         string key = TxtKey.Password.Trim();
         TxtKeyResult.Visibility = Visibility.Visible;
-        if (key.Length == 0) { TxtKeyResult.Text = "Paste a key first."; return; }
+        if (key.Length == 0) { TxtKeyResult.Text = Loc.T("Paste a key first."); return; }
         BtnTest.IsEnabled = false;
-        TxtKeyResult.Text = "Checking…";
+        TxtKeyResult.Text = Loc.T("Checking…");
         string? problem = await CoverService.TestKeyAsync(key);
-        TxtKeyResult.Text = problem ?? "✓ The key works.";
+        TxtKeyResult.Text = Loc.T(problem ?? "✓ The key works.");
         BtnTest.IsEnabled = true;
     }
 
@@ -72,15 +77,15 @@ public partial class AppSettingsWindow : Window
     async void CheckNow_Click(object sender, RoutedEventArgs e)
     {
         BtnCheckNow.IsEnabled = false;
-        TxtCheckResult.Text = "Checking…";
+        TxtCheckResult.Text = Loc.T("Checking…");
         try
         {
             var release = await new UpdateService(_paths).CheckAsync();
             UpdateFound = release != null;
-            TxtCheckResult.Text = release == null ? $"✓ You have the newest version ({UpdateService.CurrentVersion})."
-                                                  : $"Glidepath {release.Version} is available. Close this window to update.";
+            TxtCheckResult.Text = Loc.T(release == null ? $"✓ You have the newest version ({UpdateService.CurrentVersion})."
+                                                  : $"Glidepath {release.Version} is available. Close this window to update.");
         }
-        catch (Exception ex) { TxtCheckResult.Text = "Couldn't reach GitHub: " + ex.Message; }
+        catch (Exception ex) { TxtCheckResult.Text = Loc.T("Couldn't reach GitHub: " + ex.Message); }
         BtnCheckNow.IsEnabled = true;
     }
 
@@ -101,7 +106,7 @@ public partial class AppSettingsWindow : Window
     {
         if ((sender as FrameworkElement)?.Tag is not string s) return;
         var parts = s.Split('|');
-        MessageBox.Show(this, parts.Length > 1 ? parts[1] : s, parts[0], MessageBoxButton.OK, MessageBoxImage.Information);
+        Loc.Box(this, parts.Length > 1 ? parts[1] : s, parts[0], MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     void Link_Navigate(object sender, RequestNavigateEventArgs e) { Open(e.Uri.AbsoluteUri); e.Handled = true; }
@@ -114,16 +119,22 @@ public partial class AppSettingsWindow : Window
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
 
+    /// <summary>The language was changed: the app restarts to show it.</summary>
+    public bool LanguageChanged { get; private set; }
+
     void Save_Click(object sender, RoutedEventArgs e)
     {
         _settings.Current.Theme = SelectedTheme;
+        string langBefore = _settings.Current.Language;
+        _settings.Current.Language = (CmbLanguage.SelectedItem as Loc.Language)?.Code ?? "auto";
+        LanguageChanged = Loc.Resolve(langBefore) != Loc.Resolve(_settings.Current.Language);
         _settings.Current.SteamGridDbKey = TxtKey.Password.Trim();
         _settings.Current.ExtraLibraryFolders = LstFolders.Items.Cast<string>().ToList();
         _settings.Current.CheckForUpdates = ChkUpdates.IsChecked == true;
         try { _settings.Save(); }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Couldn't save the app settings: " + ex.Message, "Glidepath", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Loc.Box(this, "Couldn't save the app settings: " + ex.Message, "Glidepath", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         _saved = true;

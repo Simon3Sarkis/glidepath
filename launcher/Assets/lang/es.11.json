@@ -1,0 +1,12 @@
+{
+ "81e93fa515": "Descubre qué hace que este juego dé tirones: borra sus cachés de shaders, registra cada tirón e inicia el juego.",
+ "50c697e17d": "Muestra qué hace que este juego dé tirones la primera vez que se juega, que es el peor caso.\n\nLa prueba borra las cachés de shaders de este juego: la grabación propia de Glidepath, la caché de shaders del juego y las cachés del controlador gráfico y de Windows, solo de este juego. Los demás juegos conservan las suyas, y este juego reconstruye sus cachés mientras se juega. También activa el registro detallado de tirones y luego inicia el juego.\n\nJuega de 5 a 10 minutos, incluida al menos una zona nueva, y cierra el juego. La pestaña Sesiones muestra cada tirón y su causa. «Terminar la prueba» vuelve a desactivar el registro detallado.",
+ "6af51851e3": "Terminar la prueba",
+ "b2503ba0f4": "Hay una prueba de tirones activa desde {0}: se vaciaron las cachés de shaders de este juego y se registra cada tirón. Juega, cierra el juego y luego mira la pestaña Sesiones. «Terminar la prueba» vuelve a desactivar el registro detallado.",
+ "de46cb1e2e": "Muestra qué hace que este juego dé tirones la primera vez que se juega. Se borran las cachés de shaders de este juego (se reconstruyen al jugar), se registra cada tirón y se inicia el juego.",
+ "c49eef736b": "¿Jugar otra vez la prueba de tirones de {0}?",
+ "467f70736e": "Estas cachés se borran definitivamente (los demás juegos conservan las suyas; este juego las reconstruye mientras se juega):",
+ "2e2d60a3b4": "Estos archivos están en uso y se dejaron como estaban; la prueba se ejecuta igualmente:",
+ "b489e88bf6": "La prueba de tirones ha terminado; el registro detallado vuelve a estar desactivado.",
+ "e8d8b98b77": "No se pudo terminar la prueba de tirones:"
+}

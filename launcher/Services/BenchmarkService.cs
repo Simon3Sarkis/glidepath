@@ -35,8 +35,8 @@ public static class BenchmarkService
 
     public static string Describe(SessionFile f, FrameStats? st)
     {
-        string day = f.Start.Date == DateTime.Today ? "Today" : f.Start.Date == DateTime.Today.AddDays(-1) ? "Yesterday" : f.Start.ToString("ddd d MMM");
-        return st != null ? $"{day} {f.Start:HH:mm} · {st.Seconds:F0} s" : $"{day} {f.Start:HH:mm}";
+        string day = f.Start.Date == DateTime.Today ? Loc.T("Today") : f.Start.Date == DateTime.Today.AddDays(-1) ? Loc.T("Yesterday") : Loc.Date(f.Start, true, false);
+        return st != null ? Loc.F("{0} {1} · {2} s", day, $"{f.Start:HH:mm}", $"{st.Seconds:F0}") : $"{day} {f.Start:HH:mm}";
     }
 
     /// <summary>The benchmark key and run length from the game's glidepath.ini.</summary>

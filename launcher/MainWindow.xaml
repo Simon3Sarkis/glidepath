@@ -10,6 +10,14 @@
     <Window.Resources>
         <!-- One setting: label + (!) on the left, its control on the right -->
         <DataTemplate x:Key="SettingRowTemplate" DataType="{x:Type m:SettingRow}">
+            <StackPanel>
+            <!-- GLIDEPATH 0.7.2: heading above the first fine-tuning setting of a group -->
+            <StackPanel Margin="0,14,0,2" Visibility="{Binding FineTuneHeader, Converter={StaticResource BoolToVis}}">
+                <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Margin="0,0,0,10"/>
+                <TextBlock Text="Fine-tuning" Style="{StaticResource SectionText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                <TextBlock Text="The defaults are right for almost everyone. Change these only when a setting above or a guide tells you to."
+                           Style="{StaticResource CaptionText}" Margin="0,2,0,0"/>
+            </StackPanel>
             <Grid Margin="0,10,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="140"/>
@@ -20,7 +28,23 @@
                         <Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="Changed, not saved yet"
                                  Fill="{DynamicResource AccentFillColorDefaultBrush}"
                                  Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}"/>
-                        <TextBlock Text="{Binding Label}" Style="{StaticResource BodyText}" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Label, Converter={StaticResource Tr}}" VerticalAlignment="Center">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Essential}" Value="True">
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Border Style="{StaticResource Pill}" Margin="8,0,0,0" Padding="6,1"
+                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                Visibility="{Binding Essential, Converter={StaticResource BoolToVis}}"
+                                ToolTip="One of the settings that matter most for this group.">
+                            <TextBlock Text="Key setting" FontSize="11" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+                        </Border>
                         <Border Style="{StaticResource Pill}" Margin="8,0,0,0" Padding="6,1"
                                 Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
                                 Visibility="{Binding Experimental, Converter={StaticResource BoolToVis}}"
@@ -31,7 +55,7 @@
                             <Button.ToolTip>
                                 <ToolTip MaxWidth="380" Placement="Right">
                                     <StackPanel>
-                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                        <TextBlock Text="{Binding Label, Converter={StaticResource Tr}}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6"/>
                                         <TextBlock Text="{Binding Info}" TextWrapping="Wrap"/>
                                         <TextBlock Text="{Binding InfoFooter}" TextWrapping="Wrap" Margin="0,8,0,0" Opacity="0.7" FontSize="11"/>
                                     </StackPanel>
@@ -39,7 +63,9 @@
                             </Button.ToolTip>
                         </Button>
                     </WrapPanel>
-                    <TextBlock Text="{Binding NumberError}" Style="{StaticResource CaptionText}" Margin="0,4,0,0"
+                    <TextBlock Text="{Binding Hint}" Style="{StaticResource CaptionText}" Margin="0,3,0,0"
+                               Visibility="{Binding HasHint, Converter={StaticResource BoolToVis}}"/>
+                    <TextBlock Text="{Binding NumberError, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="0,4,0,0"
                                Foreground="{DynamicResource SystemFillColorCriticalBrush}">
                         <TextBlock.Visibility>
                             <Binding Path="IsValid" Converter="{StaticResource InverseBoolToVis}"/>
@@ -51,7 +77,7 @@
                     <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding IsOn, Mode=TwoWay}"
                               AutomationProperties.Name="{Binding Label}"
                               Visibility="{Binding IsToggle, Converter={StaticResource BoolToVis}}"/>
-                    <ComboBox MinWidth="170" ItemsSource="{Binding Options}" DisplayMemberPath="Label"
+                    <ComboBox MinWidth="170" ItemsSource="{Binding Options}" DisplayMemberPath="Shown"
                               SelectedItem="{Binding SelectedOption, Mode=TwoWay}"
                               AutomationProperties.Name="{Binding Label}"
                               Visibility="{Binding IsChoice, Converter={StaticResource BoolToVis}}"/>
@@ -66,6 +92,7 @@
                              Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}"/>
                 </Grid>
             </Grid>
+            </StackPanel>
         </DataTemplate>
 
         <!-- A group of settings in a card -->
@@ -75,9 +102,9 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
                         <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" FontSize="18" Margin="0,0,10,0"
                                    Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                        <TextBlock Text="{Binding Title}" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Title, Converter={StaticResource Tr}}" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <TextBlock Text="{Binding Summary}" Style="{StaticResource CaptionText}" Margin="28,2,0,6"/>
+                    <TextBlock Text="{Binding Summary, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="28,2,0,6"/>
                     <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource SettingRowTemplate}" Focusable="False">
                         <ItemsControl.ItemContainerStyle>
                             <Style TargetType="ContentPresenter">
@@ -264,7 +291,7 @@
                                             <MenuItem Header="Choose cover picture…" Click="CardMenuCover_Click" Tag="{Binding}"/>
                                             <MenuItem Header="Download cover again" Click="CardMenuRefreshCover_Click" Tag="{Binding}"/>
                                             <Separator/>
-                                            <MenuItem Header="{Binding HideMenuText}" Click="CardMenuHide_Click" Tag="{Binding}"/>
+                                            <MenuItem Header="{Binding HideMenuText, Converter={StaticResource Tr}}" Click="CardMenuHide_Click" Tag="{Binding}"/>
                                         </ContextMenu>
                                     </Button.ContextMenu>
                                     <StackPanel>
@@ -301,12 +328,12 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding StatusText}" FontSize="11" FontWeight="SemiBold" Foreground="White"/>
+                                                <TextBlock Text="{Binding StatusText, Converter={StaticResource Tr}}" FontSize="11" FontWeight="SemiBold" Foreground="White"/>
                                             </Border>
                                         </Grid>
                                         <TextBlock Text="{Binding Name}" Margin="2,8,2,0" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
                                                    MaxHeight="36" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                        <TextBlock Text="{Binding CardSubText}" Margin="2,2,2,0" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding CardSubText, Converter={StaticResource Tr}}" Margin="2,2,2,0" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </Button>
                             </DataTemplate>
@@ -390,16 +417,16 @@
                                             <TextBlock x:Name="TxtInstall" Text="Install Glidepath"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button x:Name="BtnOptimize" Click="Optimize_Click" AutomationProperties.Name="Optimize" Margin="0,0,8,8" ToolTip="Sets this game's Glidepath settings for this PC and for how the last session went. Shows what changed, with Undo.">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="&#xE945;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
-                                            <TextBlock Text="Optimize"/>
-                                        </StackPanel>
-                                    </Button>
                                     <Button x:Name="BtnPlay" Click="Play_Click" Margin="0,0,8,8" MinWidth="96" ToolTip="Start the game">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE768;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
                                             <TextBlock Text="Play"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnStutterTest" Click="StutterTest_Click" Margin="0,0,8,8" ToolTip="Finds out what makes this game stutter: deletes its shader caches, records every stutter, and starts the game.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE9D9;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="TxtStutterTestBtn" Text="Stutter test"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Click="OpenFolder_Click" Margin="0,0,8,8" ToolTip="Open the game's folder in File Explorer">
@@ -443,7 +470,7 @@
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Text="&#xE7BA;" Style="{StaticResource IconText}" Margin="0,0,12,0" VerticalAlignment="Top"
                                                        Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding}" Style="{StaticResource BodyText}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
@@ -522,8 +549,8 @@
                                             </WrapPanel>
                                         </Grid>
                                     </Border>
-                                    <!-- GLIDEPATH 0.7.0: game packs (tested setups to install, import and share) -->
-                                    <Border x:Name="PackCard" Style="{StaticResource Card}" Margin="0,0,0,16" Padding="20,16">
+                                    <!-- GLIDEPATH 0.7.2: one Setup card: tested packs, ready-made setups, Tune for my PC, import/share -->
+                                    <Border x:Name="SetupCard" Style="{StaticResource Card}" Margin="0,0,0,16" Padding="20,16">
                                         <StackPanel>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
@@ -531,63 +558,52 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock Text="Game pack" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="&#xE90F;" Style="{StaticResource IconText}" FontSize="18" Margin="0,0,10,0"
+                                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                                    <TextBlock Text="Setup" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
                                                     <Button Style="{StaticResource InfoButton}" Click="Info_Click"
-                                                            Tag="Game pack|A game pack is a tested setup for one game: its Glidepath settings, a shader recipe when the game uses one, optional fixes made for that game, and the results it gave on the tester's PC.&#x0a;&#x0a;'Install this pack' puts it in the game's folder (your old settings are kept as glidepath.ini.before-pack). Then change anything you like below: the pack is only a starting point.&#x0a;&#x0a;'Share my setup' saves your own setup, recipe and results as a .gppack file. Other players load it with 'Import a pack'. Shared packs never hold DLLs or programs: optional fixes always come from the files that ship with Glidepath.|Results depend on the PC: a pack tested on a faster PC gives the same smoothness on yours, not the same frame rate."
-                                                            ToolTip="Tested setups for this game: install one, import one, or share yours."/>
+                                                            Tag="Setup|Pick where this game's settings start from:&#x0a;&#x0a;• A tested pack: settings someone tried on this game, with the results they got. It can also add small fixes made for this game.&#x0a;• A ready-made setup: settings made for this game or for its engine.&#x0a;&#x0a;'Use this setup' replaces the game's settings (the old ones are kept, so you can put them back from the ⋯ menu). 'Tune for my PC' then adjusts them to your hardware and to how your last session went.|You can change any setting below afterwards."
+                                                            ToolTip="Where this game's settings start from."/>
                                                 </StackPanel>
                                                 <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                                                    <Button Content="Import a pack…" Click="PackImport_Click" Margin="8,0,0,0"/>
-                                                    <Button x:Name="BtnPackExport" Content="Share my setup…" Click="PackExport_Click" Margin="8,0,0,0"/>
+                                                    <Button x:Name="BtnOptimize" Click="Optimize_Click" Margin="8,0,0,0" AutomationProperties.Name="Tune for my PC"
+                                                            ToolTip="Adjusts this game's settings to this PC and to how your last session went. Shows what changed, with Undo.">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="&#xE945;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                                            <TextBlock Text="Tune for my PC"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button x:Name="BtnSetupMore" Click="SetupMore_Click" Margin="8,0,0,0" ToolTip="Import, share or undo a setup" AutomationProperties.Name="More setup actions">
+                                                        <TextBlock Text="&#xE712;" Style="{StaticResource IconText}" FontSize="14"/>
+                                                        <Button.ContextMenu>
+                                                            <ContextMenu x:Name="SetupMenu">
+                                                                <MenuItem Header="Import a pack…" Click="PackImport_Click"/>
+                                                                <MenuItem x:Name="MenuPackExport" Header="Share my setup…" Click="PackExport_Click"/>
+                                                                <Separator/>
+                                                                <MenuItem x:Name="MenuPackUndo" Header="Put my old settings back" Click="PackUndo_Click"/>
+                                                                <MenuItem x:Name="MenuPackRemove" Header="Remove this pack from the list" Click="PackRemove_Click"/>
+                                                            </ContextMenu>
+                                                        </Button.ContextMenu>
+                                                    </Button>
                                                 </WrapPanel>
                                             </Grid>
-                                            <TextBlock x:Name="TxtPackIntro" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
-                                            <StackPanel x:Name="PackBody">
-                                                <WrapPanel>
-                                                    <ComboBox x:Name="CmbPack" MinWidth="320" Margin="0,0,8,8" SelectionChanged="Pack_Changed" AutomationProperties.Name="Game pack"/>
-                                                    <Button x:Name="BtnPackRemove" Content="Remove from list" Click="PackRemove_Click" Margin="0,0,8,8"
-                                                            ToolTip="Removes this imported pack from the list. Nothing in the game's folder changes."/>
-                                                </WrapPanel>
+                                            <TextBlock x:Name="TxtSetupIntro" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                                            <WrapPanel>
+                                                <ComboBox x:Name="CmbSetup" MinWidth="320" Margin="0,0,8,8" DisplayMemberPath="Label" SelectionChanged="Setup_Changed"
+                                                          AutomationProperties.Name="Setup"/>
+                                                <Button x:Name="BtnUseSetup" Style="{StaticResource AccentButtonStyle}" Content="Use this setup" Click="UseSetup_Click" Margin="0,0,8,8"/>
+                                            </WrapPanel>
+                                            <TextBlock x:Name="TxtSetupWhat" Style="{StaticResource BodyText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <StackPanel x:Name="PackBody" Margin="0,2,0,0">
                                                 <TextBlock x:Name="TxtPackTested" Style="{StaticResource BodyText}" TextWrapping="Wrap"/>
                                                 <StackPanel x:Name="PackResults" Margin="0,6,0,0"/>
                                                 <TextBlock x:Name="TxtPackNotes" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                                 <StackPanel x:Name="PackExtras" Margin="0,10,0,0"/>
-                                                <TextBlock x:Name="TxtPackWarn" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
-                                                <WrapPanel Margin="0,12,0,0">
-                                                    <Button x:Name="BtnPackInstall" Style="{StaticResource AccentButtonStyle}" Content="Install this pack" Click="PackInstall_Click" Margin="0,0,8,0"/>
-                                                    <Button x:Name="BtnPackUndo" Content="Put my old settings back" Click="PackUndo_Click"
-                                                            ToolTip="Puts back the glidepath.ini this game had before the last pack install."/>
-                                                </WrapPanel>
-                                                <TextBlock x:Name="TxtPackState" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                             </StackPanel>
+                                            <TextBlock x:Name="TxtPackWarn" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                                       Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                                            <TextBlock x:Name="TxtPackState" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                         </StackPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource Card}" Margin="0,0,0,16" Padding="20,14">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <WrapPanel VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
-                                                    <TextBlock Text="Setup" Style="{StaticResource SectionText}" VerticalAlignment="Center"/>
-                                                    <Button Style="{StaticResource InfoButton}" Click="Info_Click"
-                                                            Tag="Setup|A ready-made set of settings for this game, tested on it. 'Use this setup' replaces this game's glidepath.ini with it, so any changes you made are lost.|Recommended is the safest choice."
-                                                            ToolTip="A ready-made set of settings for this game. 'Use this setup' replaces your current settings with it."/>
-                                                </StackPanel>
-                                                <ComboBox x:Name="CmbSetup" MinWidth="240" Margin="0,4,8,4" DisplayMemberPath="Label" AutomationProperties.Name="Setup"/>
-                                                <Button x:Name="BtnUseSetup" Content="Use this setup" Click="UseSetup_Click" Margin="0,4,0,4"/>
-                                            </WrapPanel>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,4,0,4">
-                                                <TextBlock Text="Advanced" Style="{StaticResource BodyText}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                                <Button Style="{StaticResource InfoButton}" Click="Info_Click" Margin="0,0,12,0"
-                                                        Tag="Advanced settings|Shows settings for fine-tuning and testing: block sizes, thread counts and options that can cause glitches in some games.|The defaults are right for almost everyone."
-                                                        ToolTip="Shows fine-tuning and testing options. The defaults are right for almost everyone."/>
-                                                <CheckBox x:Name="ChkAdvanced" Style="{StaticResource ToggleSwitch}" Checked="Advanced_Changed" Unchecked="Advanced_Changed"
-                                                          AutomationProperties.Name="Show advanced settings"/>
-                                            </StackPanel>
-                                        </Grid>
                                     </Border>
 
                                     <Border x:Name="NotInstalledNote" Style="{StaticResource Card}" Margin="0,0,0,16"
@@ -612,7 +628,7 @@
                                                            Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
                                                 <TextBlock Text="Streaming and memory clean-up" Style="{StaticResource SectionText}" VerticalAlignment="Center"/>
                                                 <Button Style="{StaticResource InfoButton}" Click="Info_Click"
-                                                        Tag="Streaming and memory clean-up|Much of the stutter left in Unreal Engine games isn't graphics: it's the engine loading the next part of the world, or cleaning up memory it no longer needs, all in one frame.&#x0a;&#x0a;These engine settings spread that work over many frames instead. Glidepath writes them into the game's Engine.ini each time the game starts, so they stay even if the game rewrites that file. Only these lines are changed; the rest of Engine.ini is kept.&#x0a;&#x0a;“Any PC” uses no extra memory. “High-end PC” also keeps bigger memory pools for reuse; it's the setup Glidepath was tuned with and needs 12 GB of video memory or more.|Changes apply the next time you start the game. Use the Last session tab's Compare to see whether it helped."
+                                                        Tag="Streaming and memory clean-up|Much of the stutter left in Unreal Engine games isn't graphics: it's the engine loading the next part of the world, or cleaning up memory it no longer needs, all in one frame.&#x0a;&#x0a;These engine settings spread that work over many frames instead. Glidepath writes them into the game's Engine.ini each time the game starts, so they stay even if the game rewrites that file. Only these lines are changed; the rest of Engine.ini is kept.&#x0a;&#x0a;“Any PC” uses no extra memory. “High-end PC” also keeps bigger memory pools for reuse; it's the setup Glidepath was tuned with and needs 12 GB of video memory or more.|Changes apply the next time you start the game. Use Compare on the Sessions tab to see whether it helped."
                                                         ToolTip="Engine settings that spread loading and memory clean-up over many frames."/>
                                             </StackPanel>
                                             <TextBlock Style="{StaticResource CaptionText}" Margin="0,2,0,12"
@@ -653,7 +669,7 @@
                             </TabItem>
 
                             <!-- ======== LAST SESSION ======== -->
-                            <TabItem Header="Last session">
+                            <TabItem x:Name="TabSessions" Header="Sessions">
                                 <StackPanel Margin="0,16,0,0">
                                     <Grid Margin="0,0,0,12">
                                         <Grid.ColumnDefinitions>
@@ -776,9 +792,9 @@
                                                                                Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
                                                                     <StackPanel Grid.Column="1">
                                                                         <WrapPanel>
-                                                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="0,0,10,0" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                                                            <TextBlock Text="{Binding CountText}" Style="{StaticResource CaptionText}" Margin="0,1,10,0"/>
-                                                                            <TextBlock Text="{Binding WhenText}" Style="{StaticResource CaptionText}" Margin="0,1,10,0"/>
+                                                                            <TextBlock Text="{Binding Title, Converter={StaticResource Tr}}" FontWeight="SemiBold" Margin="0,0,10,0" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                                            <TextBlock Text="{Binding CountText, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="0,1,10,0"/>
+                                                                            <TextBlock Text="{Binding WhenText, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="0,1,10,0"/>
                                                                             <Border CornerRadius="4" Padding="6,1" Margin="0,0,0,0">
                                                                                 <Border.Style>
                                                                                     <Style TargetType="Border">
@@ -790,16 +806,16 @@
                                                                                         </Style.Triggers>
                                                                                     </Style>
                                                                                 </Border.Style>
-                                                                                <TextBlock Text="{Binding VerdictLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                                                <TextBlock Text="{Binding VerdictLabel, Converter={StaticResource Tr}}" FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                                                             </Border>
                                                                         </WrapPanel>
-                                                                        <TextBlock Text="{Binding Explanation}" Style="{StaticResource CaptionText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                                                                        <TextBlock Text="{Binding VerdictText}" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                                                        <TextBlock Text="{Binding Explanation, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                                        <TextBlock Text="{Binding VerdictText, Converter={StaticResource Tr}}" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                                                                    Visibility="{Binding VerdictText, Converter={StaticResource NullToCollapsed}}"/>
-                                                                        <TextBlock Text="{Binding ChangesText}" Style="{StaticResource CaptionText}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                                        <TextBlock Text="{Binding ChangesText, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" Margin="0,4,0,0" TextWrapping="Wrap"
                                                                                    Visibility="{Binding HasChanges, Converter={StaticResource BoolToVis}}"/>
                                                                     </StackPanel>
-                                                                    <Button Grid.Column="2" Content="{Binding ApplyText}" Tag="{Binding}" Click="ApplyWhy_Click" VerticalAlignment="Top" Margin="12,0,0,0"
+                                                                    <Button Grid.Column="2" Content="{Binding ApplyText, Converter={StaticResource Tr}}" Tag="{Binding}" Click="ApplyWhy_Click" VerticalAlignment="Top" Margin="12,0,0,0"
                                                                             Visibility="{Binding HasChanges, Converter={StaticResource BoolToVis}}"/>
                                                                 </Grid>
                                                             </Border>
@@ -853,10 +869,10 @@
                                                                     <ColumnDefinition Width="110"/>
                                                                     <ColumnDefinition Width="*"/>
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{Binding Metric}" Style="{StaticResource BodyText}"/>
-                                                                <TextBlock Grid.Column="1" Text="{Binding A}" Style="{StaticResource BodyText}"/>
-                                                                <TextBlock Grid.Column="2" Text="{Binding B}" Style="{StaticResource BodyText}" FontWeight="SemiBold"/>
-                                                                <TextBlock Grid.Column="3" Text="{Binding Change}" Style="{StaticResource BodyText}"
+                                                                <TextBlock Text="{Binding Metric, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding A, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                                <TextBlock Grid.Column="2" Text="{Binding B, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}" FontWeight="SemiBold"/>
+                                                                <TextBlock Grid.Column="3" Text="{Binding Change, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"
                                                                            Foreground="{Binding Better, Converter={StaticResource BetterBrush}}"/>
                                                             </Grid>
                                                         </DataTemplate>
@@ -866,7 +882,7 @@
                                                 <ItemsControl x:Name="ListDiff" Focusable="False">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
-                                                            <TextBlock Text="{Binding}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,1"/>
+                                                            <TextBlock Text="{Binding Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,1"/>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
@@ -912,22 +928,22 @@
                                                           GridLinesVisibility="None" BorderThickness="0" MaxHeight="360" CanUserResizeRows="False"
                                                           Background="Transparent" RowBackground="Transparent" Margin="8,0,8,8">
                                                     <DataGrid.Columns>
-                                                        <DataGridTextColumn Header="Time in game" Binding="{Binding Period}" Width="130"/>
-                                                        <DataGridTextColumn Header="Average FPS" Binding="{Binding Fps, StringFormat={}{0:F0}}" Width="110"/>
-                                                        <DataGridTextColumn Header="Worst frame" Binding="{Binding WorstMs, StringFormat={}{0:F0} ms}" Width="110"/>
-                                                        <DataGridTextColumn Header="Stutters" Binding="{Binding Hitches}" Width="90"/>
+                                                        <DataGridTextColumn Header="Time in game" Binding="{Binding Period}" Width="Auto" MinWidth="130"/>
+                                                        <DataGridTextColumn Header="Average FPS" Binding="{Binding Fps, StringFormat={}{0:F0}}" Width="Auto" MinWidth="110"/>
+                                                        <DataGridTextColumn Header="Worst frame" Binding="{Binding WorstMs, StringFormat={}{0:F0} ms}" Width="Auto" MinWidth="110"/>
+                                                        <DataGridTextColumn Header="Stutters" Binding="{Binding Hitches}" Width="Auto" MinWidth="90"/>
                                                         <DataGridTextColumn Header="Video memory" Binding="{Binding VramText}" Width="*" MinWidth="130"/>
                                                     </DataGrid.Columns>
                                                 </DataGrid>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
-                                </StackPanel>
-                            </TabItem>
-
-                            <!-- ======== BENCHMARKS (0.6.2) ======== -->
-                            <TabItem x:Name="TabBench" Header="Benchmarks">
-                                <StackPanel Margin="0,16,0,0">
+                                        <!-- GLIDEPATH 0.7.2: benchmarks live under the sessions -->
+                                        <StackPanel Orientation="Horizontal" Margin="0,28,0,4">
+                                            <TextBlock Text="&#xE9D2;" Style="{StaticResource IconText}" FontSize="18" Margin="0,0,10,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <TextBlock Text="Benchmarks" Style="{StaticResource SubtitleText}"/>
+                                        </StackPanel>
+                                <StackPanel x:Name="BenchSection" Margin="0,8,0,0">
                                     <Grid Margin="0,0,0,12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -971,9 +987,9 @@
                                                                 <ColumnDefinition Width="*"/>
                                                                 <ColumnDefinition Width="Auto"/>
                                                             </Grid.ColumnDefinitions>
-                                                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Click="BenchRun_Click" Content="{Binding Label}"
+                                                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Click="BenchRun_Click" Content="{Binding Label, Converter={StaticResource Tr}}"
                                                                       AutomationProperties.Name="{Binding Label}" MinHeight="28" Padding="6,0,0,0"/>
-                                                            <TextBlock Grid.Column="1" Text="{Binding Summary}" Style="{StaticResource CaptionText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding Summary, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                             <Button Grid.Column="2" Click="DeleteBenchRun_Click" Tag="{Binding}" Padding="6,2" Margin="8,0,0,0"
                                                                     ToolTip="Delete this run" AutomationProperties.Name="Delete run">
                                                                 <TextBlock Text="&#xE74D;" Style="{StaticResource IconText}" FontSize="12"/>
@@ -995,10 +1011,10 @@
                                                                 <ColumnDefinition Width="110"/>
                                                                 <ColumnDefinition Width="110"/>
                                                             </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="{Binding Metric}" Style="{StaticResource BodyText}"/>
-                                                            <TextBlock Grid.Column="1" Text="{Binding A}" Style="{StaticResource BodyText}"/>
-                                                            <TextBlock Grid.Column="2" Text="{Binding B}" Style="{StaticResource BodyText}"/>
-                                                            <TextBlock Grid.Column="3" Text="{Binding C}" Style="{StaticResource BodyText}"/>
+                                                            <TextBlock Text="{Binding Metric, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding A, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                            <TextBlock Grid.Column="2" Text="{Binding B, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                            <TextBlock Grid.Column="3" Text="{Binding C, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
                                                         </Grid>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
@@ -1007,7 +1023,7 @@
                                             <ItemsControl x:Name="ListBenchDiff" Focusable="False">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,1"/>
+                                                        <TextBlock Text="{Binding Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,1"/>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
@@ -1041,10 +1057,10 @@
                                                             <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" IsEnabled="{Binding CanToggle}" VerticalAlignment="Top"
                                                                       AutomationProperties.Name="{Binding Label}" MinWidth="0" Margin="0,0,4,0"/>
                                                             <StackPanel Grid.Column="1" Margin="0,5,12,0">
-                                                                <TextBlock Text="{Binding Label}" Style="{StaticResource BodyText}"/>
-                                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
+                                                                <TextBlock Text="{Binding Label, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}"/>
+                                                                <TextBlock Text="{Binding Detail, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
                                                             </StackPanel>
-                                                            <TextBlock Grid.Column="2" Text="{Binding Status}" Style="{StaticResource BodyText}" FontWeight="SemiBold" Margin="0,5,0,0"
+                                                            <TextBlock Grid.Column="2" Text="{Binding Status, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}" FontWeight="SemiBold" Margin="0,5,0,0"
                                                                        Foreground="{Binding Better, Converter={StaticResource BetterBrush}}"/>
                                                         </Grid>
                                                     </DataTemplate>
@@ -1059,11 +1075,31 @@
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
+                                </StackPanel>
                             </TabItem>
+
 
                             <!-- ======== SHADERS ======== -->
                             <TabItem Header="Shaders">
                                 <StackPanel Margin="0,16,0,0">
+                                    <!-- GLIDEPATH 0.7.2: stutter test (StutterTestService) -->
+                                    <Border x:Name="StutterTestCard" Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,16">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="&#xE9D9;" Style="{StaticResource IconText}" FontSize="18" Margin="0,0,10,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                                <TextBlock Text="Stutter test" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
+                                                <Button Style="{StaticResource InfoButton}" Click="Info_Click"
+                                                        Tag="Stutter test|Shows what makes this game stutter when it's played for the first time, which is the worst case.&#x0a;&#x0a;The test deletes this game's shader caches: Glidepath's own recording, the game's shader cache, and the graphics driver's and Windows' caches for this game only. Other games keep theirs, and this game rebuilds its caches as it's played. It also turns on detailed stutter recording, then starts the game.&#x0a;&#x0a;Play for 5 to 10 minutes, including at least one new area, then close the game. The Sessions tab shows every stutter and its cause. 'End the test' turns the detailed recording off again.|The first minutes stutter more than usual: that's what the test measures."
+                                                        ToolTip="Shows what makes this game stutter the first time it's played."/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="TxtStutterTest" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                                            <WrapPanel>
+                                                <Button x:Name="BtnStutterTestStart" Style="{DynamicResource AccentButtonStyle}" Content="Start a stutter test" Click="StutterTest_Click" Margin="0,0,8,8"/>
+                                                <Button x:Name="BtnStutterTestEnd" Content="End the test" Click="StutterTestEnd_Click" Margin="0,0,8,8"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
                                     <UniformGrid x:Name="ShaderStatGrid" Columns="3" Margin="-6,0,-6,10">
                                         <Border Style="{StaticResource Card}" Margin="6">
                                             <StackPanel>
@@ -1147,7 +1183,7 @@
                             </TabItem>
 
                             <!-- ======== ABOUT THIS GAME ======== -->
-                            <TabItem Header="Details">
+                            <TabItem Header="Game info">
                                 <Border Style="{StaticResource Card}" Margin="0,16,0,0" Padding="20,16">
                                     <Grid x:Name="DetailsGrid">
                                         <Grid.ColumnDefinitions>
@@ -1204,8 +1240,8 @@
                                 <DataGrid.Columns>
                                     <DataGridCheckBoxColumn Header="" Binding="{Binding SelectedForBatch, UpdateSourceTrigger=PropertyChanged}" Width="44"/>
                                     <DataGridTextColumn Header="Game" Binding="{Binding Name}" IsReadOnly="True" Width="2*" MinWidth="160"/>
-                                    <DataGridTextColumn Header="Remembered" Binding="{Binding PipelinesSizeText}" IsReadOnly="True" Width="110"/>
-                                    <DataGridTextColumn Header="Status" Binding="{Binding ShaderText}" IsReadOnly="True" Width="*" MinWidth="150"/>
+                                    <DataGridTextColumn Header="Remembered" Binding="{Binding PipelinesSizeText, Converter={StaticResource Tr}}" IsReadOnly="True" Width="110"/>
+                                    <DataGridTextColumn Header="Status" Binding="{Binding ShaderText, Converter={StaticResource Tr}}" IsReadOnly="True" Width="*" MinWidth="150"/>
                                 </DataGrid.Columns>
                             </DataGrid>
                             <TextBlock x:Name="TxtBatchEmpty" Style="{StaticResource CaptionText}" Margin="16,0,16,16" Visibility="Collapsed"
@@ -1266,13 +1302,13 @@
                                         </TextBlock>
                                         <StackPanel Grid.Column="1">
                                             <WrapPanel>
-                                                <TextBlock Text="{Binding Title}" Style="{StaticResource SectionText}" Margin="0,0,10,0"/>
-                                                <TextBlock Text="{Binding Status}" Style="{StaticResource BodyText}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                <TextBlock Text="{Binding StateText}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Title, Converter={StaticResource Tr}}" Style="{StaticResource SectionText}" Margin="0,0,10,0"/>
+                                                <TextBlock Text="{Binding Status, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <TextBlock Text="{Binding StateText, Converter={StaticResource Tr}}" Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
                                             </WrapPanel>
-                                            <TextBlock Text="{Binding Advice}" Style="{StaticResource BodyText}" Margin="0,4,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding Advice, Converter={StaticResource Tr}}" Style="{StaticResource BodyText}" Margin="0,4,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                                         </StackPanel>
-                                        <Button Grid.Column="2" Content="{Binding OpenText}" Tag="{Binding OpenTarget}" Click="OpenCheck_Click"
+                                        <Button Grid.Column="2" Content="{Binding OpenText, Converter={StaticResource Tr}}" Tag="{Binding OpenTarget}" Click="OpenCheck_Click"
                                                 VerticalAlignment="Center" Margin="12,0,0,0" Visibility="{Binding OpenTarget, Converter={StaticResource NullToCollapsed}}"/>
                                     </Grid>
                                 </Border>

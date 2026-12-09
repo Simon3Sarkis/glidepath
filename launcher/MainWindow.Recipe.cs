@@ -28,7 +28,7 @@ public partial class MainWindow
             : rec.Pipelines == 0 ? "Your recording has no shaders in it yet: play the game with Glidepath first."
             : rec.Pipelines < 500 ? $"Your recording has {rec.Pipelines:N0} pipelines so far. A recipe is most useful after a few sessions that cover different parts of the game."
             : $"Your recording has {rec.Pipelines:N0} pipelines: enough for a useful recipe.";
-        TxtRecipeMake.Text = state + " " + mine + " A recipe holds no shader code, so you can share it with other players of the same game version.";
+        TxtRecipeMake.Text = Loc.T(state + " " + mine + " A recipe holds no shader code, so you can share it with other players of the same game version.");
         BtnRecipeSave.IsEnabled = recOk;
     }
 
@@ -68,24 +68,24 @@ public partial class MainWindow
         var info = RecipeService.Read(dlg.FileName);
         if (info == null || !File.ReadAllBytes(dlg.FileName).AsSpan(0, 8).SequenceEqual("GPRCP001"u8))
         {
-            MessageBox.Show(this, "That isn't a Glidepath recipe file.", "Use a recipe", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Loc.Box(this, "That isn't a Glidepath recipe file.", "Use a recipe", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         ulong exe = RecipeService.ExeSize(g.ExePath);
         if (exe != 0 && info.ExeSize != exe)
         {
-            MessageBox.Show(this, $"This recipe was made for another version of {g.Name} (its exe was {info.ExeSize:N0} bytes, yours is {exe:N0}). " +
+            Loc.Box(this, $"This recipe was made for another version of {g.Name} (its exe was {info.ExeSize:N0} bytes, yours is {exe:N0}). " +
                                   "Glidepath wouldn't use it.", "Use a recipe", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (File.Exists(RecipePath(g)) &&
-            MessageBox.Show(this, $"Replace {g.Name}'s recipe with this one ({info.Pipelines:N0} pipelines)?", "Use a recipe",
+            Loc.Box(this, $"Replace {g.Name}'s recipe with this one ({info.Pipelines:N0} pipelines)?", "Use a recipe",
                             MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try { File.Copy(dlg.FileName, RecipePath(g), true); }
         catch (Exception ex) { ShowToast("Couldn't copy the recipe: " + ex.Message, error: true); return; }
         g.HasRecipesInstalled = true;
         if (!IniOn("Shaders", "Ahead") &&
-            MessageBox.Show(this, "Turn on 'Build shaders before the game needs them' so the recipe is used?", "Use a recipe",
+            Loc.Box(this, "Turn on 'Build shaders before the game needs them' so the recipe is used?", "Use a recipe",
                             MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes && ConfirmLeave())
         {
             _ini.Write(g, new[] { ("Shaders", "Ahead", "1") });

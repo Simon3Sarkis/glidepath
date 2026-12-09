@@ -1,0 +1,347 @@
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Documents;
+
+namespace GlidepathManager;
+
+/// <summary>
+/// GLIDEPATH 0.7.2: the app in other languages. Translations are keyed by the English text itself
+/// (Assets\lang\&lt;code&gt;.json, embedded), so the code and XAML keep plain English.
+///   • XAML text is translated as each element loads (one class handler for every FrameworkElement).
+///   • Text set from code goes through <see cref="T"/>; text built with $"..{x}.." is matched against
+///     templates ("Update to v{0}") and its pieces are translated too.
+/// Missing translations show the English text.
+/// </summary>
+public static class Loc
+{
+    public sealed record Language(string Code, string Name);
+
+    public static readonly Language[] Languages =
+    {
+        new("en", "English"),
+        new("de", "Deutsch"),
+        new("es", "Español"),
+        new("fr", "Français"),
+        new("pt-BR", "Português (Brasil)"),
+        new("ru", "Русский"),
+        new("ja", "日本語"),
+        new("ko", "한국어"),
+        new("zh-Hans", "简体中文"),
+    };
+
+    public static string Current { get; private set; } = "en";
+    public static bool IsEnglish => Current == "en";
+
+    /// <summary>The culture dates are shown in (the app's language, not only Windows').</summary>
+    public static CultureInfo Culture { get; private set; } = CultureInfo.CurrentCulture;
+
+    /// <summary>"Wednesday 9 December, 00:07" in the app's language; short = "Wed 9 Dec"; time = add the time of day.</summary>
+    public static string Date(DateTime d, bool shortForm = false, bool time = true)
+    {
+        var c = Culture;
+        string md = c.DateTimeFormat.MonthDayPattern;            // "d MMMM", "MMMM d", "M月d日", "MMMM d일"
+        if (shortForm) md = md.Replace("MMMM", "MMM");
+        string s = d.ToString(shortForm ? "ddd" : "dddd", c) + " " + d.ToString(md, c);
+        return time ? s + ", " + d.ToString(c.DateTimeFormat.ShortTimePattern, c) : s;
+    }
+
+    static Dictionary<string, string> _map = new(StringComparer.Ordinal);
+    static List<Template> _templates = new();
+    static bool _cjk;
+
+    sealed record Template(string Key, string Translation, string[] Literals, Regex Pattern, int LiteralLength);
+
+    /// <summary>"auto" or empty = the Windows display language when the app has it, else English.</summary>
+    public static string Resolve(string? setting)
+    {
+        if (!string.IsNullOrWhiteSpace(setting) && setting != "auto" && Languages.Any(l => l.Code == setting)) return setting;
+        var ui = CultureInfo.CurrentUICulture;
+        if (ui.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+            return ui.Name.Contains("Hant") || ui.Name.EndsWith("TW") || ui.Name.EndsWith("HK") ? "en" : "zh-Hans";
+        if (ui.Name.StartsWith("pt", StringComparison.OrdinalIgnoreCase)) return "pt-BR";
+        var two = ui.TwoLetterISOLanguageName;
+        return Languages.Any(l => l.Code == two) ? two : "en";
+    }
+
+    public static void Init(string? setting)
+    {
+        Current = Resolve(setting);
+        _cjk = Current is "ja" or "zh-Hans";
+        _map = new(StringComparer.Ordinal);
+        _templates = new();
+        if (Current != "en")
+        {
+            try { Load(Current); }
+            catch { _map.Clear(); }
+            try
+            {
+                var culture = CultureInfo.GetCultureInfo(Current);
+                CultureInfo.DefaultThreadCurrentUICulture = culture;
+                Thread.CurrentThread.CurrentUICulture = culture;
+            }
+            catch { }
+        }
+        // dates follow the app's language; Windows' own regional format when it's the same language
+        try
+        {
+            var lang = CultureInfo.GetCultureInfo(Current);
+            Culture = CultureInfo.CurrentCulture.TwoLetterISOLanguageName == lang.TwoLetterISOLanguageName ? CultureInfo.CurrentCulture : lang;
+        }
+        catch { Culture = CultureInfo.CurrentCulture; }
+        // texts used inside control templates (the On/Off of the switches)
+        Application.Current.Resources["Loc.On"] = T("On");
+        Application.Current.Resources["Loc.Off"] = T("Off");
+        // menus live in their own popup windows
+        EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent, new RoutedEventHandler((s, _) => { if (s is ContextMenu m) ApplyTree(m); }));
+    }
+
+    static void Load(string code)
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        var opts = new JsonSerializerOptions { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
+        // lang.en.json lists every English text; translations are keyed by Id(english) (tools\extract_strings.py)
+        var english = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var st = asm.GetManifestResourceStream("lang.en.json"))
+            if (st != null)
+                foreach (var en in JsonSerializer.Deserialize<List<string>>(st, opts) ?? new())
+                    english.TryAdd(Id(en), en);
+        void Add(Dictionary<string, string>? d)
+        {
+            if (d == null) return;
+            foreach (var (k, v) in d)
+                if (!string.IsNullOrEmpty(v)) _map[english.TryGetValue(k, out var en) ? en : k] = v;
+        }
+        // a language can be split over several files: lang.ko.1.json, lang.ko.2.json, ...
+        foreach (var name in asm.GetManifestResourceNames()
+                                .Where(n => n.StartsWith($"lang.{code}.", StringComparison.Ordinal) && n.EndsWith(".json"))
+                                .OrderBy(n => n, StringComparer.Ordinal))
+        {
+            using var st = asm.GetManifestResourceStream(name)!;
+            Add(JsonSerializer.Deserialize<Dictionary<string, string>>(st, opts));
+        }
+        // a translation file beside the exe (lang\ko.json, same format) wins: lets players fix or add translations
+        string extra = Path.Combine(AppContext.BaseDirectory, "lang", code + ".json");
+        if (File.Exists(extra))
+            Add(JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(extra), opts));
+        foreach (var (k, v) in _map)
+        {
+            if (!k.Contains('{')) continue;
+            var lits = Regex.Split(k, @"\{\d+\}");
+            if (!Regex.IsMatch(k, @"\{\d+\}")) continue;
+            int litLen = lits.Sum(l => l.Count(char.IsLetter));
+            if (litLen < 3) continue;   // "{0} {1}" would match everything
+            var sb = new StringBuilder("^");
+            var parts = Regex.Split(k, @"(\{\d+\})");
+            foreach (var p in parts)
+                sb.Append(Regex.IsMatch(p, @"^\{\d+\}$") ? "(.+?)" : Regex.Escape(p));
+            sb.Append('$');
+            _templates.Add(new Template(k, v, lits, new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)), litLen));
+        }
+        _templates = _templates.OrderByDescending(t => t.LiteralLength).ToList();
+    }
+
+    /// <summary>A text's id in the translation files: the first 10 hex digits of the SHA-1 of the English text.</summary>
+    public static string Id(string english) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(english)))[..10].ToLowerInvariant();
+
+    /// <summary>The text in the app's language (English when there's no translation).</summary>
+    public static string T(string? en) => Translate(en, 0);
+
+    /// <summary>string.Format with a translated format string ("{0} games" → "{0}개 게임").</summary>
+    public static string F(string en, params object?[] args)
+    {
+        try { return string.Format(CultureInfo.CurrentCulture, T(en), args); }
+        catch (FormatException) { return string.Format(CultureInfo.CurrentCulture, en, args); }
+    }
+
+    static readonly Regex EnglishWords = new(@"\b[a-z]{2,}\s+[a-z]{2,}\b", RegexOptions.CultureInvariant);
+
+    static string Translate(string? s, int depth)
+    {
+        if (string.IsNullOrEmpty(s) || _map.Count == 0) return s ?? "";
+        if (_map.TryGetValue(s, out var t)) return t;
+        if (depth > 3 || !s.Any(char.IsLetter)) return s;
+
+        string trimmed = s.Trim();
+        if (trimmed.Length != s.Length && trimmed.Length > 0 && _map.TryGetValue(trimmed, out t))
+            return s[..s.IndexOf(trimmed[0])] + t + s[(s.LastIndexOf(trimmed[^1]) + 1)..];
+
+        // several lines: each on its own
+        if (s.Contains('\n'))
+        {
+            var lines = s.Split('\n');
+            return string.Join("\n", lines.Select(l => Translate(l.TrimEnd('\r'), depth + 1) + (l.EndsWith('\r') ? "\r" : "")));
+        }
+        // a bullet or similar prefix
+        foreach (var prefix in new[] { "• ", "- ", "· " })
+            if (s.StartsWith(prefix) && _map.TryGetValue(s[prefix.Length..], out t)) return prefix + t;
+
+        // a sentence built with $"...{x}..."
+        foreach (var tp in _templates)
+        {
+            if (tp.Literals[0].Length > 0 && !s.StartsWith(tp.Literals[0], StringComparison.Ordinal)) continue;
+            if (tp.Literals[^1].Length > 0 && !s.EndsWith(tp.Literals[^1], StringComparison.Ordinal)) continue;
+            Match m;
+            try { m = tp.Pattern.Match(s); } catch (RegexMatchTimeoutException) { continue; }
+            if (!m.Success) continue;
+            var args = new object[m.Groups.Count - 1];
+            bool englishLeft = false;
+            for (int i = 1; i < m.Groups.Count; i++)
+            {
+                string g = m.Groups[i].Value;
+                args[i - 1] = Translate(g, depth + 1);
+                // a short pattern like "{0} and {1}" must not swallow a whole English sentence:
+                // a piece that stays untranslated and still reads as words ("is installed") means a wrong match
+                if (tp.LiteralLength < 8 && (string)args[i - 1] == g)
+                    englishLeft |= EnglishWords.IsMatch(g);
+            }
+            if (englishLeft) continue;
+            // the placeholders are numbered in English order; Groups follow the English text left to right
+            var order = Regex.Matches(tp.Key, @"\{(\d+)\}").Select(x => int.Parse(x.Groups[1].Value)).ToArray();
+            var byIndex = new object[order.Length == 0 ? 0 : order.Max() + 1];
+            for (int i = 0; i < order.Length && i < args.Length; i++) byIndex[order[i]] = args[i];
+            try { return string.Format(CultureInfo.CurrentCulture, tp.Translation, byIndex); }
+            catch (FormatException) { return s; }
+        }
+
+        // several sentences glued together
+        var sentences = Regex.Split(s, @"(?<=[.!?:)])\s+(?=[A-Z“""'(•0-9])");
+        if (sentences.Length > 1)
+        {
+            var done = new List<string>();
+            bool changed = false;
+            for (int i = 0; i < sentences.Length;)
+            {
+                // the longest run of sentences that is one text of its own ("A. B." with " C." added in code)
+                // (texts added in code are often stored with their leading space: " In Unreal Engine games…")
+                bool Find(string key, out string? tr)
+                {
+                    if (_map.TryGetValue(key, out tr) || _map.TryGetValue(" " + key, out tr)) { tr = tr.Trim(); return true; }
+                    return false;
+                }
+                int j = sentences.Length;
+                string? run = null;
+                for (; j > i + 1; j--)
+                    if (Find(string.Join(" ", sentences[i..j]), out run)) break;
+                if (run != null) { done.Add(run); changed = true; i = j; continue; }
+                // one word is a name's last part, not a sentence: "AMD Radeon(TM) Graphics" splits after "(TM)"
+                if (!sentences[i].Trim().Contains(' ')) { done.Add(sentences[i]); i++; continue; }
+                string one = Find(sentences[i], out var single) ? single! : Translate(sentences[i], depth + 1);
+                changed |= one != sentences[i];
+                done.Add(one); i++;
+            }
+            if (changed) return string.Join(_cjk ? "" : " ", done);
+        }
+        return s;
+    }
+
+    // ------------------------------------------------------------------ XAML text, translated as it loads
+
+    /// <summary>Keeps a window translated: once it loads, and again shortly after its layout changes
+    /// (a new tab, a template, items being shown). Each pass only touches texts that aren't translated yet.</summary>
+    public static void Attach(Window w)
+    {
+        if (_map.Count == 0) return;
+        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
+        timer.Tick += (_, _) => { timer.Stop(); ApplyTree(w); };
+        w.Loaded += (_, _) => ApplyTree(w);
+        w.LayoutUpdated += (_, _) => { if (!timer.IsEnabled) timer.Start(); };
+    }
+
+    /// <summary>Translates every element under <paramref name="root"/> (visual and logical children).</summary>
+    public static void ApplyTree(DependencyObject root)
+    {
+        if (_map.Count == 0) return;
+        var stack = new Stack<DependencyObject>();
+        var seen = new HashSet<DependencyObject>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var d = stack.Pop();
+            if (!seen.Add(d)) continue;
+            if (d is FrameworkElement fe)
+            {
+                Apply(fe);
+                if (fe.ContextMenu != null) stack.Push(fe.ContextMenu);
+                if (fe.ToolTip is DependencyObject tipObj) stack.Push(tipObj);
+            }
+            if (d is System.Windows.Media.Visual || d is System.Windows.Media.Media3D.Visual3D)
+            {
+                int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(d);
+                for (int i = 0; i < n; i++) stack.Push(System.Windows.Media.VisualTreeHelper.GetChild(d, i));
+            }
+            foreach (var c in LogicalTreeHelper.GetChildren(d))
+                if (c is DependencyObject dc) stack.Push(dc);
+        }
+    }
+
+    /// <summary>False for text a style or template trigger sets (overwriting it would stop the trigger).</summary>
+    static bool Settable(DependencyObject d, DependencyProperty p)
+    {
+        if (BindingOperations.IsDataBound(d, p)) return false;
+        var src = DependencyPropertyHelper.GetValueSource(d, p);
+        if (src.IsExpression) return false;
+        return src.BaseValueSource is BaseValueSource.Local or BaseValueSource.Default or BaseValueSource.ParentTemplate or BaseValueSource.Unknown;
+    }
+
+    static string? Changed(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return null;
+        var t = T(s);
+        return ReferenceEquals(t, s) || t == s ? null : t;
+    }
+
+    static bool Bound(DependencyObject d, DependencyProperty p) => BindingOperations.IsDataBound(d, p);
+
+    /// <summary>Translates one element's own text (not its children: they get their own Loaded).</summary>
+    public static void Apply(FrameworkElement fe)
+    {
+        string? t;
+        switch (fe)
+        {
+            case TextBlock tb when Settable(tb, TextBlock.TextProperty):
+                if (tb.Inlines.Count > 1)
+                {
+                    foreach (var run in tb.Inlines.OfType<Run>())
+                        if (Settable(run, Run.TextProperty) && (t = Changed(run.Text)) != null) run.Text = t;
+                }
+                else if ((t = Changed(tb.Text)) != null) tb.Text = t;
+                break;
+            case HeaderedItemsControl hi when hi.Header is string h && Settable(hi, HeaderedItemsControl.HeaderProperty):
+                if ((t = Changed(h)) != null) hi.Header = t;
+                break;
+            case HeaderedContentControl hc when hc.Header is string h2 && Settable(hc, HeaderedContentControl.HeaderProperty):
+                if ((t = Changed(h2)) != null) hc.Header = t;
+                break;
+            case ContentControl cc when cc.Content is string c && Settable(cc, ContentControl.ContentProperty):
+                if ((t = Changed(c)) != null) cc.Content = t;
+                break;
+        }
+        if (fe is Window w && Settable(w, Window.TitleProperty) && (t = Changed(w.Title)) != null) w.Title = t;
+        if (fe.ToolTip is string tip && Settable(fe, FrameworkElement.ToolTipProperty)) { if ((t = Changed(tip)) != null) fe.ToolTip = t; }
+        else if (fe.ToolTip is ToolTip tt && tt.Content is string ttc && (t = Changed(ttc)) != null) tt.Content = t;
+        // the (!) buttons carry "Title|Explanation|Footer"
+        if (fe is Button b && b.Tag is string tag && tag.Contains('|') && Settable(b, FrameworkElement.TagProperty))
+        {
+            var nt = string.Join("|", tag.Split('|').Select(T));
+            if (nt != tag) b.Tag = nt;
+        }
+        if (fe is ComboBox cb)
+            foreach (var it in cb.Items) if (it is ComboBoxItem ci && ci.Content is string cs && (t = Changed(cs)) != null) ci.Content = t;
+        if (fe is DataGrid dg)
+            foreach (var col in dg.Columns) if (col.Header is string ch && (t = Changed(ch)) != null) col.Header = t;
+        var name = System.Windows.Automation.AutomationProperties.GetName(fe);
+        if ((t = Changed(name)) != null) System.Windows.Automation.AutomationProperties.SetName(fe, t);
+    }
+
+    /// <summary>A message box with the text and title translated.</summary>
+    public static MessageBoxResult Box(Window owner, string text, string title, MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage icon = MessageBoxImage.None) =>
+        MessageBox.Show(owner, T(text), T(title), buttons, icon);
+}

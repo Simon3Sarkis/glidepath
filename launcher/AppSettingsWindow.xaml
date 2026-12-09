@@ -32,6 +32,22 @@
                     </Grid>
                 </Border>
 
+                <!-- GLIDEPATH 0.7.2: language -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="Language" Style="{StaticResource SectionText}"/>
+                            <TextBlock Text="The app's language. The app restarts to switch." Style="{StaticResource CaptionText}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <ComboBox x:Name="CmbLanguage" Grid.Column="1" MinWidth="160" VerticalAlignment="Center" DisplayMemberPath="Name"
+                                  AutomationProperties.Name="Language"/>
+                    </Grid>
+                </Border>
+
                 <!-- Cover art -->
                 <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>

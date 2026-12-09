@@ -1,0 +1,12 @@
+{
+ "81e93fa515": "Descobre o que faz este jogo travar: apaga os caches de shaders dele, registra cada travada e inicia o jogo.",
+ "50c697e17d": "Mostra o que faz este jogo travar na primeira vez que é jogado, que é o pior caso.\n\nO teste apaga os caches de shaders deste jogo: a gravação do próprio Glidepath, o cache de shaders do jogo e os caches do driver de vídeo e do Windows, só deste jogo. Os outros jogos mantêm os seus, e este jogo reconstrói os caches enquanto é jogado. Ele também liga o registro detalhado de travadas e depois inicia o jogo.\n\nJogue de 5 a 10 minutos, incluindo pelo menos uma área nova, e feche o jogo. A aba Sessões mostra cada travada e a causa. \"Encerrar o teste\" desliga o registro detalhado de novo.",
+ "6af51851e3": "Encerrar o teste",
+ "b2503ba0f4": "Há um teste de travadas ativo desde {0}: os caches de shaders deste jogo foram limpos e cada travada é registrada. Jogue, feche o jogo e depois veja a aba Sessões. \"Encerrar o teste\" desliga o registro detalhado de novo.",
+ "de46cb1e2e": "Mostra o que faz este jogo travar na primeira vez que é jogado. Os caches de shaders deste jogo são apagados (eles se reconstroem enquanto você joga), cada travada é registrada e o jogo inicia.",
+ "c49eef736b": "Jogar o teste de travadas de {0} de novo?",
+ "467f70736e": "Estes caches são apagados de vez (os outros jogos mantêm os seus; este jogo os reconstrói enquanto é jogado):",
+ "2e2d60a3b4": "Estes arquivos estão em uso e ficaram como estavam; o teste roda mesmo assim:",
+ "b489e88bf6": "O teste de travadas terminou; o registro detalhado está desligado de novo.",
+ "e8d8b98b77": "Não foi possível encerrar o teste de travadas:"
+}

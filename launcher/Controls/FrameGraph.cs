@@ -114,7 +114,7 @@ public class FrameGraph : FrameworkElement
         for (double m = 0; m <= total / 60.0 + 1e-9; m += stepMin)
         {
             double x = X(m * 60);
-            var ft = Txt(m == 0 ? "0" : $"{m:0.#} min");
+            var ft = Txt(m == 0 ? "0" : Loc.F("{0} min", $"{m:0.#}"));
             dc.DrawText(ft, new Point(Math.Min(x - ft.Width / 2, w - ft.Width), top + ph + 4));
         }
 

@@ -132,7 +132,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.1";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.7.2";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -1641,6 +1641,7 @@ void LoaderConsoleDump();   // mono.cpp: B1CSharpLoader's console text into our 
 void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**));   // gpudiag.cpp: [Diagnostics] GpuListOps
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);   // asbatch.cpp: [Fix] BatchAccelBuilds
 void LevelStreamInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // levelstream.cpp (0.6.9)
+void PreloadInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // preload.cpp (0.7.2)
 void GpuDiagSubmitScope(int d);                       // GLIDEPATH 0.6.9: gpudiag.cpp, [Diagnostics] DriverCallLog scopes
 void GpuDiagRtPsoScope(int d);
 void GpuDiagExpectBytes(UINT64 b);
@@ -1691,6 +1692,8 @@ void    PsoSetLog(void (*fn)(const char*, ...));
 void    PsoInit(const char* ini, const char* dir);
 void    PsoDeviceReady(ID3D12Device* dev, PFN_CPS oCPS, PFN_CRS oCRS);
 void    PsoGameQueueReady();
+void    PsoDeviceCreateBegin();   // pso.cpp (0.7.2): no preload build overlaps a device creation
+void    PsoDeviceCreateEnd();
 HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** pp, PFN_CPS orig);
 HRESULT PsoCreateRootSignature(ID3D12Device* d, UINT node, const void* blob, SIZE_T len, REFIID riid, void** pp, PFN_CRS orig);
 bool    PsoIsProxy(const void* p);
@@ -1724,12 +1727,77 @@ static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
 {
     double ms = Ms(Now() - t0);
     if (ms < 30.0 || g_cfg.logging < 2) return;
-    static volatile LONG n; if (InterlockedIncrement(&n) > 200) return;
+    static volatile LONG n; if (InterlockedIncrement(&n) > 2000) return;   // 0.7.2: was 200 (Metal Eden's cold start alone filled it)
     char name[64] = ""; PWSTR w = NULL;
     if (p_GetThreadDescription && SUCCEEDED(p_GetThreadDescription(GetCurrentThread(), &w)) && w)
     { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
-    if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes);
-    else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms);
+    // 0.7.2: "ended at" is the hitch log's clock (HITCH .. at N ms), so slow builds line up with hitches
+    double at = Ms(Now() - g_qpc0);
+    if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes | ended at %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes, at);
+    else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | ended at %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, at);
+}
+
+// GLIDEPATH 0.7.2: every pipeline build of 2 ms or more (start, end, thread, background or not) in a ring, and the
+// builds still running in a small table, so each hitch report can say which builds overlapped the frame and how
+// soon before the frame ended the nearest one finished. A frame that ends right after a background build ends is
+// the engine waiting for that build (Unreal's "Waited for PSO creation"), which a stand-in could cover.
+struct GpPsoSpan { LONGLONG t0, t1; DWORD tid; char kind; bool background; };
+static const int PSO_SPANS = 8192, PSO_LIVE = 128;
+static GpPsoSpan g_psoSpans[PSO_SPANS];
+static volatile LONG64 g_psoSpanN;
+static volatile LONG g_psoLiveTid[PSO_LIVE];
+static volatile LONG64 g_psoLiveT0[PSO_LIVE];
+static volatile LONG g_psoLiveInfo[PSO_LIVE];   // kind | background << 8
+struct PsoTrack
+{
+    LONGLONG t0; int slot = -1; char kind; bool bg;
+    PsoTrack(LONGLONG t, char k) : t0(t), kind(k)
+    {
+        bg = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL;
+        DWORD tid = GetCurrentThreadId();
+        for (int n = 0, i = (int)((tid >> 2) % PSO_LIVE); n < PSO_LIVE; ++n, i = (i + 1) % PSO_LIVE)
+            if (InterlockedCompareExchange(&g_psoLiveTid[i], (LONG)tid, 0) == 0)
+            {
+                g_psoLiveInfo[i] = (LONG)(BYTE)k | (bg ? 0x100 : 0);
+                InterlockedExchange64(&g_psoLiveT0[i], t);
+                slot = i; break;
+            }
+    }
+    ~PsoTrack()
+    {
+        LONGLONG t1 = Now();
+        if (slot >= 0) { InterlockedExchange64(&g_psoLiveT0[slot], 0); InterlockedExchange(&g_psoLiveTid[slot], 0); }
+        if (t1 - t0 < g_qpcFreq / 500) return;   // under 2 ms
+        LONG64 n = InterlockedIncrement64(&g_psoSpanN) - 1;
+        GpPsoSpan& s = g_psoSpans[n % PSO_SPANS];
+        s.t1 = 0; s.tid = GetCurrentThreadId(); s.kind = kind; s.background = bg; s.t0 = t0;
+        InterlockedExchange64(&s.t1, t1);   // written last: a reader skips a span whose t1 is 0 or before t0
+        static volatile LONG told;
+        if (!InterlockedExchange(&told, 1))
+            Log("SHADERS: build timing on - first build of 2 ms or more took %.1f ms (%s thread); hitch reports list the builds that overlap each frame",
+                Ms(t1 - t0), bg ? "a background" : "a normal-priority");
+    }
+};
+// sampler.cpp: the builds that overlap [from, to] - finished ones, then the ones still running (t1 = 0)
+int GpPsoSpansIn(LONGLONG from, LONGLONG to, GpPsoSpan* out, int max)
+{
+    int got = 0;
+    LONG64 last = g_psoSpanN, first = last > PSO_SPANS ? last - PSO_SPANS : 0;
+    for (LONG64 i = last - 1; i >= first && got < max; --i)
+    {
+        GpPsoSpan s = g_psoSpans[i % PSO_SPANS];
+        if (!s.t1 || s.t1 < s.t0) continue;
+        if (s.t1 < from) { if (s.t1 < from - g_qpcFreq * 10) break; continue; }   // spans end in about the order they're written
+        if (s.t0 > to) continue;
+        out[got++] = s;
+    }
+    for (int i = 0; i < PSO_LIVE && got < max; ++i)
+    {
+        DWORD tid = (DWORD)g_psoLiveTid[i]; LONGLONG t0 = g_psoLiveT0[i]; LONG info = g_psoLiveInfo[i];
+        if (!tid || !t0 || t0 > to || to - t0 < g_qpcFreq / 500) continue;
+        out[got++] = { t0, 0, tid, (char)(info & 0xFF), (info & 0x100) != 0 };
+    }
+    return got;
 }
 // GLIDEPATH 0.6.9: a ray tracing pipeline (state object) - timed per frame for HITCH lines. Unreal makes most
 // on its below-normal Background Workers (no frame waits); one made on a normal-priority thread for 30 ms or
@@ -1787,6 +1855,7 @@ static bool ClassicCalls()
 static HRESULT STDMETHODCALLTYPE h_CGPS(ID3D12Device* d, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** pp)
 {
     LONGLONG t0 = Now();
+    PsoTrack trk(t0, 'G');   // 0.7.2: for the hitch reports
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1830,6 +1899,7 @@ static HRESULT STDMETHODCALLTYPE h_CGPS(ID3D12Device* d, const D3D12_GRAPHICS_PI
 static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** pp)
 {
     LONGLONG t0 = Now();
+    PsoTrack trk(t0, 'C');   // 0.7.2: for the hitch reports
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1856,6 +1926,7 @@ static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIP
 static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** pp)
 {
     LONGLONG t0 = Now();
+    PsoTrack trk(t0, 'S');   // 0.7.2: for the hitch reports
     HRESULT hr = PsoCreateStream(d, desc, riid, pp, o_CPS);   // GLIDEPATH: recorded, or served from the preload
     PsoDone(t0);
     PsoSlow(t0, "CreatePipelineState", desc ? desc->SizeInBytes : 0);
@@ -1876,6 +1947,7 @@ static HRESULT STDMETHODCALLTYPE h_CSO(ID3D12Device* d, const D3D12_STATE_OBJECT
 {
     SplitPinRtWorker();
     LONGLONG t0 = Now();
+    PsoTrack trk(t0, 'R');   // 0.7.2: for the hitch reports
     GpuDiagRtPsoScope(+1);
     HRESULT hr = o_CSO(d, desc, riid, pp);
     GpuDiagRtPsoScope(-1);
@@ -1887,6 +1959,7 @@ static HRESULT STDMETHODCALLTYPE h_ATSO(ID3D12Device* d, const D3D12_STATE_OBJEC
 {
     SplitPinRtWorker();
     LONGLONG t0 = Now();
+    PsoTrack trk(t0, 'R');   // 0.7.2: for the hitch reports
     GpuDiagRtPsoScope(+1);
     HRESULT hr = o_ATSO(d, desc, parent, riid, pp);
     GpuDiagRtPsoScope(-1);
@@ -4202,6 +4275,7 @@ static void NoteDisplay(IDXGISwapChain* sc)
 // The Present watchdog (QueueStatsThread): frames reach the mod through these two hooks; some logs stop counting
 // them while the game keeps drawing (Q5/Q6). Counted here, with who called Present last.
 static volatile LONG g_presentCalls = 0, g_submitsAll = 0;
+LONG GpSubmits() { return g_submitsAll; }   // GLIDEPATH 0.7.2: preload.cpp waits until the game renders
 static void* volatile g_lastPresentCaller = NULL;
 static HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
@@ -6438,7 +6512,9 @@ static HRESULT CreateDeviceBody(PFN_D3D12CreateDevice orig, const char* how, IUn
         EnableDred();   // before the device: DRED settings apply to devices made after them
         if (g_cfg.debugLayer && !g_ptd.on) PtEnableDebugLayer();
     }
+    PsoDeviceCreateBegin();
     HRESULT hr = orig(adapter, fl, riid, pp);
+    PsoDeviceCreateEnd();
     if (FAILED(hr) && pp && g_ptd.on && !g_devicePatched) PoolTestDebugFailed(hr);
     if (SUCCEEDED(hr) && pp && *pp && !g_devicePatched)
     {
@@ -7666,6 +7742,7 @@ static DWORD WINAPI InitThread(LPVOID)
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
+        { char pd[MAX_PATH]; strncpy_s(pd, sizeof(pd), g_files.iniPath, _TRUNCATE); char* sl = strrchr(pd, '\\'); if (sl) *sl = 0; PreloadInit(g_files.iniPath, pd, Log); }   // GLIDEPATH 0.7.2: [Preload] Learn, Keep, Preload
         if (prefetchHooks)   // GLIDEPATH 0.6.2: [Prefetch] notes what the game reads
         {
             HookExport("ntdll.dll", "NtReadFile", (void*)h_NtReadFile, (void**)&o_NtReadFile, "file reads (NtReadFile, for [Prefetch])");

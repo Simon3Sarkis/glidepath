@@ -1,0 +1,12 @@
+{
+ "81e93fa515": "Findet heraus, was dieses Spiel ruckeln lässt: löscht seine Shader-Caches, zeichnet jedes Ruckeln auf und startet das Spiel.",
+ "50c697e17d": "Zeigt, was dieses Spiel beim ersten Spielen ruckeln lässt – der schlimmste Fall.\n\nDer Test löscht die Shader-Caches dieses Spiels: Glidepaths eigene Aufzeichnung, den Shader-Cache des Spiels und die Caches des Grafiktreibers und von Windows, nur für dieses Spiel. Andere Spiele behalten ihre, und dieses Spiel baut seine Caches beim Spielen neu auf. Außerdem schaltet er die genaue Ruckel-Aufzeichnung ein und startet dann das Spiel.\n\nSpiele 5 bis 10 Minuten, mindestens ein neues Gebiet eingeschlossen, und schließe dann das Spiel. Der Tab „Sitzungen“ zeigt jedes Ruckeln und seine Ursache. „Test beenden“ schaltet die genaue Aufzeichnung wieder aus.",
+ "6af51851e3": "Test beenden",
+ "b2503ba0f4": "Seit {0} läuft ein Ruckeltest: Die Shader-Caches dieses Spiels wurden geleert und jedes Ruckeln wird aufgezeichnet. Spiele, schließe das Spiel und sieh dir dann den Tab „Sitzungen“ an. „Test beenden“ schaltet die genaue Aufzeichnung wieder aus.",
+ "de46cb1e2e": "Zeigt, was dieses Spiel beim ersten Spielen ruckeln lässt. Die Shader-Caches dieses Spiels werden gelöscht (sie bauen sich beim Spielen neu auf), jedes Ruckeln wird aufgezeichnet und das Spiel startet.",
+ "c49eef736b": "Den Ruckeltest von {0} noch einmal spielen?",
+ "467f70736e": "Diese Caches werden endgültig gelöscht (andere Spiele behalten ihre; dieses Spiel baut sie beim Spielen neu auf):",
+ "2e2d60a3b4": "Diese Dateien werden gerade benutzt und blieben unverändert; der Test läuft trotzdem:",
+ "b489e88bf6": "Der Ruckeltest ist beendet; die genaue Aufzeichnung ist wieder aus.",
+ "e8d8b98b77": "Der Ruckeltest ließ sich nicht beenden:"
+}

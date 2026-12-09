@@ -93,7 +93,7 @@ public static class AutoTuneService
         else if (fixOn && vramGb > 0 && vramGb <= 8 && Get("Fix", "BlockMB") == "128")
             Try("Smaller memory blocks (64 MB)", "Less memory sits reserved but unused on cards with 8 GB or less.", ("Fix", "BlockMB", "64"));
 
-        if (fixOn) Try("Faster texture uploads", "The copy queue the game streams textures on runs at high priority.", ("Fix", "RaiseCopyQueue", "1"));
+        if (fixOn) Try("Load textures faster", "The copy queue the game streams textures on runs at high priority.", ("Fix", "RaiseCopyQueue", "1"));
         Try("High priority for the game's drawing", "The game's main graphics queue runs at high priority.", ("Advanced", "RaiseDirectQueue", "1"));
         if (ue && Get("Shaders", "Record") != "0")
             Try("Build shaders ahead", "Shaders the game will need are built on spare CPU cores before it asks.", ("Shaders", "Ahead", "1"));

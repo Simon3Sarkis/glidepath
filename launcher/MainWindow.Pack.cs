@@ -14,48 +14,115 @@ public partial class MainWindow
     PackService Packs => _packService ??= new PackService(_paths);
     bool _packFilling;
 
-    void RefreshPackCard(string? selectDir = null)
+    // GLIDEPATH 0.7.2: one Setup list: tested/shared packs first, then the ready-made setups
+    sealed record SetupChoice(string Label, GamePack? Pack, ProfileVariant? Variant);
+    List<ProfileVariant> _variants = new();
+    ProfileVariant? _defaultVariant;
+    string _setupGameId = "";
+    ProfileVariant? SelectedVariant => (CmbSetup.SelectedItem as SetupChoice)?.Variant ?? _defaultVariant;
+    GamePack? SelectedPack => (CmbSetup.SelectedItem as SetupChoice)?.Pack;
+
+    void RefreshSetupCard(string? selectDir = null)
     {
         var g = _game!;
-        var list = Packs.PacksFor(g);
-        string? keep = selectDir ?? (CmbPack.SelectedItem as GamePack)?.Dir;
+        bool sameGame = _setupGameId == g.Id;
+        _setupGameId = g.Id;
+        var keep = sameGame ? CmbSetup.SelectedItem as SetupChoice : null;
+        var items = new List<SetupChoice>();
+        foreach (var p in Packs.PacksFor(g))
+            items.Add(new(p.BuiltIn ? Loc.F("Tested pack: {0}", p.Title) : Loc.F("Shared pack: {0}", p.Title), p, null));
+        foreach (var v in _variants)
+            items.Add(new(Loc.F("Ready-made: {0}", Loc.T(v.Label)), null, v));
+        var rec = Packs.Record(g);
         _packFilling = true;
-        CmbPack.ItemsSource = list;
-        CmbPack.SelectedItem = list.FirstOrDefault(p => p.Dir == keep) ?? list.FirstOrDefault();
+        CmbSetup.ItemsSource = items;
+        CmbSetup.SelectedItem =
+            (selectDir != null ? items.FirstOrDefault(i => i.Pack?.Dir == selectDir) : null)
+            ?? (keep?.Pack != null ? items.FirstOrDefault(i => i.Pack?.Dir == keep.Pack.Dir) : null)
+            ?? (keep?.Variant != null ? items.FirstOrDefault(i => i.Variant?.File == keep.Variant.File) : null)
+            ?? (rec != null ? items.FirstOrDefault(i => i.Pack != null && i.Pack.Title == rec.Title) : null)
+            ?? items.FirstOrDefault(i => i.Pack?.BuiltIn == true)
+            ?? items.FirstOrDefault(i => i.Variant == _defaultVariant)
+            ?? items.FirstOrDefault();
         _packFilling = false;
-        TxtPackIntro.Text = list.Count == 0
-            ? "There's no tested pack for this game yet. If someone shared one (a .gppack file), import it. Once your own setup runs well, share it with 'Share my setup'."
-            : "A tested setup for this game: settings, optional fixes and the results it gave. Install it, then change anything you like below.";
-        PackBody.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        BtnPackExport.IsEnabled = File.Exists(IniService.IniPath(g));
-        BtnPackExport.ToolTip = BtnPackExport.IsEnabled ? "Save your setup, recipe and results as a .gppack file to share."
-                                                        : "Install Glidepath in this game first.";
-        ShowPackDetails();
+        TxtSetupIntro.Text = Loc.T("Choose where this game's settings start from, then change anything you like below.");
+        ShowSetupDetails();
     }
 
-    void Pack_Changed(object sender, SelectionChangedEventArgs e) { if (!_packFilling && _game != null) ShowPackDetails(); }
+    void Setup_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_packFilling || _game == null) return;
+        ShowSetupDetails();
+        // before Glidepath is installed, the settings below preview the chosen ready-made setup
+        if (!_game.IsInstalled && SelectedPack == null && !_rows.Any(r => r.IsDirty)) LoadSettings();
+    }
+
+    void SetupMore_Click(object sender, RoutedEventArgs e)
+    {
+        SetupMenu.PlacementTarget = BtnSetupMore;
+        SetupMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        SetupMenu.IsOpen = true;
+    }
+
+    void ShowSetupDetails()
+    {
+        var g = _game;
+        if (g == null || CmbSetup.SelectedItem is not SetupChoice c) return;
+        string ini = IniService.IniPath(g);
+        BtnUseSetup.Content = Loc.T(g.IsInstalled ? "Use this setup" : "Install Glidepath with this setup");
+        MenuPackExport.IsEnabled = File.Exists(ini);
+        MenuPackExport.ToolTip = Loc.T(MenuPackExport.IsEnabled ? Loc.T("Save your setup, recipe and results as a .gppack file to share.")
+                                                          : Loc.T("Install Glidepath in this game first."));
+        MenuPackRemove.Visibility = c.Pack is { BuiltIn: false } ? Visibility.Visible : Visibility.Collapsed;
+        MenuPackUndo.Visibility = File.Exists(ini + ".before-pack") ? Visibility.Visible : Visibility.Collapsed;
+        var rec = Packs.Record(g);
+        TxtPackState.Text = Loc.T(rec == null ? "" : Loc.F("Last pack installed here: “{0}”, {1}.", rec.Title, rec.InstalledUtc.ToLocalTime().ToString("d MMM yyyy")));
+        TxtPackState.Visibility = rec == null ? Visibility.Collapsed : Visibility.Visible;
+        if (c.Pack != null)
+        {
+            PackBody.Visibility = Visibility.Visible;
+            TxtSetupWhat.Visibility = Visibility.Collapsed;
+            ShowPackDetails();
+        }
+        else
+        {
+            PackBody.Visibility = Visibility.Collapsed;
+            TxtPackWarn.Visibility = Visibility.Collapsed;
+            TxtSetupWhat.Visibility = Visibility.Visible;
+            TxtSetupWhat.Text = Loc.T(g.Spec?.Variants.Count > 0
+                ? Loc.F("Settings made for {0}.", g.Name)
+                : Loc.T("General settings for games like this one. There's no tested setup for this game yet; once yours runs well, you can share it from the ⋯ menu."));
+        }
+    }
 
     void ShowPackDetails()
     {
         var g = _game;
-        if (g == null || CmbPack.SelectedItem is not GamePack p) return;
+        if (g == null || SelectedPack is not GamePack p) return;
 
-        string by = p.BuiltIn ? "Tested by the Glidepath author" : string.IsNullOrWhiteSpace(p.Author) ? "Shared by a player" : $"Shared by {p.Author}";
         var t = p.TestedOn;
         var parts = t == null ? new List<string>() : new[]
         {
-            t.Cpu, t.Gpu, string.IsNullOrWhiteSpace(t.Driver) ? "" : $"driver {t.Driver}", t.RamGB is int ram ? $"{ram} GB RAM" : "", t.Resolution,
+            t.Cpu, t.Gpu, string.IsNullOrWhiteSpace(t.Driver) ? "" : Loc.F("driver {0}", t.Driver), t.RamGB is int ram ? Loc.F("{0} GB RAM", ram) : "", t.Resolution,
         }.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-        string when = p.Created.Length == 0 ? "" : $" Made {p.Created}" + (p.GlidepathVersion.Length > 0 ? $" with Glidepath {p.GlidepathVersion}." : ".");
-        TxtPackTested.Text = by + (parts.Count > 0 ? " on " + string.Join(", ", parts) : "") + "." + when;
+        string on = string.Join(", ", parts);
+        // whole sentences per case, so every language can order them its own way
+        string by = p.BuiltIn
+            ? (on.Length > 0 ? Loc.F("Tested by the Glidepath author on {0}.", on) : Loc.T("Tested by the Glidepath author."))
+            : string.IsNullOrWhiteSpace(p.Author)
+                ? (on.Length > 0 ? Loc.F("Shared by a player, tested on {0}.", on) : Loc.T("Shared by a player."))
+                : (on.Length > 0 ? Loc.F("Shared by {0}, tested on {1}.", p.Author, on) : Loc.F("Shared by {0}.", p.Author));
+        string when = p.Created.Length == 0 ? ""
+            : " " + (p.GlidepathVersion.Length > 0 ? Loc.F("Made {0} with Glidepath {1}.", p.Created, p.GlidepathVersion) : Loc.F("Made {0}.", p.Created));
+        TxtPackTested.Text = by + when;
 
         PackResults.Children.Clear();
         foreach (var r in p.Results)
-            PackResults.Children.Add(new TextBlock { Text = ResultLine(r), Style = (Style)FindResource("BodyText"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            PackResults.Children.Add(new TextBlock { Text = Loc.T(ResultLine(r)), Style = (Style)FindResource("BodyText"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
         if (p.Results.Count == 0)
-            PackResults.Children.Add(new TextBlock { Text = "No measured results in this pack.", Style = (Style)FindResource("CaptionText") });
+            PackResults.Children.Add(new TextBlock { Text = Loc.T("No measured results in this pack."), Style = (Style)FindResource("CaptionText") });
 
-        TxtPackNotes.Text = p.Notes;
+        TxtPackNotes.Text = Loc.T(p.Notes);
         TxtPackNotes.Visibility = p.Notes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         PackExtras.Children.Clear();
@@ -67,14 +134,14 @@ public partial class MainWindow
             bool present = Packs.ExtraPresent(g, def);
             var cb = new CheckBox
             {
-                Content = def.Label + (present ? " (installed)" : ""),
+                Content = Loc.T(def.Label + (present ? " (installed)" : "")),
                 IsChecked = present || ex.Recommended,
                 Tag = def.Id,
                 Margin = new Thickness(0, 4, 0, 0),
             };
             PackExtras.Children.Add(cb);
             if (def.Info.Length > 0)
-                PackExtras.Children.Add(new TextBlock { Text = def.Info, Style = (Style)FindResource("CaptionText"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(28, 2, 0, 4) });
+                PackExtras.Children.Add(new TextBlock { Text = Loc.T(def.Info), Style = (Style)FindResource("CaptionText"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(28, 2, 0, 4) });
         }
         PackExtras.Visibility = PackExtras.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -82,15 +149,9 @@ public partial class MainWindow
         if (PackService.OtherGameVersion(p, g))
             warn.Add("This pack was made with another version of the game. Its settings still apply; a shader recipe in it won't be used.");
         if (!g.IsInstalled) warn.Add("Glidepath isn't installed in this game yet: installing the pack installs it too.");
-        TxtPackWarn.Text = string.Join(" ", warn);
+        TxtPackWarn.Text = Loc.T(string.Join(" ", warn));
         TxtPackWarn.Visibility = warn.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        BtnPackInstall.Content = g.IsInstalled ? "Install this pack" : "Install Glidepath with this pack";
-        BtnPackRemove.Visibility = p.BuiltIn ? Visibility.Collapsed : Visibility.Visible;
-        BtnPackUndo.Visibility = File.Exists(IniService.IniPath(g) + ".before-pack") ? Visibility.Visible : Visibility.Collapsed;
-        var rec = Packs.Record(g);
-        TxtPackState.Text = rec == null ? "" : $"Last pack installed here: “{rec.Title}”, {rec.InstalledUtc.ToLocalTime():d MMM yyyy}.";
-        TxtPackState.Visibility = rec == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     static string ResultLine(PackResult r)
@@ -107,7 +168,7 @@ public partial class MainWindow
     void PackInstall_Click(object sender, RoutedEventArgs e)
     {
         var g = _game;
-        if (g == null || CmbPack.SelectedItem is not GamePack p) return;
+        if (g == null || SelectedPack is not GamePack p) return;
         if (!ConfirmLeave()) return;
         var boxes = PackExtras.Children.OfType<CheckBox>().ToList();
         var ids = boxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
@@ -119,7 +180,7 @@ public partial class MainWindow
         if (!string.IsNullOrEmpty(p.Recipe)) what.Add("• its shader recipe");
         foreach (var c in boxes.Where(c => c.IsChecked == true)) what.Add("• " + ((string)c.Content).Replace(" (installed)", ""));
         if (p.Data.Count > 0) what.Add("• the lists its fixes learned in the tester's play, added to yours");
-        if (MessageBox.Show(this, $"Install “{p.Title}” in {g.Name}?\n\nThis puts in:\n" + string.Join("\n", what) +
+        if (Loc.Box(this, $"Install “{p.Title}” in {g.Name}?\n\nThis puts in:\n" + string.Join("\n", what) +
                                   "\n\nClose the game first if it's running.", "Install a game pack", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
         try
@@ -129,7 +190,7 @@ public partial class MainWindow
             ShowGame(g, askToSave: false);
             RefreshLibraryHeader();
             if (res.Warnings.Count > 0)
-                MessageBox.Show(this, $"“{p.Title}” is installed, with these notes:\n\n" + string.Join("\n\n", res.Warnings), "Install a game pack",
+                Loc.Box(this, $"“{p.Title}” is installed, with these notes:\n\n" + string.Join("\n\n", res.Warnings), "Install a game pack",
                                 MessageBoxButton.OK, MessageBoxImage.Information);
             else ShowToast($"“{p.Title}” installed: " + string.Join(", ", res.Done) + ".");
         }
@@ -150,7 +211,7 @@ public partial class MainWindow
         if (g == null) return;
         string ini = IniService.IniPath(g), old = ini + ".before-pack";
         if (!File.Exists(old)) return;
-        if (MessageBox.Show(this, $"Put back the settings {g.Name} had before the last pack install?\n\nChanges made since then are lost. Fixes the pack added stay in place.",
+        if (Loc.Box(this, $"Put back the settings {g.Name} had before the last setup change?\n\nChanges made since then are lost. Fixes a pack added stay in place.",
                             "Put my old settings back", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try
         {
@@ -171,8 +232,8 @@ public partial class MainWindow
         try
         {
             var p = Packs.Import(dlg.FileName, g);
-            RefreshPackCard(p.Dir);
-            ShowToast($"Imported “{p.Title}”. Look it over, then press 'Install this pack'.");
+            RefreshSetupCard(p.Dir);
+            ShowToast($"Imported “{p.Title}”. Look it over, then press 'Use this setup'.");
         }
         catch (InvalidDataException ex) { ShowError("That pack can't be used: " + ex.Message); }
         catch (Exception ex) { ShowError("Couldn't import the pack: " + ex.Message); }
@@ -180,12 +241,12 @@ public partial class MainWindow
 
     void PackRemove_Click(object sender, RoutedEventArgs e)
     {
-        if (_game == null || CmbPack.SelectedItem is not GamePack p || p.BuiltIn) return;
-        if (MessageBox.Show(this, $"Remove “{p.Title}” from the list?\n\nNothing in the game's folder changes.", "Remove a pack",
+        if (_game == null || SelectedPack is not GamePack p || p.BuiltIn) return;
+        if (Loc.Box(this, $"Remove “{p.Title}” from the list?\n\nNothing in the game's folder changes.", "Remove a pack",
                             MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try { Packs.DeleteImported(p); }
         catch (Exception ex) { ShowError("Couldn't remove the pack: " + ex.Message); }
-        RefreshPackCard();
+        RefreshSetupCard();
     }
 
     void PackExport_Click(object sender, RoutedEventArgs e)

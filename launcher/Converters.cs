@@ -30,3 +30,11 @@ public class NullToCollapsedConverter : IValueConverter
         value == null || value is string { Length: 0 } ? Visibility.Collapsed : Visibility.Visible;
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
+
+/// <summary>GLIDEPATH 0.7.2: bound text in the app's language (Loc).</summary>
+public class TrConverter : System.Windows.Data.IValueConverter
+{
+    public object? Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
+        value is string s ? Loc.T(s) : value;
+    public object? ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) => value;
+}

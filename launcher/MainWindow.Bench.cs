@@ -49,8 +49,8 @@ public partial class MainWindow
         if (_benchHooked) return;
         _benchHooked = true;
         // back from the game: a new run may be there
-        Activated += (_, _) => { if (_game != null && GameTabs.SelectedItem == TabBench) RefreshBench(); };
-        GameTabs.SelectionChanged += (s, e) => { if (e.OriginalSource == GameTabs && GameTabs.SelectedItem == TabBench && _game != null) RefreshBench(); };
+        Activated += (_, _) => { if (_game != null && GameTabs.SelectedItem == TabSessions) RefreshBench(); };
+        GameTabs.SelectionChanged += (s, e) => { if (e.OriginalSource == GameTabs && GameTabs.SelectedItem == TabSessions && _game != null) RefreshBench(); };
     }
 
     void RefreshBench_Click(object sender, RoutedEventArgs e) { RefreshBench(); ShowToast("Benchmark runs read again."); }
@@ -69,11 +69,11 @@ public partial class MainWindow
         var g = _game;
         var (key, sec) = BenchmarkService.Settings(g);
         string run = sec > 0 ? $"a {sec}-second benchmark run (press it again to end it early)" : "a benchmark run, and again to end it";
-        TxtBenchHow.Text = $"In the game, press {key} to start {run}. A chime plays when it starts and when it's saved.";
-        TxtNoBench.Text = g.IsInstalled
+        TxtBenchHow.Text = Loc.T($"In the game, press {key} to start {run}. A chime plays when it starts and when it's saved.");
+        TxtNoBench.Text = Loc.T(g.IsInstalled
             ? $"Start the game, go to a part you can play the same way each time (a route, a fight, a busy area) and press {key}. " +
               "Play until the second chime. Change a setting, restart the game and do the same again: the runs show up here side by side."
-            : "Install Glidepath in this game first. Then press the benchmark key in the game to record runs.";
+            : "Install Glidepath in this game first. Then press the benchmark key in the game to record runs.");
 
         int stutterMs = StutterLimit();
         var files = BenchmarkService.List(g);
@@ -117,7 +117,7 @@ public partial class MainWindow
     void DeleteBenchRun_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.Tag is not BenchRunItem item) return;
-        if (MessageBox.Show(this, $"Delete the run from {item.Label}?", "Delete run", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        if (Loc.Box(this, $"Delete the run from {item.Label}?", "Delete run", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         BenchmarkService.Delete(item.File);
         _benchRuns.Remove(item);
         RefreshBench();
@@ -152,7 +152,7 @@ public partial class MainWindow
         }
         ListBenchDiff.ItemsSource = diff;
         TxtBenchDiffTitle.Visibility = diff.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TxtBenchVerdict.Text = BenchVerdict(sel.Select(r => r.Stats!).ToList());
+        TxtBenchVerdict.Text = Loc.T(BenchVerdict(sel.Select(r => r.Stats!).ToList()));
     }
 
     static string BenchVerdict(List<FrameStats> s)
@@ -224,14 +224,14 @@ public partial class MainWindow
         string Changes(TuneStep s) => string.Join(", ", s.Changes.Select(c =>
         {
             var def = SettingCatalog.Find(c.Section, c.Key);
-            string v = def?.Kind == SettingKind.Toggle ? (c.Value == "0" ? "off" : "on")
-                     : def?.Options?.FirstOrDefault(o => o.Value.Equals(c.Value, StringComparison.OrdinalIgnoreCase))?.Label ?? c.Value;
-            return $"{def?.Label ?? c.Key}: {v}";
+            string v = def?.Kind == SettingKind.Toggle ? Loc.T(c.Value == "0" ? "off" : "on")
+                     : def?.Options?.FirstOrDefault(o => o.Value.Equals(c.Value, StringComparison.OrdinalIgnoreCase))?.Label is string l ? Loc.T(l) : c.Value;
+            return $"{(def != null ? Loc.T(def.Label) : c.Key)}: {v}";
         }));
         ListTune.ItemsSource = steps.Select((s, i) => new TuneRow
         {
             Step = s,
-            Detail = s.Why + "  (" + Changes(s) + ")" + (s.Note.Length > 0 ? "\n" + s.Note : ""),
+            Detail = Loc.T(s.Why) + "  (" + Changes(s) + ")" + (s.Note.Length > 0 ? "\n" + Loc.T(s.Note) : ""),
             Status = s.Result == "kept" ? "Kept" : s.Result == "undone" ? "Put back" : state != null && !state.Done && i == state.Index ? "Testing now" : !s.Selected ? "Skipped" : "",
             Better = Better(s),
             CanToggle = state == null || (!state.Done && i > state.Index),
@@ -243,20 +243,20 @@ public partial class MainWindow
         TuneNow.Visibility = state != null ? Visibility.Visible : Visibility.Collapsed;
         if (state == null)
         {
-            TxtTuneIntro.Text = steps.Count == 0
+            TxtTuneIntro.Text = Loc.T(steps.Count == 0
                 ? "Nothing left to try: the settings auto-tune tests are already on in this game."
                 : $"Tries the settings below one at a time, with a benchmark run ({key}) for each, and keeps what makes the game measurably smoother. " +
-                  $"That's {total + 1} runs: one with your settings as they are, then one per setting. Untick any you don't want tried.";
+                  $"That's {total + 1} runs: one with your settings as they are, then one per setting. Untick any you don't want tried.");
         }
         else if (state.Done)
         {
             int kept = state.Steps.Count(s => s.Result == "kept");
             string Pct(double a, double b) => b > 0 ? $"{(a - b) / b * 100:+0;-0;0}%" : "";
             TxtTuneIntro.Text = "";
-            TxtTuneStep.Text = kept == 0 ? "Auto-tune finished: nothing measurably helped, so your settings are as they were."
-                                         : $"Auto-tune finished: kept {kept} of {state.Steps.Count(s => s.Result != "")} changes.";
-            TxtTuneDo.Text = kept == 0 ? "" : $"Against your settings at the start: 1% low {Pct(state.BestLow1, state.BaseLow1)}, 0.1% low {Pct(state.BestLow01, state.BaseLow01)}, " +
-                                              $"average {Pct(state.BestAvg, state.BaseAvg)}. The kept settings are saved; you can change them in Settings.";
+            TxtTuneStep.Text = Loc.T(kept == 0 ? "Auto-tune finished: nothing measurably helped, so your settings are as they were."
+                                         : $"Auto-tune finished: kept {kept} of {state.Steps.Count(s => s.Result != "")} changes.");
+            TxtTuneDo.Text = Loc.T(kept == 0 ? "" : $"Against your settings at the start: 1% low {Pct(state.BestLow1, state.BaseLow1)}, 0.1% low {Pct(state.BestLow01, state.BaseLow01)}, " +
+                                              $"average {Pct(state.BestAvg, state.BaseAvg)}. The kept settings are saved; you can change them in Settings.");
         }
         else
         {
@@ -265,23 +265,23 @@ public partial class MainWindow
             string how = $"Close the game if it's running, start it, go to the part you tested before and press {key}. Play until the second chime, then come back here.";
             if (state.Index < 0)
             {
-                TxtTuneStep.Text = $"Step 1 of {total + 1}: a run with your settings as they are";
-                TxtTuneDo.Text = $"Start the game, go to a part you can play the same way each time and press {key}. Play until the second chime, then come back here. " +
-                                 "Do the same stretch for every step after this.";
+                TxtTuneStep.Text = Loc.T($"Step 1 of {total + 1}: a run with your settings as they are");
+                TxtTuneDo.Text = Loc.T($"Start the game, go to a part you can play the same way each time and press {key}. Play until the second chime, then come back here. " +
+                                 "Do the same stretch for every step after this.");
             }
             else
             {
                 var cur = state.Current!;
-                TxtTuneStep.Text = $"Step {stepNo} of {total + 1}: trying “{cur.Label}”";
-                TxtTuneDo.Text = $"Changed in glidepath.ini: {Changes(cur)}. " + how;
+                TxtTuneStep.Text = Loc.T($"Step {stepNo} of {total + 1}: trying “{cur.Label}”");
+                TxtTuneDo.Text = Loc.T($"Changed in glidepath.ini: {Changes(cur)}. " + how);
             }
         }
-        if (note.Length > 0) TxtTuneDo.Text = note + "\n\n" + TxtTuneDo.Text;
+        if (note.Length > 0) TxtTuneDo.Text = Loc.T(note + "\n\n" + TxtTuneDo.Text);
 
         bool installed = g.IsInstalled;
         BtnTuneStart.Visibility = state == null ? Visibility.Visible : Visibility.Collapsed;
         BtnTuneStart.IsEnabled = installed && total > 0;
-        BtnTuneStart.ToolTip = installed ? null : "Install Glidepath in this game first.";
+        BtnTuneStart.ToolTip = Loc.T(installed ? null : "Install Glidepath in this game first.");
         BtnTuneKeep.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         BtnTuneUndo.Visibility = state != null && (active || state.Steps.Any(s => s.Result == "kept")) ? Visibility.Visible : Visibility.Collapsed;
         BtnTuneClear.Visibility = state?.Done == true ? Visibility.Visible : Visibility.Collapsed;
@@ -301,7 +301,7 @@ public partial class MainWindow
         if (_game == null) return;
         var state = AutoTuneService.Load(_game);
         if (state == null) return;
-        if (undoAll && MessageBox.Show(this, "Put every setting auto-tune changed back as it was?", "Undo auto-tune",
+        if (undoAll && Loc.Box(this, "Put every setting auto-tune changed back as it was?", "Undo auto-tune",
                                        MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         var writes = AutoTuneService.Stop(state, undoAll);
         if (writes.Count > 0) { _ini.Write(_game, writes); LoadSettings(); }
