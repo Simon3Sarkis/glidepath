@@ -63,6 +63,8 @@ struct Mod
     char name[64];
     char path[MAX_PATH];
     std::unordered_map<DWORD, std::string>* exports;   // function RVA -> exported name (built on first use)
+    LONG aliveReport;   // GLIDEPATH 0.7.2: the report that last checked the module is still loaded (+1; 0 = never)
+    bool alive;
 };
 static std::vector<Mod> s_mods;   // sorted by base; only the sampler thread touches it
 
@@ -156,6 +158,8 @@ static int     s_topSelf = 8, s_topStack = 24;   // [Diagnostics] TopSelf / TopS
 static int     s_busyStacks = 0;   // GLIDEPATH 0.7.0: [Diagnostics] BusyStacks - per thread, where its working (not waiting) samples are
 static int     s_waitStacks = 0;   // GLIDEPATH 0.6.9: [Diagnostics] WaitStacks - per thread, the N most frequent full stacks of its waiting samples
 static int     s_timeline = 0;     // GLIDEPATH 0.6.9: [Diagnostics] Timeline - one state character per sample and thread, in time order
+static char    s_whileThread[64], s_whileSite[128];   // GLIDEPATH 0.7.2: [Diagnostics] While = Thread:function
+static char    s_hot[8][96]; static int s_nHot;       // GLIDEPATH 0.7.2: [Diagnostics] HotSpots = function,...
 
 // Walks the paused thread's stack into `out`. No locks, no allocation.
 static int Walk(CONTEXT* c, UINT64* out)
@@ -442,12 +446,71 @@ static bool ExportEntry(UINT64 base, DWORD i, DWORD& count, DWORD& rva, const ch
     __except (EXCEPTION_EXECUTE_HANDLER) { count = 0; return false; }
 }
 
+// GLIDEPATH 0.7.2: a module's .pdata and export table are read in place, and a DLL the game
+// unloaded since the last module scan (every 2 s) leaves them pointing at freed memory. Reports
+// name samples up to ~3 s old, so they met such modules. The __try guards are not enough: The
+// Witcher 3's crash reporter treats ANY first-chance access violation as a crash (it wrote a dump
+// and ended the game twice, 2026-12-08, on reads these guards would have handled). So a report
+// first asks Windows whether the module is still mapped (no exception possible) and leaves an
+// unloaded module's addresses unnamed.
+static bool ModAlive(Mod& m)
+{
+    if (m.aliveReport == s_reports + 1) return m.alive;
+    MEMORY_BASIC_INFORMATION mb;
+    m.alive = VirtualQuery((void*)m.base, &mb, sizeof(mb)) == sizeof(mb)
+              && mb.State == MEM_COMMIT && mb.Type == MEM_IMAGE && (UINT64)mb.AllocationBase == m.base;
+    m.aliveReport = s_reports + 1;
+    return m.alive;
+}
+
+static bool FuncBeginGuarded(const Mod& m, UINT64 pc, DWORD& begin)
+{
+    __try
+    {
+        const RUNTIME_FUNCTION* f = FuncOf(m, pc);
+        if (!f) return false;
+        begin = f->BeginAddress;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 static void ReadExports(Mod& m)
 {
     m.exports = new std::unordered_map<DWORD, std::string>();
     DWORD count = 1, rva = 0; const char* name = NULL;
     for (DWORD i = 0; i < count && i < 20000; ++i)
         if (ExportEntry(m.base, i, count, rva, name)) (*m.exports)[rva] = name;
+}
+
+// GLIDEPATH 0.7.2: HotSpots - "module+0xRVA" (a function as the reports name it) to the address range of that
+// function chunk, so each sample is checked with two compares
+static bool FuncRangeGuarded(const Mod& m, UINT64 pc, DWORD& begin, DWORD& end)
+{
+    __try
+    {
+        const RUNTIME_FUNCTION* f = FuncOf(m, pc);
+        if (!f) return false;
+        begin = f->BeginAddress; end = f->EndAddress;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool HotRange(const char* site, UINT64& lo, UINT64& hi)
+{
+    const char* plus = strstr(site, "+0x");
+    if (!plus) return false;
+    std::string mod(site, plus - site);
+    UINT64 rva = _strtoui64(plus + 3, NULL, 16);
+    for (auto& m : s_mods)
+    {
+        if (_stricmp(m.name, mod.c_str()) != 0 || !ModAlive(m)) continue;
+        DWORD b, e;
+        if (!FuncRangeGuarded(m, m.base + rva, b, e)) return false;
+        lo = m.base + b; hi = m.base + e;
+        return true;
+    }
+    return false;
 }
 
 static std::string Where(UINT64 pc, bool function)
@@ -457,7 +520,8 @@ static std::string Where(UINT64 pc, bool function)
     if (mi < 0) { _snprintf_s(b, sizeof(b), _TRUNCATE, "?+0x%llX", (unsigned long long)pc); return b; }
     Mod& m = s_mods[mi];
     UINT64 at = pc;
-    if (function) { const RUNTIME_FUNCTION* f = FuncOf(m, pc); if (f) at = m.base + f->BeginAddress; }
+    if (function && !ModAlive(m)) function = false;   // unloaded since the last scan: raw address only
+    if (function) { DWORD begin; if (FuncBeginGuarded(m, pc, begin)) at = m.base + begin; }
     if (function)
     {
         if (!m.exports) ReadExports(m);
@@ -639,6 +703,151 @@ static void Report(const Request& r)
                 fprintf(f, "    busy x%d: %s\n", v[i].second, v[i].first.c_str());
         }
     }
+    // GLIDEPATH 0.7.2: While = Thread:function - what the other sampled threads were doing at the moments the named
+    // thread had that function (named as the reports name it, e.g. witcher3.exe+0x1D05CCE) on its stack. First the
+    // function's callers on that thread (return addresses), then for each other thread (threads named stem+number,
+    // three or more, counted together as stem*) its samples taken within half a sample period of such a moment,
+    // grouped: "[wait]" or what is on top, the top function when it is the game's, and up to 6 game frames under it.
+    // Names who a waiting thread is really waiting for. Measurement only.
+    if (s_whileSite[0])
+    {
+        std::vector<LONGLONG> at; std::vector<std::pair<LONGLONG, DWORD>> atTid;
+        std::unordered_map<std::string, int> callers; int wtotal = 0;
+        // GLIDEPATH 0.7.2: the thread may be a group (stem*), and the site an address range of the sample's top frame
+        // (module+0xLO-0xHI: e.g. a spin loop inside a big function)
+        size_t tlen = strlen(s_whileThread);
+        bool tStem = tlen && s_whileThread[tlen - 1] == '*';
+        UINT64 rLo = 0, rHi = 0;
+        {
+            const char* plus = strstr(s_whileSite, "+0x");
+            const char* dash = plus ? strchr(plus + 3, '-') : NULL;
+            if (dash)
+            {
+                std::string mod(s_whileSite, plus - s_whileSite);
+                for (auto& m : s_mods)
+                    if (_stricmp(m.name, mod.c_str()) == 0)
+                    {
+                        rLo = m.base + _strtoui64(plus + 3, NULL, 16);
+                        const char* h = dash + 1; if (h[0] == '0' && (h[1] == 'x' || h[1] == 'X')) h += 2;
+                        rHi = m.base + _strtoui64(h, NULL, 16);
+                        break;
+                    }
+            }
+        }
+        for (LONG64 i = first; i < last; ++i)
+        {
+            const Sample& s = s_ring[i % RING];
+            if (s.qpc < from || s.qpc > to || !s.n) continue;
+            auto nm = s_names2.find(s.tid);
+            if (nm == s_names2.end()) continue;
+            if (tStem ? _strnicmp(nm->second.c_str(), s_whileThread, tlen - 1) != 0 : _stricmp(nm->second.c_str(), s_whileThread) != 0) continue;
+            ++wtotal;
+            if (rHi)
+            {
+                if (s.pc[0] >= rLo && s.pc[0] < rHi)
+                {
+                    atTid.push_back({ s.qpc, s.tid });
+                    callers[s.n > 1 ? Where(s.pc[1], false) : std::string("?")]++;
+                }
+                continue;
+            }
+            for (int k = 0; k < s.n; ++k)
+                if (Where(s.pc[k], true) == s_whileSite)
+                {
+                    atTid.push_back({ s.qpc, s.tid });
+                    callers[k + 1 < s.n ? Where(s.pc[k + 1], false) : std::string("?")]++;
+                    break;
+                }
+        }
+        std::sort(atTid.begin(), atTid.end());
+        for (auto& x : atTid) at.push_back(x.first);
+        fprintf(f, "  while %s in %s: %d of its %d samples\n", s_whileThread, s_whileSite, (int)at.size(), wtotal);
+        {
+            std::vector<std::pair<std::string, int>> v(callers.begin(), callers.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+            for (size_t i = 0; i < v.size() && i < 4; ++i) fprintf(f, "    called from %s x%d\n", v[i].first.c_str(), v[i].second);
+        }
+        if (!at.empty())
+        {
+            LONGLONG half = s_freq / (s_hz > 0 ? s_hz : 1000) / 2;
+            auto stem = [](const std::string& n) { size_t e = n.size(); while (e && n[e - 1] >= '0' && n[e - 1] <= '9') --e; return n.substr(0, e); };
+            std::unordered_map<std::string, int> stems;
+            for (DWORD tid : tids) { auto nm = s_names2.find(tid); if (nm != s_names2.end()) stems[stem(nm->second)]++; }
+            std::vector<std::string> order;
+            std::unordered_map<std::string, std::unordered_map<std::string, int>> groups;
+            std::unordered_map<std::string, int> counts;
+            for (LONG64 i = first; i < last; ++i)
+            {
+                const Sample& s = s_ring[i % RING];
+                if (s.qpc < from || s.qpc > to || !s.n) continue;
+                auto it = std::lower_bound(at.begin(), at.end(), s.qpc - half);
+                bool nearOther = false;   // a moment of a waiting thread other than this one
+                for (size_t j = it - at.begin(); j < at.size() && at[j] <= s.qpc + half; ++j)
+                    if (atTid[j].second != s.tid) { nearOther = true; break; }
+                if (!nearOther) continue;
+                auto nm = s_names2.find(s.tid);
+                std::string who = nm != s_names2.end() ? nm->second : "thread";
+                if (stems[stem(who)] >= 3) who = stem(who) + "*";
+                if (!counts.count(who)) order.push_back(who);
+                counts[who]++;
+                std::string leaf = Where(s.pc[0], true);
+                char c = StateChar(s.pc[0]);
+                std::string key;
+                int mi = ModOf(s.pc[0]);
+                if (IsWaitLeaf(leaf)) key = c == 'g' ? "[wait GPU]" : "[wait]";
+                else if (c == 'x') key = "[game] " + leaf;
+                else { key = "["; key += c; key += ' '; key += mi >= 0 ? s_mods[mi].name : "?"; key += "]"; }
+                int got = 0;
+                for (int k = 1; k < s.n && got < 6; ++k)
+                {
+                    int m = ModOf(s.pc[k]);
+                    if (m < 0 || !strstr(s_mods[m].name, ".exe")) continue;
+                    key += " < "; key += Where(s.pc[k], true); ++got;
+                }
+                groups[who][key]++;
+            }
+            for (auto& who : order)
+            {
+                fprintf(f, "    meanwhile %s: %d samples\n", who.c_str(), counts[who]);
+                std::vector<std::pair<std::string, int>> v(groups[who].begin(), groups[who].end());
+                std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+                for (size_t i = 0; i < v.size() && i < 10; ++i) fprintf(f, "      x%d: %s\n", v[i].second, v[i].first.c_str());
+            }
+        }
+    }
+    // GLIDEPATH 0.7.2: HotSpots = function,function... - where inside each function the time goes: every sample (any
+    // sampled thread) with the function on its stack is counted at the exact address it was at in that function -
+    // "self" where the function itself was running, "call" at the call instruction's return address when a callee
+    // was. Big functions report as one line elsewhere; this splits them into loops and calls. Measurement only.
+    for (int h = 0; h < s_nHot; ++h)
+    {
+        std::unordered_map<std::string, int> selfAt, callAt; int n = 0;
+        UINT64 lo = 0, hi = 0;
+        if (!HotRange(s_hot[h], lo, hi)) { fprintf(f, "  hotspots in %s: not found\n", s_hot[h]); continue; }
+        for (LONG64 i = first; i < last; ++i)
+        {
+            const Sample& s = s_ring[i % RING];
+            if (s.qpc < from || s.qpc > to || !s.n) continue;
+            for (int k = 0; k < s.n; ++k)
+                if (s.pc[k] >= lo && s.pc[k] < hi)
+                {
+                    ++n;
+                    (k == 0 ? selfAt : callAt)[Where(s.pc[k], false)]++;
+                    break;
+                }
+        }
+        int nSelf = 0; for (auto& e : selfAt) nSelf += e.second;
+        fprintf(f, "  hotspots in %s: %d samples, %d self\n", s_hot[h], n, nSelf);
+        auto list = [&](std::unordered_map<std::string, int>& m, const char* label) {
+            std::vector<std::pair<std::string, int>> v(m.begin(), m.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+            fprintf(f, "    %s:", label);
+            for (size_t i = 0; i < v.size() && i < 24; ++i) fprintf(f, " %s x%d", v[i].first.c_str(), v[i].second);
+            fprintf(f, "\n");
+        };
+        list(selfAt, "self at");
+        list(callAt, "call at");
+    }
     // GLIDEPATH 0.6.9: Timeline = 1 - every thread's samples in time order, one character each, so the lines can
     // be read side by side: '.' waiting (a wait call on top), 'g' waiting for the GPU (WaitForSynchronizationObject),
     // 'd' in the graphics driver, 'm' in D3D12Core, 'k' in another system DLL, 'x' in the game's code, 'o' elsewhere.
@@ -725,7 +934,9 @@ static DWORD WINAPI SamplerThread(LPVOID)
         static LONGLONG lastTest = 0;
         if (s_testEverySec && q.QuadPart - lastTest > s_freq * s_testEverySec)
         {
-            if (lastTest) Report({ q.QuadPart, s_freq / 5, 0.0 });   // the last 200 ms
+            // GLIDEPATH 0.7.2: the whole time since the last timer report (was the last 200 ms), so
+            // TestReportEverySec works as a CPU profile of ordinary frames; the ring keeps ~3-4 s
+            if (lastTest) Report({ q.QuadPart, q.QuadPart - lastTest, 0.0 });
             lastTest = q.QuadPart;
         }
         while (s_reqTail != s_reqHead)
@@ -764,6 +975,22 @@ void SamplerInit(const char* ini, const char* dir)
     s_testEverySec = GetPrivateProfileIntA("Diagnostics", "TestReportEverySec", 0, ini);
     GetPrivateProfileStringA("Diagnostics", "Threads", "GameThread,RenderThread,RHIThread", s_names, sizeof(s_names), ini);
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_freq = f.QuadPart;
+    {
+        char w[200] = {};
+        GetPrivateProfileStringA("Diagnostics", "While", "", w, sizeof(w), ini);
+        char* colon = strchr(w, ':');
+        if (colon && colon[1])
+        {
+            *colon = 0;
+            strncpy_s(s_whileThread, sizeof(s_whileThread), w, _TRUNCATE);
+            strncpy_s(s_whileSite, sizeof(s_whileSite), colon + 1, _TRUNCATE);
+            for (char* p = s_whileSite; *p; ++p) if (*p == ' ') { *p = 0; break; }
+        }
+        char hs[800] = {}; char* ctx = NULL;
+        GetPrivateProfileStringA("Diagnostics", "HotSpots", "", hs, sizeof(hs), ini);
+        for (char* t = strtok_s(hs, ", ", &ctx); t && s_nHot < 8; t = strtok_s(NULL, ", ", &ctx))
+            strncpy_s(s_hot[s_nHot++], sizeof(s_hot[0]), t, _TRUNCATE);
+    }
     {
         char list[256]; strncpy_s(list, sizeof(list), s_names, _TRUNCATE);
         char* ctx = NULL;

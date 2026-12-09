@@ -61,6 +61,7 @@ static Pad   s_fed;                        // last state given to the game (pack
 
 // per-second status for the runner
 static volatile LONG s_frames, s_creates, s_worstUs;
+long W3RtTakeJobs();   // w3rt.cpp (GLIDEPATH 0.7.2): Witcher 3 RT data jobs since the last call (0 elsewhere)
 static volatile LONG s_secFrames, s_secCreates, s_secWorstUs, s_secNo;
 
 typedef DWORD (WINAPI* PFN_GetState)(DWORD, PadState*);
@@ -236,8 +237,8 @@ static DWORD WINAPI InputThread(LPVOID)
             FILE* f = NULL;
             if (fopen_s(&f, tmp, "w") == 0 && f)
             {
-                fprintf(f, "sec=%ld frames=%ld worst_ms=%.1f creates=%ld replay=%s recording=%ld\n", no, fr, wu / 1000.0, cr,
-                        s_playing ? "playing" : s_done ? "done" : "idle", s_recording);
+                fprintf(f, "sec=%ld frames=%ld worst_ms=%.1f creates=%ld replay=%s recording=%ld rt=%ld\n", no, fr, wu / 1000.0, cr,
+                        s_playing ? "playing" : s_done ? "done" : "idle", s_recording, W3RtTakeJobs());
                 fclose(f);
                 MoveFileExA(tmp, s_statusPath, MOVEFILE_REPLACE_EXISTING);
             }

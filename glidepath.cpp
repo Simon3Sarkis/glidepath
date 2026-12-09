@@ -1602,6 +1602,7 @@ static PFN_ENQ  o_Enqueue;
 // GLIDEPATH: the hitch recorder (sampler.cpp; [Diagnostics] HitchRecorder, off by default)
 void SamplerSetLog(void (*fn)(const char*, ...));
 void SamplerInit(const char* ini, const char* dir);
+void ExcLogInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // GLIDEPATH 0.7.2: excelog.cpp
 void SamplerOnHitch(LONGLONG frameEnd, LONGLONG frameTicks, double atMs);
 void SamplerNoteFrameThread();
 // GLIDEPATH 0.6: timer resolution, AutoCap's refresh rate, the session recorder (pacing.cpp)
@@ -1630,6 +1631,9 @@ void PrefetchNoteClose(HANDLE h);
 void DisplayCacheInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // displaycache.cpp (0.6.8)
 void DisplayCacheStatsLog();
 void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // deviceio.cpp (0.6.8)
+void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // functimer.cpp (0.7.2)
+void W3RtInit(const char* ini, const char* dir, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3rt.cpp (0.7.2)
+void W3ProxInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3prox.cpp (0.7.2)
 void DeviceIoStatsLog();
 void DriverHeapInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // driverheap.cpp (0.6.8)
 void MonoGcInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // mono.cpp (0.6.9)
@@ -7608,7 +7612,8 @@ static DWORD WINAPI InitThread(LPVOID)
         PsoInit(g_files.iniPath, dir);
         SamplerSetLog(Log);
         SamplerInit(g_files.iniPath, dir);
-        OverlaySetLog(Log);         // GLIDEPATH 0.6.1: the in-game stats panel
+        ExcLogInit(g_files.iniPath, dir, Log);   // GLIDEPATH 0.7.2: [Diagnostics] ExceptionLog
+        OverlaySetLog(Log);        // GLIDEPATH 0.6.1: the in-game stats panel
         OverlayInit(g_files.iniPath);
         PacingSetLog(Log);          // GLIDEPATH 0.6: timer resolution, session recorder
         PacingInit(g_files.iniPath, dir, g_cfg.timerRes, g_cfg.frameTimes);
@@ -7658,6 +7663,9 @@ static DWORD WINAPI InitThread(LPVOID)
         DisplayCacheInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.8: [Fix] CacheDisplayModes
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
+        FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
+        { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
+        W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
         if (prefetchHooks)   // GLIDEPATH 0.6.2: [Prefetch] notes what the game reads
         {
             HookExport("ntdll.dll", "NtReadFile", (void*)h_NtReadFile, (void**)&o_NtReadFile, "file reads (NtReadFile, for [Prefetch])");

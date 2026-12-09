@@ -1764,7 +1764,7 @@ static inline bool ScoutCheck(const BYTE* q, const BYTE* start, const BYTE* end,
         for (UINT32 c = 0; c < chunks; ++c)
         {
             UINT32 off = *(const UINT32*)(q + 32 + c * 4);
-            if (off + 12 > size) break;
+            if (off > size - 12) break;   // not off + 12 > size: that wraps for offsets near 4 GB and reads 4 GB past the copy (Witcher 3 crash, 2026-12-08)
             UINT32 cc = *(const UINT32*)(q + off);
             if (cc == CC_SHEX || cc == CC_SHDR || cc == CC_DXIL) { UINT32 t = *(const UINT32*)(q + off + 8) >> 16; if (t <= 16) type = (int)t; break; }
         }
