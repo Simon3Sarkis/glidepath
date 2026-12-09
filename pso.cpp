@@ -110,6 +110,9 @@ static volatile LONG s_preRunning, s_preStarted, s_preStop, s_failRun;
 static LONGLONG s_t0Pre;   // when the preload started (QPC)
 // GLIDEPATH 0.4: stand-in pipelines ([Shaders] Async; see below)
 static int  s_async = 0, s_asyncThreads = 4, s_asyncAutoThreads = 0, s_asyncMaxQueue = 256, s_asyncCompute = 0;
+// GLIDEPATH 0.7.5: [Shaders] AsyncEffects - stand-ins for two more kinds of scene pass (see CopyStream)
+static int  s_asyncEffects = 0;
+static volatile LONG s_aGbufNoInput = 0, s_aHdrEffect = 0, s_aPassSkipped = 0;
 static PFN_CPS s_aOrig;   // the game's CreatePipelineState (unhooked)
 static int s_asyncPlayThreads = 2;   // GLIDEPATH 0.6.8: stand-in compiles at once during play (0 = AsyncThreads)
 static int s_asyncBackground = 0;   // GLIDEPATH 0.6.8: 1 = stand-ins for requests from background threads too
@@ -665,6 +668,9 @@ static DWORD WINAPI WriterThread(LPVOID)
                 PLOG("SHADERS: stand-ins %ld (+%ld asked again while compiling, %ld boosted) | ready %ld, failed %ld | ready after avg %.0f ms, longest %.0f ms | draws skipped %lld | compute %ld, dispatches skipped %lld, indirect held %lld | waited %ld (private data %ld) | no room %ld | made normally (busy) %ld, (background thread) %ld, (loading) %ld",
                      s_aMade, s_aShared, s_aBoosted, s_aReady, s_aFailed, s_aReady + s_aFailed ? s_aLatTotalUs / 1000.0 / (s_aReady + s_aFailed) : 0.0,
                      s_aLatMaxUs / 1000.0, s_aDrawsSkipped, s_aComputeMade, s_aDispatchSkipped, s_aIndirectHeld, s_aWaits, s_aPrivate, s_aNoRoom, s_aBusy, s_aBackground, s_aLoading);
+            if (s_async && s_asyncEffects)   // 0.7.5
+                PLOG("SHADERS: AsyncEffects stand-ins - G-buffer geometry with no vertex layout %ld, blended HDR effects %ld | passes turned down for their kind %ld",
+                     s_aGbufNoInput, s_aHdrEffect, s_aPassSkipped);
         }
     }
 }
@@ -1180,8 +1186,15 @@ static ID3D12PipelineState* RealOf(ID3D12PipelineState* p, bool wait)
 }
 
 // Copies a graphics stream with everything it points at; false = not stood in for (compute, unknown parts).
+// 0.7.5: why the last CopyStream on this thread turned a pipeline down for its kind of pass (empty: not for that)
+static __declspec(thread) char t_passWhy[200];
+static bool HdrFormat(DXGI_FORMAT f)
+{
+    return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT;
+}
 static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
 {
+    t_passWhy[0] = 0;
     const BYTE* p = (const BYTE*)d->pPipelineStateSubobjectStream;
     const BYTE* end = p + d->SizeInBytes;
     a->size = d->SizeInBytes;
@@ -1193,6 +1206,7 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
     bool indepBlend = false;
     bool rtBlended[8] = {};
     UINT numRtv = 0;
+    DXGI_FORMAT rtFormats[8] = {};
     DXGI_FORMAT dsvFormat = DXGI_FORMAT_UNKNOWN;
     for (size_t off = 0; off < a->size; )
     {
@@ -1224,6 +1238,7 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
         {
             const D3D12_RT_FORMAT_ARRAY* rtf = (const D3D12_RT_FORMAT_ARRAY*)in;
             numRtv = rtf->NumRenderTargets;
+            for (int i = 0; i < 8; ++i) rtFormats[i] = rtf->RTFormats[i];
         }
         switch (si.kind)
         {
@@ -1303,8 +1318,38 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
     for (UINT i = 0; i < numRtv && i < 8 && allBlended; ++i)
         allBlended = rtBlended[indepBlend ? i : 0];
     bool safe3d = depthTested && (hasInput || hasMesh || depthWrite);
-    if (!a->compute && !safe3d && !allBlended)
+    // GLIDEPATH 0.7.5: [Shaders] AsyncEffects - two more kinds of pass that are drawn every frame as part of the
+    // scene, never baked once and kept (Stellar Blade's move hitches, 62-82 ms in the driver on the game's thread):
+    //  - G-buffer geometry with no vertex layout: depth-tested, drawing into 2 or more targets at once, the vertices
+    //    read from buffers by the shader itself (no input layout, so the rule above took it for a full-screen pass).
+    //    Skipped, an object is missing for the frames its compile takes - the same as other 3D stand-ins.
+    //  - blended effects drawn onto the scene's HDR image: depth test off, but the scene's depth buffer bound, every
+    //    target blended and in a float HDR format (16/32-bit float, 11-11-10). Menus, text and one-time bakes draw into
+    //    8-bit or 10-bit targets with no depth buffer, so they stay out. Skipped, the effect appears a frame or two late.
+    bool gbufNoInput = false, hdrEffect = false;
+    if (s_asyncEffects && !a->compute && !safe3d && !allBlended)
+    {
+        gbufNoInput = depthTested && numRtv >= 2;
+        if (!gbufNoInput && !depthTested && dsvFormat != DXGI_FORMAT_UNKNOWN && numRtv > 0)
+        {
+            hdrEffect = true;
+            for (UINT i = 0; i < numRtv && i < 8 && hdrEffect; ++i)
+                hdrEffect = rtBlended[indepBlend ? i : 0] && HdrFormat(rtFormats[i]);
+        }
+    }
+    if (!a->compute && !safe3d && !allBlended && !gbufNoInput && !hdrEffect)
+    {
+        bool anyBlend = false;
+        for (UINT i = 0; i < numRtv && i < 8; ++i) anyBlend |= rtBlended[indepBlend ? i : 0];
+        sprintf_s(t_passWhy, "depth %s, %s, vertex layout %s, %u target%s (first format %d)%s, %s",
+                  dsvFormat == DXGI_FORMAT_UNKNOWN ? "buffer none" : !depthEnable ? "test off" : depthFunc == D3D12_COMPARISON_FUNC_ALWAYS ? "test ALWAYS" : depthWrite ? "tested + written" : "tested",
+                  dsvFormat == DXGI_FORMAT_UNKNOWN ? "no depth buffer" : "depth buffer bound",
+                  hasInput ? "yes" : hasMesh ? "mesh shader" : "none", numRtv, numRtv == 1 ? "" : "s", (int)rtFormats[0],
+                  anyBlend ? ", blended" : ", opaque", s_asyncEffects ? "AsyncEffects doesn't cover it" : "AsyncEffects = 0");
         return false;
+    }
+    if (gbufNoInput) InterlockedIncrement(&s_aGbufNoInput);
+    if (hdrEffect) InterlockedIncrement(&s_aHdrEffect);
     return true;
 }
 
@@ -3567,6 +3612,7 @@ void PsoInit(const char* ini, const char* dir)
     s_asyncPlayThreads = GetPrivateProfileIntA("Shaders", "AsyncPlayThreads", 2, ini);
     s_asyncMaxQueue = GetPrivateProfileIntA("Shaders", "AsyncMaxQueue", 256, ini);
     s_asyncCompute = GetPrivateProfileIntA("Shaders", "AsyncCompute", 0, ini) ? 1 : 0;
+    s_asyncEffects = GetPrivateProfileIntA("Shaders", "AsyncEffects", 0, ini) ? 1 : 0;   // 0.7.5
     s_asyncGuard = GetPrivateProfileIntA("Shaders", "AsyncComputeGuard", 1, ini) ? 1 : 0;
     s_asyncBackground = GetPrivateProfileIntA("Shaders", "AsyncBackground", 0, ini) ? 1 : 0;
     s_asyncAfterLoadMs = GetPrivateProfileIntA("Shaders", "AsyncAfterLoadMs", 3000, ini);
@@ -3810,7 +3856,16 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
             }
             stoodIn = true;
         }
-        else a->Release();   // compute, or a part it can't copy: made the normal way
+        else
+        {
+            // 0.7.5: say which kind of pass got no stand-in, once per pipeline (the first 300)
+            if (t_passWhy[0] && InterlockedIncrement(&s_aPassSkipped) <= 300)
+            {
+                char who[64]; ThreadLabel(who, sizeof(who));
+                PLOG("SHADERS: no stand-in for this pass (asked by %s): %s", who, t_passWhy);
+            }
+            a->Release();   // compute, or a part it can't copy: made the normal way
+        }
     }
     if (!stoodIn)
     {

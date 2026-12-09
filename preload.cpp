@@ -306,6 +306,29 @@ bool PreloadDescribeObject(void* obj, char* out, int cap)
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+static bool PoolLooksRight(BYTE* p);
+template <class F> static BYTE* ScanData(F looksRight);
+// 0.7.5: names only, for the widget and sweep logs in games where [Preload] is off (Unreal Engine 4 too):
+// the name table is found by its contents. Call from a background thread once the game renders.
+bool PreloadNamesReady()
+{
+    static volatile LONG once;
+    if (s_namePool) return true;
+    if (InterlockedExchange(&once, 1)) return s_namePool != NULL;
+    if (s_secs.empty())
+    {
+        s_base = (BYTE*)GetModuleHandleA(NULL);
+        IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
+        IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+            s_secs.push_back({ s_base + sec[i].VirtualAddress, sec[i].Misc.VirtualSize, (sec[i].Characteristics & IMAGE_SCN_CNT_CODE) != 0,
+                               (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) != 0 });
+    }
+    BYTE* pool = ScanData(PoolLooksRight);
+    if (pool) s_namePool = pool;
+    return pool != NULL;
+}
+
 // ---- checks by content (exceptions caught: these read memory the pattern only guessed at) --------------------------
 // FUObjectArray::ObjObjects: chunk table, MaxElements, NumElements, MaxChunks, NumChunks; objects 0..31 numbered 0..31
 static bool ObjectsLookRight(BYTE* o)

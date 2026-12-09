@@ -283,6 +283,15 @@ Marked `GLIDEPATH` in the source.
   (`SphereTraceMulti` at one point against exact triangles) with the simple collision shapes
   first and exact triangles only where an object has none; `[Diagnostics] SweepLog` and
   `SweepBench` measure them.
+- `gcpurge.cpp` (0.7.5): `[Fix] GcIncrementalPurge` turns the full object purge Unreal asks for
+  (menus, map changes) into its normal gradual purge, so it is spread over frames.
+- `allocinfo.cpp` (0.7.5): `[Fix] CacheAllocationInfo` keeps the driver's answers to
+  ID3D12Device::GetResourceAllocationInfo, which texture streaming asks on the game thread.
+- `widgetlog.cpp` (0.7.5): `[Diagnostics] WidgetLog` logs the Unreal widgets a game creates
+  and puts on screen, with timings, to name menu hitches.
+- `pso.cpp` (0.7.5): `[Shaders] AsyncEffects` gives stand-ins to 3D passes with no vertex
+  layout and to blended effects drawn onto the scene's HDR image; `tools/merge_recipes.py`
+  merges recipe files from different recordings.
 - 0.4.0: stand-in pipelines (`[Shaders] Async`, `pso.cpp`); frame timing that falls back to
   the kernel's present calls when something else takes over DXGI's Present; a controller
   recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last

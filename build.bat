@@ -24,7 +24,7 @@ fxc /nologo /T vs_5_0 /E VS /Vn g_overlayVS /Fh dist\overlay_vs.h overlay.hlsl >
 fxc /nologo /T ps_5_0 /E PS /Vn g_overlayPS /Fh dist\overlay_ps.h overlay.hlsl >nul || exit /b 1
 rem proxy_exports.h / glidepath.def come from tools\gen_proxy.py (committed)
 cl /nologo /LD /O2 /MT /EHsc /W3 /std:c++17 /Idist /Fodist\obj\ /Fedist\winmm.dll ^
-   glidepath.cpp ue5.cpp pso.cpp sampler.cpp uecon.cpp input.cpp proxy.cpp pacing.cpp overlay.cpp prefetch.cpp safemode.cpp latency.cpp displaycache.cpp deviceio.cpp driverheap.cpp env.cpp mono.cpp levelstream.cpp gpudiag.cpp bench.cpp asbatch.cpp excelog.cpp functimer.cpp w3rt.cpp w3prox.cpp preload.cpp rtpso.cpp sweeplog.cpp vtindex.c ^
+   glidepath.cpp ue5.cpp pso.cpp sampler.cpp uecon.cpp input.cpp proxy.cpp pacing.cpp overlay.cpp prefetch.cpp safemode.cpp latency.cpp displaycache.cpp deviceio.cpp driverheap.cpp env.cpp mono.cpp levelstream.cpp gpudiag.cpp bench.cpp asbatch.cpp excelog.cpp functimer.cpp w3rt.cpp w3prox.cpp preload.cpp rtpso.cpp sweeplog.cpp gcpurge.cpp allocinfo.cpp widgetlog.cpp vtindex.c ^
    third_party\minhook\src\hook.c third_party\minhook\src\buffer.c ^
    third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c ^
    /link /DEF:glidepath.def || exit /b 1

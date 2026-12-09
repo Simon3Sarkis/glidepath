@@ -132,7 +132,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.4";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.7.5";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -1448,6 +1448,8 @@ void DisplayCacheStatsLog();
 void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // deviceio.cpp (0.6.8)
 void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // functimer.cpp (0.7.2)
 void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
+void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
+void WidgetLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // widgetlog.cpp (0.7.5)
 void W3RtInit(const char* ini, const char* dir, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3rt.cpp (0.7.2)
 void W3ProxInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3prox.cpp (0.7.2)
 void DeviceIoStatsLog();
@@ -1456,6 +1458,7 @@ void MonoGcInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(voi
 void LoaderConsoleDump();   // mono.cpp: B1CSharpLoader's console text into our log at exit
 void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**));   // gpudiag.cpp: [Diagnostics] GpuListOps
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);   // asbatch.cpp: [Fix] BatchAccelBuilds
+void AllocInfoDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);   // allocinfo.cpp (0.7.5): [Fix] CacheAllocationInfo
 void LevelStreamInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // levelstream.cpp (0.6.9)
 void PreloadInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // preload.cpp (0.7.2)
 void PreloadExit();   // preload.cpp (0.7.4): saves the list when the game ends
@@ -5319,6 +5322,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     if (level >= 5 && GetPrivateProfileIntA("Diagnostics", "RtAccelCounters", 0, g_files.iniPath)) HookDxrAccel(dev);
     GpuListOpsDevice(dev, GpPatchSlot);   // [Diagnostics] GpuListOps: what each GPU submission's command lists held (off unless asked)
     AsBatchDevice(dev, GpPatchSlot, Log, g_files.iniPath);   // [Fix] BatchAccelBuilds: after GpuListOps, so its counts see the builds where they run
+    AllocInfoDevice(dev, GpPatchSlot, Log, g_files.iniPath); // GLIDEPATH 0.7.5: [Fix] CacheAllocationInfo
     if (g_cfg.deferVirtualFree) VfActivate();
     if (strncmp(how, "fallback", 8) == 0) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
 
@@ -6583,6 +6587,8 @@ static DWORD WINAPI InitThread(LPVOID)
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
         SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
+        GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge
+        WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
         { char pd[MAX_PATH]; strncpy_s(pd, sizeof(pd), g_files.iniPath, _TRUNCATE); char* sl = strrchr(pd, '\\'); if (sl) *sl = 0; PreloadInit(g_files.iniPath, pd, Log); }   // GLIDEPATH 0.7.2: [Preload] Learn, Keep, Preload
