@@ -333,14 +333,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CheckCrashAfterOptimize(g);
         NotInstalledNote.Visibility = g.IsInstalled ? Visibility.Collapsed : Visibility.Visible;
 
+        // GLIDEPATH 0.7.6: the first one is the game's essentials (a game without a tested setup: shader caching only),
+        // and every game can be set to "Everything off"
         _variants = g.Spec?.Variants.Count > 0
             ? g.Spec.Variants.ToList()
             : new List<ProfileVariant>
             {
-                new() { Label = "Unreal Engine game (general)", File = "Generic-UE5.ini" },
-                new() { Label = "Other DirectX 12 game (general)", File = "Generic-DX12.ini" },
+                new() { Label = "Essentials (recommended)", File = CleanupService.EssentialsFile },
+                new() { Label = "Unreal Engine game (more fixes)", File = "Generic-UE5.ini" },
+                new() { Label = "Other DirectX 12 game (more fixes)", File = "Generic-DX12.ini" },
             };
-        _defaultVariant = _variants[g.Spec?.Variants.Count > 0 || g.Engine.StartsWith("UE") ? 0 : 1];
+        _defaultVariant = _variants[0];
+        _variants.Add(new() { Label = "Everything off", File = CleanupService.EverythingOffFile });
         RefreshSetupCard();
         RefreshStutterTestCard();
 
@@ -465,7 +469,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!isUe) return;
 
         _engineLoading = true;
-        _engineOrigEnabled = !values.TryGetValue("UE:Enabled", out var en) || en.Trim() != "0";
+        _engineOrigEnabled = values.TryGetValue("UE:Enabled", out var en) && en.Trim() != "0";   // 0.7.6: off unless the ini turns it on
         _engineOrigLines = EngineTweaksService.ReadSection(source, EngineTweaksService.Section);
         _engineOrigFolder = values.TryGetValue("UE:ConfigFolder", out var cf) ? cf.Trim() : "";
 
@@ -678,17 +682,20 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (SelectedVariant is not ProfileVariant v) return;
         string src = _ini.TemplateFor(_game, v.File);
         if (!File.Exists(src)) { ShowError($"The setup file {v.File} is missing from the profiles folder."); return; }
+        bool off = v.File == CleanupService.EverythingOffFile;
         if (File.Exists(IniService.IniPath(_game)) &&
-            Loc.Box(this, $"Replace {_game.Name}'s settings with “{v.Label}”?\n\nYour current settings are kept, so you can put them back from the ⋯ menu.",
+            Loc.Box(this, off ? Loc.F("Turn everything off in {0}?\n\nGlidepath stays installed but does nothing, and its lines come out of the game's Engine.ini. Your current settings are kept, so you can put them back from the ⋯ menu.", _game.Name)
+                              : Loc.F("Replace {0}'s settings with “{1}”?\n\nYour current settings are kept, so you can put them back from the ⋯ menu.", _game.Name, Loc.T(v.Label)),
                             "Use this setup", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try
         {
             string ini = IniService.IniPath(_game);
+            if (off) CleanupService.RemoveEngineLines(_game);   // before the ini that names the lines is replaced
             if (File.Exists(ini)) File.Copy(ini, ini + ".before-pack", true);
             File.Copy(src, ini, true);
             LoadSettings();
             ShowSetupDetails();
-            ShowToast($"Now using “{v.Label}”.");
+            ShowToast(off ? Loc.F("Everything is off in {0}.", _game.Name) : Loc.F("Now using “{0}”.", Loc.T(v.Label)));
         }
         catch (Exception ex) { ShowError("Couldn't change the setup: " + ex.Message); }
     }
@@ -769,6 +776,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                             "Uninstall Glidepath", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         try
         {
+            CleanupService.RemoveEngineLines(_game);   // 0.7.6: before glidepath.ini (which names the lines) goes
             _ini.Uninstall(_game, deletePipelinesCache: false);
             var packRec = Packs.Record(_game);
             if (packRec != null && (packRec.Files.Count + packRec.Dirs.Count + packRec.Backups.Count) > 0 &&
@@ -781,6 +789,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ShowToast($"Glidepath removed from {_game.Name}.");
         }
         catch (Exception ex) { ShowError("Couldn't uninstall: " + ex.Message + "\n\nIf the game is running, close it first."); }
+    }
+
+    // GLIDEPATH 0.7.6: everything Glidepath added to the game goes, the DLL stays (with everything off)
+    void ClearEverything_Click(object sender, RoutedEventArgs e)
+    {
+        if (_game == null) return;
+        if (Loc.Box(this, Loc.F("Clear everything Glidepath added to {0}?\n\nThis deletes its settings, remembered shaders, recipes, logs and game pack add-ons, and takes its lines out of the game's Engine.ini. Glidepath stays installed with everything off; choose a setup to turn it back on.", _game.Name),
+                    "Clear everything", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        try
+        {
+            CleanupService.ClearEverything(_game, Packs, _paths.ProfilesDir);
+            foreach (var r in _rows) r.Value = r.Original;
+            ShowGame(_game, askToSave: false);
+            RefreshLibraryHeader();
+            ShowToast(Loc.F("Cleared. Glidepath is installed in {0} with everything off.", _game.Name));
+        }
+        catch (Exception ex) { ShowError(Loc.F("Couldn't clear everything: {0}\n\nIf the game is running, close it first.", ex.Message)); }
     }
 
     void Play_Click(object sender, RoutedEventArgs e)

@@ -129,7 +129,7 @@ public class IniService
         if (!string.IsNullOrEmpty(profileFileName)) return Path.Combine(_paths.ProfilesDir, profileFileName);
         if (game.Spec != null && !string.IsNullOrEmpty(game.Spec.DefaultProfile))
             return Path.Combine(_paths.ProfilesDir, game.Spec.DefaultProfile);
-        return Path.Combine(_paths.ProfilesDir, game.Engine.StartsWith("UE") ? "Generic-UE5.ini" : "Generic-DX12.ini");
+        return Path.Combine(_paths.ProfilesDir, CleanupService.EssentialsFile);   // 0.7.6: shader caching only
     }
 
     public void InstallOrUpdate(GameEntry game, string? profileFileName, bool overwriteIni)

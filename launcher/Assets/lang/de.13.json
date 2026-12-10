@@ -1,0 +1,20 @@
+{
+ "ed8bae0c55": "Alles entfernen (Glidepath bleibt installiert)…",
+ "317e6a1be6": "Grundausstattung (empfohlen)",
+ "dbd233d499": "Glidepath bleibt installiert, tut aber nichts: Nichts wird eingehängt oder aufgezeichnet, und seine Zeilen werden aus der Engine.ini des Spiels entfernt.",
+ "d1c861293c": "Nur Shader-Cache: Die Shader, die das Spiel beim Spielen erstellt, werden gemerkt und beim nächsten Start vorab erstellt. Am Speicher und an der Engine.ini des Spiels ändert sich nichts. Ruckelt das Spiel noch, schalte unten mehr ein.",
+ "62d9aed5dd": "Unreal-Engine-Spiel (mehr Korrekturen)",
+ "2cef5a5e7e": "Anderes DirectX-12-Spiel (mehr Korrekturen)",
+ "b9ec7e86f4": "Alles aus",
+ "7b22ea5863": "Alles in {0} ausschalten?\n\nGlidepath bleibt installiert, tut aber nichts, und seine Zeilen werden aus der Engine.ini des Spiels entfernt. Deine aktuellen Einstellungen werden aufbewahrt, du kannst sie über das ⋯-Menü zurückholen.",
+ "6eb0128a1f": "In {0} ist jetzt alles aus.",
+ "f1d194d921": "Alles entfernen, was Glidepath zu {0} hinzugefügt hat?\n\nDas löscht seine Einstellungen, gemerkten Shader, Rezepte, Protokolle und Zusätze aus Spielpaketen und entfernt seine Zeilen aus der Engine.ini des Spiels. Glidepath bleibt installiert, mit allem aus; wähle ein Setup, um es wieder einzuschalten.",
+ "3cb8b91032": "Alles entfernen",
+ "a9d9b9ec5f": "Entfernt. Glidepath ist in {0} installiert, mit allem aus.",
+ "43f251023f": "Konnte nicht alles entfernen: {0}\n\nWenn das Spiel läuft, schließe es zuerst.",
+ "acae073cef": "Ersatz-Shader (experimentell)",
+ "c4ee38c9a2": "Shader vorab erstellen + Ersatz-Shader (experimentell)",
+ "6a339e6fb9": "Nur Ruckler beim Erkunden (am leichtesten)",
+ "29b5f52b91": "Standard (ohne Ersatz-Shader)",
+ "2d54685a2a": "Volles Setup mit Speicher-Optimierungen"
+}

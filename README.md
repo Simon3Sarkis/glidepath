@@ -33,6 +33,12 @@ The download comes with **Glidepath Manager**, a Windows app that does the setup
   shows them with their cover art;
 - warns before installing into a game that isn't DirectX 11 or 12 or uses anti-cheat;
 - installs, updates and uninstalls Glidepath in each game with one click;
+- **Setup** for each game: **Essentials (recommended)** is the default, the settings each
+  game was tested with (for a game without a tested setup, shader caching only); other
+  ready-made setups and shared packs are listed with it, and **Everything off** keeps
+  Glidepath installed but doing nothing. **Clear everything** (⋯ menu) deletes every file
+  Glidepath made for a game (settings, remembered shaders, recipes, logs, pack add-ons) and
+  takes its lines out of the game's Engine.ini, keeping only the DLL with everything off;
 - shows every setting in plain words, with a **(!)** button that explains what it does,
   its default, and when a change takes effect;
 - shows what happened in your last session: average frame rate, 1% and 0.1% lows, worst
@@ -100,14 +106,16 @@ API key (App settings) is optional and adds community artwork.
 1. Download `Glidepath-<version>.zip` from [Releases](../../releases/latest) and unzip it
    anywhere (keep the files together).
 2. Run `GlidepathManager.exe`. No .NET install needed.
-3. Click a game, then **Install Glidepath**. Start the game as usual.
+3. Click a game, then **Install Glidepath**. Start the game as usual. It starts with that
+   game's **Essentials** setup; turn on more in the Settings tab if you like.
 
 Later versions install themselves from inside the app (turn the check off in App settings
 if you prefer). Coming from 0.5.6 or older, download this release once by hand; after that
 it updates itself.
 
-Uninstalling from the Manager removes only Glidepath's own files. A Glidepath DLL is never
-written over another mod's file of the same name.
+Uninstalling from the Manager removes only Glidepath's own files, and the lines it wrote
+into the game's Engine.ini. A Glidepath DLL is never written over another mod's file of the
+same name.
 
 **Manual install** (without the Manager): copy `glidepath.dll` next to the game's `.exe`
 and rename it `winmm.dll` (for Galactic Racer and Stellar Blade: `version.dll`; for WILD
@@ -117,9 +125,9 @@ HEARTS: `dxgi.dll`), then copy the game's profile from `profiles/<Game>/` there 
 
 Every game with a ready-made profile comes with a **game pack**: the setup it was tested
 with, the results it gave and the PC it was tested on. Open a game, **Settings** tab,
-**Game pack** card:
+**Setup** card (the tested pack is listed as **Essentials (recommended)**):
 
-- **Install this pack**: puts in the tested settings (yours are kept as
+- **Use this setup**: puts in the tested settings (yours are kept as
   `glidepath.ini.before-pack`; **Put my old settings back** restores them), the shader
   recipe when the game has one, and optional fixes made for that game (Black Myth: Wukong's
   C# fixes). After that, change anything you like: the pack is only a starting point.
@@ -292,6 +300,17 @@ Marked `GLIDEPATH` in the source.
 - `pso.cpp` (0.7.5): `[Shaders] AsyncEffects` gives stand-ins to 3D passes with no vertex
   layout and to blended effects drawn onto the scene's HDR image; `tools/merge_recipes.py`
   merges recipe files from different recordings.
+- 0.7.6: a new `glidepath.ini` starts with only shader caching on (`[UE] Enabled`,
+  `[Fix] Suballocate`, `RaiseCopyQueue` and `[FrameRate] TimerResolution` are off unless a
+  setup turns them on); `[Glidepath] Enabled = 0` turns everything off. `[UE] Enabled = 0`
+  now takes Glidepath's lines back out of the game's Engine.ini (they used to stay, also
+  when the game had rewritten the file without Glidepath's marker lines). Khazan's
+  essentials are the setup it ran without stutter with: building shaders ahead, holding
+  shaders and the extra memory pool kinds are off (they gave frame-rate bumps at the first
+  load); the full setup is still there as a ready-made setup.
+- `rtnowait.cpp` (0.7.6, off by default): `[Shaders] RayTracingBuildPriority` runs Unreal's
+  ray tracing pipeline builds at a lower task priority, so the game's own background work
+  isn't queued behind them (Phantom Blade Zero's loading freeze: `= 3`).
 - 0.4.0: stand-in pipelines (`[Shaders] Async`, `pso.cpp`); frame timing that falls back to
   the kernel's present calls when something else takes over DXGI's Present; a controller
   recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last

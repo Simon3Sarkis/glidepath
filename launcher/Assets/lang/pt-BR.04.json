@@ -34,8 +34,6 @@
  "8e459542d9": "Copia o Glidepath ({0}) e as configurações dele para a pasta do jogo.",
  "e845e6f6f3": "Substitui a DLL do Glidepath pela mais nova. Suas configurações são mantidas.",
  "0240dd581c": "Copia a DLL do Glidepath de novo. Suas configurações são mantidas.",
- "728e1db0a7": "Jogo da Unreal Engine (geral)",
- "f05a373cfa": "Outro jogo DirectX 12 (geral)",
  "b595788314": "Este jogo usa {0}. O Glidepath funciona em jogos DirectX 11 e 12, então não vai fazer nada aqui.",
  "c9a808cf33": "Este jogo usa DirectX 11. As correções de travadas do Glidepath são para DirectX 12, então aqui ele oferece o limite de quadros, os tempos de quadro e benchmarks, o painel de estatísticas e a fila curta de quadros.",
  "5a32cdd6f3": "Este jogo pode rodar em DirectX 11 ou 12. As correções de travadas do Glidepath só funcionam quando ele roda em DirectX 12 (confira as configurações gráficas ou as opções de inicialização do jogo); em DirectX 11 você tem o limite de quadros, as estatísticas e os benchmarks.",

@@ -34,8 +34,6 @@
  "8e459542d9": "把 Glidepath（{0}）及其设置复制到游戏文件夹。",
  "e845e6f6f3": "把 Glidepath DLL 替换为最新版本。设置会保留。",
  "0240dd581c": "重新复制 Glidepath DLL。设置会保留。",
- "728e1db0a7": "Unreal Engine 游戏（通用）",
- "f05a373cfa": "其他 DirectX 12 游戏（通用）",
  "b595788314": "这个游戏使用 {0}。Glidepath 只在 DirectX 11 和 12 游戏中工作，所以在这里不会起作用。",
  "c9a808cf33": "这个游戏使用 DirectX 11。Glidepath 的卡顿修复针对 DirectX 12，所以这里提供帧率上限、帧时间和基准测试、统计面板以及短帧队列。",
  "5a32cdd6f3": "这个游戏可以用 DirectX 11 或 12 运行。Glidepath 的卡顿修复只在以 DirectX 12 运行时生效（请检查游戏的图形设置或启动选项）；在 DirectX 11 下可以使用帧率上限、统计和基准测试。",

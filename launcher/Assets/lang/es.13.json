@@ -1,0 +1,20 @@
+{
+ "ed8bae0c55": "Borrar todo (Glidepath sigue instalado)…",
+ "317e6a1be6": "Lo esencial (recomendado)",
+ "dbd233d499": "Glidepath sigue instalado pero no hace nada: no intercepta ni graba nada, y sus líneas se quitan del Engine.ini del juego.",
+ "d1c861293c": "Solo caché de shaders: los shaders que el juego crea mientras juegas se recuerdan y se crean al siguiente inicio. No cambia nada de la memoria ni del Engine.ini del juego. Si el juego sigue con tirones, activa más opciones abajo.",
+ "62d9aed5dd": "Juego de Unreal Engine (más arreglos)",
+ "2cef5a5e7e": "Otro juego DirectX 12 (más arreglos)",
+ "b9ec7e86f4": "Todo desactivado",
+ "7b22ea5863": "¿Desactivar todo en {0}?\n\nGlidepath sigue instalado pero no hace nada, y sus líneas se quitan del Engine.ini del juego. Tu configuración actual se guarda, así que puedes recuperarla desde el menú ⋯.",
+ "6eb0128a1f": "Todo está desactivado en {0}.",
+ "f1d194d921": "¿Borrar todo lo que Glidepath añadió a {0}?\n\nSe eliminan su configuración, los shaders recordados, las recetas, los registros y los complementos de paquetes, y se quitan sus líneas del Engine.ini del juego. Glidepath sigue instalado con todo desactivado; elige una configuración para volver a activarlo.",
+ "3cb8b91032": "Borrar todo",
+ "a9d9b9ec5f": "Borrado. Glidepath está instalado en {0} con todo desactivado.",
+ "43f251023f": "No se pudo borrar todo: {0}\n\nSi el juego está abierto, ciérralo primero.",
+ "acae073cef": "Shaders provisionales (experimental)",
+ "c4ee38c9a2": "Crear shaders por adelantado + provisionales (experimental)",
+ "6a339e6fb9": "Solo tirones al explorar (lo más ligero)",
+ "29b5f52b91": "Estándar (sin provisionales)",
+ "2d54685a2a": "Configuración completa con ajustes de memoria"
+}

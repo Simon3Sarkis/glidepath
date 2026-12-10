@@ -67,12 +67,17 @@ static bool MakeDirs(const char* path)   // every folder of `path` (a folder), l
 
 struct Setting { char key[160]; char val[160]; };
 
+bool g_ueForceRemove = false;   // GLIDEPATH 0.7.6: [Glidepath] Enabled = 0 - take Glidepath's lines out, write nothing
+
 void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
 {
     summary[0] = 0;
-    // GLIDEPATH 0.6.2: safe mode (safemode.cpp) takes Glidepath's block back out of Engine.ini
-    bool removeOnly = !GetPrivateProfileIntA("UE", "Enabled", 1, glideIni) && GetPrivateProfileIntA("UE", "RemoveBlock", 0, glideIni);
-    if (!GetPrivateProfileIntA("UE", "Enabled", 1, glideIni) && !removeOnly)
+    // GLIDEPATH 0.6.2: safe mode (safemode.cpp) takes Glidepath's block back out of Engine.ini.
+    // GLIDEPATH 0.7.6: so does [UE] Enabled = 0 itself (RemoveBlock now defaults to 1): turned off, the lines
+    // written before used to stay in the game's Engine.ini for good. Off is also the default now.
+    bool enabled = GetPrivateProfileIntA("UE", "Enabled", 0, glideIni) && !g_ueForceRemove;
+    bool removeOnly = !enabled && (g_ueForceRemove || GetPrivateProfileIntA("UE", "RemoveBlock", 1, glideIni));
+    if (!enabled && !removeOnly)
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: off ([UE] Enabled = 0)"); return; }
 
     char folder[128] = "";

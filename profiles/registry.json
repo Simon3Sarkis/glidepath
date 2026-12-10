@@ -1,5 +1,5 @@
 {
-  "version": "0.7.5",
+  "version": "0.7.6",
   "games": [
     {
       "id": "star-wars-galactic-racer",
@@ -14,7 +14,7 @@
       "defaultProfile": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini"
         },
         {
@@ -44,7 +44,7 @@
       "defaultProfile": "LiesOfP/LiesOfP.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "LiesOfP/LiesOfP.ini"
         },
         {
@@ -71,7 +71,7 @@
       "defaultProfile": "RE4/RE4.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "RE4/RE4.ini"
         },
         {
@@ -97,7 +97,7 @@
       "defaultProfile": "Hellblade2/Hellblade2.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "Hellblade2/Hellblade2.ini"
         },
         {
@@ -124,7 +124,7 @@
       "defaultProfile": "StellarBlade/StellarBlade.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "StellarBlade/StellarBlade.ini"
         },
         {
@@ -155,7 +155,7 @@
       "defaultProfile": "Cronos/Cronos.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "Cronos/Cronos.ini"
         },
         {
@@ -182,7 +182,7 @@
       "defaultProfile": "Townfall/Townfall.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "Townfall/Townfall.ini"
         },
         {
@@ -207,10 +207,14 @@
         "The First Berserker_ Khazan"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Khazan/Khazan.ini",
+      "defaultProfile": "Khazan/Khazan-Essentials.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
+          "file": "Khazan/Khazan-Essentials.ini"
+        },
+        {
+          "label": "Full setup with memory tweaks",
           "file": "Khazan/Khazan.ini"
         }
       ],
@@ -232,7 +236,7 @@
       "defaultProfile": "ControlResonant/ControlResonant.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "ControlResonant/ControlResonant.ini"
         }
       ],
@@ -255,7 +259,7 @@
       "defaultProfile": "AlanWake2/AlanWake2.ini",
       "variants": [
         {
-          "label": "Standard (recommended)",
+          "label": "Essentials (recommended)",
           "file": "AlanWake2/AlanWake2.ini"
         }
       ],
@@ -277,7 +281,7 @@
       "defaultProfile": "WildHearts/WildHearts-OptionB.ini",
       "variants": [
         {
-          "label": "Stand-in shaders + live compute (recommended)",
+          "label": "Essentials (recommended)",
           "file": "WildHearts/WildHearts-OptionB.ini"
         },
         {
@@ -303,7 +307,7 @@
       "defaultProfile": "FF7Rebirth/FF7Rebirth-OptionB.ini",
       "variants": [
         {
-          "label": "Stand-in shaders + live compute (recommended)",
+          "label": "Essentials (recommended)",
           "file": "FF7Rebirth/FF7Rebirth-OptionB.ini"
         },
         {
@@ -330,7 +334,7 @@
       "defaultProfile": "BlackMythWukong/BlackMythWukong.ini",
       "variants": [
         {
-          "label": "Standard",
+          "label": "Essentials (recommended)",
           "file": "BlackMythWukong/BlackMythWukong.ini"
         }
       ],

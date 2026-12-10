@@ -7,7 +7,7 @@
   "author": "Simon3Sarkis",
   "created": "2026-12-08",
   "glidepathVersion": "0.7.0",
-  "settings": "Khazan.ini",
+  "settings": "Khazan-Essentials.ini",
   "recipe": "khazan.recipes.bin",
   "extras": [],
   "data": [],
@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them."
+  "notes": "Essentials: the setup the game ran smoothly with: Engine.ini streaming settings, the memory pool, shader recording and stand-ins. Building shaders ahead, holding shaders and the extra memory pool kinds are off (they caused frame-rate bumps at the first load); the full setup with them on is under Ready-made."
 }

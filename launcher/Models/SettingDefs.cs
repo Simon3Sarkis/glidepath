@@ -73,7 +73,7 @@ public static class SettingCatalog
             "graphics memory one piece at a time, and each request can take several milliseconds.\n\n" +
             "With this on, Glidepath reserves a few large blocks of graphics memory up front and hands out " +
             "pieces of them instantly.\n\nYou can also switch it on and off while playing with the in-game key below.",
-            SettingKind.Toggle, "1", LiveReload: true, Essential: true,
+            SettingKind.Toggle, "0", LiveReload: true, Essential: true,
             Hint: "Keep this on. It removes most hitches when new areas load in."),
         new(GMemory, "Fix", "ToggleKey", "Key to switch the fix on and off",
             "Press this key while playing to switch the fix above on or off. A rising chime means on, " +
@@ -124,7 +124,7 @@ public static class SettingCatalog
         new(GMemory, "Fix", "RaiseCopyQueue", "Load textures faster",
             "Gives the game's texture-upload work high priority on the graphics card, so new areas finish " +
             "loading their textures sooner.",
-            SettingKind.Toggle, "1",
+            SettingKind.Toggle, "0",
             Hint: "Blurry textures sharpen sooner after you arrive somewhere new."),
         new(GMemory, "Fix", "RenderTargetsNotZeroed", "Skip clearing new full-screen images",
             "Screen buffers that stay outside the pool are normally cleared by Windows when they are made, which " +
@@ -273,7 +273,7 @@ public static class SettingCatalog
             "themselves by sleeping, and Glidepath's own frame limiter, are only as even as that tick.\n\n" +
             "With this on, the game gets a 0.5 ms timer, also while its window is in the background. It only affects " +
             "the game, not the rest of Windows.",
-            SettingKind.Toggle, "1",
+            SettingKind.Toggle, "0",
             Hint: "More even frame times. Only affects the game."),
         new(GPerf, "FrameRate", "LowLatency", "Short frame queue (lower latency)",
             "When the graphics card is the slower side, the game prepares frames ahead and they wait in a queue: what you " +

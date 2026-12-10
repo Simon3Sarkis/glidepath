@@ -1,0 +1,20 @@
+{
+ "ed8bae0c55": "Limpar tudo (o Glidepath continua instalado)…",
+ "317e6a1be6": "Essencial (recomendado)",
+ "dbd233d499": "O Glidepath continua instalado, mas não faz nada: nada é interceptado nem gravado, e as linhas dele saem do Engine.ini do jogo.",
+ "d1c861293c": "Só cache de shaders: os shaders que o jogo cria enquanto você joga são lembrados e criados no próximo início. Nada muda na memória nem no Engine.ini do jogo. Se o jogo ainda engasgar, ative mais opções abaixo.",
+ "62d9aed5dd": "Jogo de Unreal Engine (mais correções)",
+ "2cef5a5e7e": "Outro jogo DirectX 12 (mais correções)",
+ "b9ec7e86f4": "Tudo desligado",
+ "7b22ea5863": "Desligar tudo em {0}?\n\nO Glidepath continua instalado, mas não faz nada, e as linhas dele saem do Engine.ini do jogo. Suas configurações atuais são guardadas, então você pode recuperá-las no menu ⋯.",
+ "6eb0128a1f": "Tudo está desligado em {0}.",
+ "f1d194d921": "Limpar tudo o que o Glidepath adicionou a {0}?\n\nIsso apaga as configurações, os shaders lembrados, as receitas, os logs e os extras de pacotes, e tira as linhas dele do Engine.ini do jogo. O Glidepath continua instalado com tudo desligado; escolha uma configuração para ligá-lo de novo.",
+ "3cb8b91032": "Limpar tudo",
+ "a9d9b9ec5f": "Limpo. O Glidepath está instalado em {0} com tudo desligado.",
+ "43f251023f": "Não foi possível limpar tudo: {0}\n\nSe o jogo estiver aberto, feche-o primeiro.",
+ "acae073cef": "Shaders provisórios (experimental)",
+ "c4ee38c9a2": "Criar shaders antes + provisórios (experimental)",
+ "6a339e6fb9": "Só engasgos ao explorar (o mais leve)",
+ "29b5f52b91": "Padrão (sem provisórios)",
+ "2d54685a2a": "Configuração completa com ajustes de memória"
+}

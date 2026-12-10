@@ -353,6 +353,60 @@ static bool ObjectsLookRight(BYTE* o)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// ---- 0.7.5: object helpers for widgetlog.cpp ([Fix] KeepWidgets), any Unreal 4 or 5 game -------------------------------
+static int RootedAtStart();
+// the object table, found by its contents; true once it reads right and the engine's first objects show the
+// root-set flag where these helpers set it (bit 30 of the int32 after the object pointer)
+bool PreloadObjectsReady()
+{
+    static volatile LONG once, ok;
+    if (InterlockedCompareExchange(&once, 1, 0) == 0)
+    {
+        PreloadNamesReady();   // sets up s_secs too
+        if (s_objects && !ObjectsLookRight(s_objects)) s_objects = NULL;
+        if (!s_objects) s_objects = ScanData(ObjectsLookRight);
+        InterlockedExchange(&ok, s_objects && RootedAtStart() >= 56 ? 1 : 0);
+        InterlockedExchange(&once, 2);
+    }
+    while (once == 1) Sleep(1);
+    return ok != 0;
+}
+// the object's own name (not its class)
+bool PreloadObjectName(void* obj, wchar_t* out, int cap)
+{
+    if (!obj || !s_namePool) return false;
+    __try { return NameText(*(UINT64*)((BYTE*)obj + 0x18), out, cap); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// keep an object from garbage collection (the engine's AddToRoot / RemoveFromRoot); game thread only
+bool PreloadSetRoot(void* obj, bool on)
+{
+    if (!obj || !s_objects) return false;
+    __try
+    {
+        BYTE* item = ObjItem(obj);
+        if (!item) return false;
+        if (on) _InterlockedOr((volatile long*)(item + 8), 0x40000000);
+        else _InterlockedAnd((volatile long*)(item + 8), ~0x40000000);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// true while the object is alive: in the table, not marked for removal (PendingKill, Unreachable) or being destroyed
+bool PreloadObjectAlive(void* obj)
+{
+    if (!obj || !s_objects) return false;
+    __try
+    {
+        BYTE* item = ObjItem(obj);
+        if (!item) return false;
+        INT32 internal = *(volatile INT32*)(item + 8);
+        INT32 flags = *(volatile INT32*)((BYTE*)obj + 0x08);   // EObjectFlags: RF_BeginDestroyed 0x8000, RF_FinishDestroyed 0x10000
+        return !(internal & (0x20000000 | 0x10000000)) && !(flags & (0x8000 | 0x10000));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // FNamePool: block 0 starts with "None" and "ByteProperty" (names 0 and 1)
 static bool PoolLooksRight(BYTE* p)
 {

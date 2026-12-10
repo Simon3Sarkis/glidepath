@@ -22,6 +22,14 @@ public partial class MainWindow
     ProfileVariant? SelectedVariant => (CmbSetup.SelectedItem as SetupChoice)?.Variant ?? _defaultVariant;
     GamePack? SelectedPack => (CmbSetup.SelectedItem as SetupChoice)?.Pack;
 
+    // GLIDEPATH 0.7.6: the ready-made setup names in profiles/registry.json, listed here so tools/extract_strings.py
+    // picks them up for translation (Loc.T(v.Label) shows them)
+    static readonly string[] RegistryLabels =
+    {
+        "Stand-in shaders (experimental)", "Build shaders ahead + stand-ins (experimental)",
+        "Traversal stutter only (lightest)", "Standard (no stand-ins)", "Full setup with memory tweaks",
+    };
+
     void RefreshSetupCard(string? selectDir = null)
     {
         var g = _game!;
@@ -29,10 +37,21 @@ public partial class MainWindow
         _setupGameId = g.Id;
         var keep = sameGame ? CmbSetup.SelectedItem as SetupChoice : null;
         var items = new List<SetupChoice>();
-        foreach (var p in Packs.PacksFor(g))
-            items.Add(new(p.BuiltIn ? Loc.F("Tested pack: {0}", p.Title) : Loc.F("Shared pack: {0}", p.Title), p, null));
-        foreach (var v in _variants)
-            items.Add(new(Loc.F("Ready-made: {0}", Loc.T(v.Label)), null, v));
+        // GLIDEPATH 0.7.6: the game's tested pack is its "Essentials" setup; a ready-made setup with the same settings
+        // file isn't listed twice; "Everything off" comes last
+        var packs = Packs.PacksFor(g).ToList();
+        var builtIn = packs.FirstOrDefault(p => p.BuiltIn);
+        if (builtIn != null) items.Add(new(Loc.T("Essentials (recommended)"), builtIn, null));
+        foreach (var v in _variants.Where(v => v.File != CleanupService.EverythingOffFile))
+        {
+            if (builtIn?.Settings != null && g.Spec?.Pack != null &&
+                v.File.Replace('\\', '/').Equals($"{g.Spec.Pack}/{builtIn.Settings}", StringComparison.OrdinalIgnoreCase)) continue;
+            items.Add(new(v == _defaultVariant && builtIn == null ? Loc.T(v.Label) : Loc.F("Ready-made: {0}", Loc.T(v.Label)), null, v));
+        }
+        foreach (var p in packs.Where(p => !p.BuiltIn))
+            items.Add(new(Loc.F("Shared pack: {0}", p.Title), p, null));
+        foreach (var v in _variants.Where(v => v.File == CleanupService.EverythingOffFile))
+            items.Add(new(Loc.T(v.Label), null, v));
         var rec = Packs.Record(g);
         _packFilling = true;
         CmbSetup.ItemsSource = items;
@@ -89,9 +108,14 @@ public partial class MainWindow
             PackBody.Visibility = Visibility.Collapsed;
             TxtPackWarn.Visibility = Visibility.Collapsed;
             TxtSetupWhat.Visibility = Visibility.Visible;
-            TxtSetupWhat.Text = Loc.T(g.Spec?.Variants.Count > 0
+            string file = (c.Variant ?? _defaultVariant)?.File ?? "";
+            TxtSetupWhat.Text = file == CleanupService.EverythingOffFile
+                ? Loc.T("Glidepath stays installed but does nothing: nothing is hooked or recorded, and its lines come out of the game's Engine.ini.")
+                : file == CleanupService.EssentialsFile
+                ? Loc.T("Shader caching only: the shaders the game builds while you play are remembered and built at the next start. Nothing about memory or the game's Engine.ini changes. Turn on more below if the game still stutters.")
+                : g.Spec?.Variants.Count > 0
                 ? Loc.F("Settings made for {0}.", g.Name)
-                : Loc.T("General settings for games like this one. There's no tested setup for this game yet; once yours runs well, you can share it from the ⋯ menu."));
+                : Loc.T("General settings for games like this one. There's no tested setup for this game yet; once yours runs well, you can share it from the ⋯ menu.");
         }
     }
 

@@ -445,6 +445,7 @@
                                                 <MenuItem Header="Open glidepath.ini in Notepad" Click="OpenIni_Click"/>
                                                 <MenuItem Header="Open glidepath.log" Click="OpenLog_Click"/>
                                                 <Separator/>
+                                                <MenuItem x:Name="MenuClearAll" Header="Clear everything (keep Glidepath installed)…" Click="ClearEverything_Click"/>
                                                 <MenuItem x:Name="MenuUninstall" Header="Uninstall Glidepath…" Click="Uninstall_Click"/>
                                                 <MenuItem x:Name="MenuRemoveGame" Header="Remove from library" Click="RemoveGame_Click"/>
                                             </ContextMenu>

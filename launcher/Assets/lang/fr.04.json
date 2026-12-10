@@ -34,8 +34,6 @@
  "8e459542d9": "Copie Glidepath ({0}) et ses réglages dans le dossier du jeu.",
  "e845e6f6f3": "Remplace la DLL de Glidepath par la plus récente. Vos réglages sont conservés.",
  "0240dd581c": "Recopie la DLL de Glidepath. Vos réglages sont conservés.",
- "728e1db0a7": "Jeu Unreal Engine (général)",
- "f05a373cfa": "Autre jeu DirectX 12 (général)",
  "b595788314": "Ce jeu utilise {0}. Glidepath fonctionne dans les jeux DirectX 11 et 12, il ne fera donc rien ici.",
  "c9a808cf33": "Ce jeu utilise DirectX 11. Les correctifs de saccades de Glidepath sont faits pour DirectX 12, il apporte donc ici la limite d'images par seconde, les temps d'image et les benchmarks, le panneau de statistiques et la file d'images courte.",
  "5a32cdd6f3": "Ce jeu peut tourner en DirectX 11 ou 12. Les correctifs de saccades de Glidepath ne fonctionnent qu'en DirectX 12 (vérifiez les réglages graphiques ou les options de lancement du jeu) ; en DirectX 11, vous avez la limite d'images par seconde, les statistiques et les benchmarks.",

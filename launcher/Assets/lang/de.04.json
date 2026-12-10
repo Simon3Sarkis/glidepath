@@ -34,8 +34,6 @@
  "8e459542d9": "Kopiert Glidepath ({0}) und seine Einstellungen in den Spielordner.",
  "e845e6f6f3": "Ersetzt die Glidepath-DLL durch die neueste. Deine Einstellungen bleiben erhalten.",
  "0240dd581c": "Kopiert die Glidepath-DLL erneut. Deine Einstellungen bleiben erhalten.",
- "728e1db0a7": "Unreal-Engine-Spiel (allgemein)",
- "f05a373cfa": "Anderes DirectX-12-Spiel (allgemein)",
  "b595788314": "Dieses Spiel nutzt {0}. Glidepath funktioniert in DirectX-11- und -12-Spielen, hier tut es also nichts.",
  "c9a808cf33": "Dieses Spiel nutzt DirectX 11. Glidepaths Ruckler-Fixes sind für DirectX 12, hier bietet es also die Bildratenbegrenzung, Frametimes und Benchmarks, das Statistik-Panel und die kurze Frame-Warteschlange.",
  "5a32cdd6f3": "Dieses Spiel kann mit DirectX 11 oder 12 laufen. Glidepaths Ruckler-Fixes wirken nur unter DirectX 12 (prüfe die Grafikeinstellungen oder Startoptionen des Spiels); unter DirectX 11 bekommst du die Bildratenbegrenzung, Statistiken und Benchmarks.",

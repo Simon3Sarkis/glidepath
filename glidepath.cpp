@@ -132,7 +132,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.5";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.7.6";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -171,7 +171,7 @@ struct Config
     int  logging = 2;
     int  hitchMs = 20;
     char captureKey[32] = "F8";
-    int  suballocate = 1;
+    int  suballocate = 0;   // GLIDEPATH 0.7.6: off unless the ini turns it on (essentials = shader caching only)
     char toggleKey[32] = "F9";
     int  blockMB = 128;
     int  prewarmBlocks = 4;
@@ -183,7 +183,7 @@ struct Config
     int  reflex = 1;   // GLIDEPATH: 1 = leave NVIDIA Reflex to the game (DLSS frame generation needs it)
     int  maxFps = 0;
     int  autoCap = 0;      // GLIDEPATH 0.6: [FrameRate] AutoCap - cap just under the screen's refresh rate when MaxFps = 0
-    int  timerRes = 1;     // GLIDEPATH 0.6: [FrameRate] TimerResolution - 0.5 ms timer for the game (read at launch)
+    int  timerRes = 0;     // GLIDEPATH 0.6: [FrameRate] TimerResolution - 0.5 ms timer for the game (read at launch); 0.7.6: off unless set
     int  frameTimes = 1;   // GLIDEPATH 0.6: [Advanced] FrameTimes - the session recorder (read at launch)
     int  raiseDirectQueue = 0;
     int  subGpuTextures   = 0;
@@ -192,7 +192,7 @@ struct Config
     int  subNotResident   = 0;   // GLIDEPATH: [Fix] SuballocateNotResident (read at launch) - also pool CREATE_NOT_RESIDENT (0x800) requests into resident blocks
     int  deferVirtualFree = 0;   // GLIDEPATH: [Fix] DeferVirtualFree (read at launch) - offload VirtualFree(MEM_RELEASE) to a background thread
     int  adjustVramReport = 1;   // GLIDEPATH: [Fix] AdjustVramReport (read at launch) - subtract reusable free pool slack from QueryVideoMemoryInfo
-    int  raiseCopyQueue = 1;
+    int  raiseCopyQueue = 0;   // GLIDEPATH 0.7.6: off unless set
     int  crashInfo = 1;
     int  fakeVramMB = 0;   // [Advanced] FakeVramMB: testing - leave the game about this much of the card (FillVram)
     int  debugLayer = 0;   // [Advanced] DebugLayer: testing - D3D12's debug layer on, its messages in the log
@@ -218,20 +218,32 @@ static const char* DEFAULT_INI =
 ";  Based on Ishimura Patch by lukeman3000:\n"
 ";  https://github.com/lukeman3000/ishimura-patch\n"
 ";\n"
-";  Every setting here is optional. If you run into problems, delete this\n"
-";  file and it will be recreated with defaults on the next launch.\n"
+";  Every setting here is optional. This file starts with only the essential\n"
+";  part on: shader caching (the game's shaders are remembered and built at\n"
+";  the next start). Everything else is off until you turn it on, here or in\n"
+";  Glidepath Manager (which also has tested setups for many games). If you\n"
+";  run into problems, delete this file and it is recreated like this on the\n"
+";  next launch.\n"
 ";  Changes take effect within about a second of saving, even while the game\n"
 ";  runs, except the settings marked (read at launch). glidepath.log (same\n"
 ";  folder) shows what was applied.\n"
 "; ============================================================================\n"
 "\n"
+"[Glidepath]\n"
+"\n"
+"; (read at launch) 0 = everything off: Glidepath stays in the game's folder\n"
+"; but does nothing (its lines come back out of the game's Engine.ini too).\n"
+"; 1 = on (default)\n"
+"Enabled = 1\n"
+"\n"
 "[UE]\n"
 "\n"
 "; (read at launch) Write the settings in [UE.SystemSettings] below into the\n"
 "; game's own Engine.ini at every launch, before the engine reads it. Only\n"
-"; those keys are changed; the rest of the game's file is kept.\n"
-"; 1 = on (default), 0 = off\n"
-"Enabled = 1\n"
+"; those keys are changed; the rest of the game's file is kept. Off: the\n"
+"; lines Glidepath wrote before are taken back out.\n"
+"; 1 = on, 0 = off (default)\n"
+"Enabled = 0\n"
 "\n"
 "; (read at launch) The game's folder under %LOCALAPPDATA% - the one holding\n"
 "; Saved\\Config\\Windows. Not always the exe's name: STAR WARS Galactic Racer\n"
@@ -338,8 +350,8 @@ static const char* DEFAULT_INI =
 "; small GPU memory blocks in one frame, each one a slow round trip. With\n"
 "; this on, those small textures and buffers are carved out of a few large\n"
 "; blocks made in advance instead.\n"
-"; 1 = fixed (default), 0 = stock game behavior\n"
-"Suballocate = 1\n"
+"; 1 = fixed, 0 = stock game behavior (default)\n"
+"Suballocate = 0\n"
 "\n"
 "; Press this key while playing to switch Suballocate on or off, for\n"
 "; comparing the two in one session (rising chime = on, falling = off).\n"
@@ -347,8 +359,8 @@ static const char* DEFAULT_INI =
 "ToggleKey = F9\n"
 "\n"
 "; (read at launch) Create the game's copy queue at high priority, so new\n"
-"; areas' uploads finish sooner. 1 = on (default), 0 = the game's priority\n"
-"RaiseCopyQueue = 1\n"
+"; areas' uploads finish sooner. 1 = on, 0 = the game's priority (default)\n"
+"RaiseCopyQueue = 0\n"
 "\n"
 "; (read at launch) Also take the requests for memory that must start out\n"
 "; zero-filled (RE Engine makes most of its new memory this way), in graphics\n"
@@ -1450,6 +1462,7 @@ void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(
 void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
 void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
 void WidgetLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // widgetlog.cpp (0.7.5)
+void RtNoWaitInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // rtnowait.cpp (0.7.6)
 void W3RtInit(const char* ini, const char* dir, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3rt.cpp (0.7.2)
 void W3ProxInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3prox.cpp (0.7.2)
 void DeviceIoStatsLog();
@@ -1651,6 +1664,46 @@ static void RtDone(LONGLONG t0, const char* call)
     { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
     Log("RAYTRACING: %s kept %s (thread %lu) waiting %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms);
 }
+// GLIDEPATH 0.7.6: a ray tracing build of 150 ms or more, described (measurement): what it is (shader collection
+// or pipeline), its parts and its shader names, when it started and ended (the HITCH lines' clock) and on which
+// thread - so a frame that waited can be matched to the one build it waited for.
+static void RtDescribe(LONGLONG t0, const char* call, const D3D12_STATE_OBJECT_DESC* desc)
+{
+    LONGLONG t1 = Now();
+    double ms = Ms(t1 - t0);
+    if (ms < 150.0 || !desc) return;
+    static volatile LONG n; if (InterlockedIncrement(&n) > 800) return;
+    int libs = 0, hgs = 0, cols = 0, nexp = 0;
+    char ex[600] = ""; size_t el = 0;
+    auto add = [&](LPCWSTR w)
+    {
+        if (!w || el > sizeof(ex) - 80 || nexp >= 6) { if (w) ++nexp; return; }
+        char a[120] = ""; WideCharToMultiByte(CP_UTF8, 0, w, -1, a, sizeof(a), NULL, NULL);
+        el += _snprintf_s(ex + el, sizeof(ex) - el, _TRUNCATE, "%s%s", el ? ", " : "", a); ++nexp;
+    };
+    __try
+    {
+        for (UINT i = 0; i < desc->NumSubobjects; ++i)
+        {
+            const D3D12_STATE_SUBOBJECT& so = desc->pSubobjects[i];
+            if (so.Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY)
+            {
+                ++libs; const D3D12_DXIL_LIBRARY_DESC* l = (const D3D12_DXIL_LIBRARY_DESC*)so.pDesc;
+                for (UINT k = 0; k < l->NumExports; ++k) add(l->pExports[k].Name);
+            }
+            else if (so.Type == D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP) { ++hgs; add(((const D3D12_HIT_GROUP_DESC*)so.pDesc)->HitGroupExport); }
+            else if (so.Type == D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) ++cols;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { strcat_s(ex, sizeof(ex), " (unreadable)"); }
+    char name[64] = ""; PWSTR w = NULL;
+    if (p_GetThreadDescription && SUCCEEDED(p_GetThreadDescription(GetCurrentThread(), &w)) && w)
+    { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
+    Log("RTBUILD: %s %s %.0f ms, %.1f -> %.1f ms | %d subobjects: libraries %d, hit groups %d, collections %d | %d names: %s%s | %s (thread %lu, priority %d)",
+        call, desc->Type == D3D12_STATE_OBJECT_TYPE_COLLECTION ? "collection" : "pipeline", ms, Ms(t0 - g_qpc0), Ms(t1 - g_qpc0),
+        desc->NumSubobjects, libs, hgs, cols, nexp, ex, nexp > 6 ? ", ..." : "", name[0] ? name : "a thread", GetCurrentThreadId(),
+        GetThreadPriority(GetCurrentThread()));
+}
 static void PsoDone(LONGLONG t0)
 {
     LONGLONG d = Now() - t0;
@@ -1780,6 +1833,7 @@ static HRESULT STDMETHODCALLTYPE h_CSO(ID3D12Device* d, const D3D12_STATE_OBJECT
     HRESULT hr = RtCreate(d, desc, NULL, riid, pp, o_CSO, o_ATSO);   // 0.7.4: recorded, or served from the preload
     GpuDiagRtPsoScope(-1);
     RtDone(t0, "CreateStateObject");
+    RtDescribe(t0, "CreateStateObject", desc);
     GpuDiagRtPso("CreateStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, false, (long)hr);
     return hr;
 }
@@ -1792,6 +1846,7 @@ static HRESULT STDMETHODCALLTYPE h_ATSO(ID3D12Device* d, const D3D12_STATE_OBJEC
     HRESULT hr = RtCreate(d, desc, parent, riid, pp, o_CSO, o_ATSO);
     GpuDiagRtPsoScope(-1);
     RtDone(t0, "AddToStateObject");
+    RtDescribe(t0, "AddToStateObject", desc);
     GpuDiagRtPso("AddToStateObject", t0, Now(), desc ? desc->NumSubobjects : 0, parent != NULL, (long)hr);
     return hr;
 }
@@ -6589,6 +6644,7 @@ static DWORD WINAPI InitThread(LPVOID)
         SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
         GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge
         WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
+        RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
         { char pd[MAX_PATH]; strncpy_s(pd, sizeof(pd), g_files.iniPath, _TRUNCATE); char* sl = strrchr(pd, '\\'); if (sl) *sl = 0; PreloadInit(g_files.iniPath, pd, Log); }   // GLIDEPATH 0.7.2: [Preload] Learn, Keep, Preload
@@ -6702,12 +6758,25 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID)
                 char dir[MAX_PATH], eff[MAX_PATH];
                 strcpy_s(dir, sizeof(dir), ini);
                 dir[slash + 1 - ini] = 0;
-                int level = SafeModeStart(dir, ini, eff, sizeof(eff), g_safeSummary, sizeof(g_safeSummary));
+                // GLIDEPATH 0.7.6: [Glidepath] Enabled = 0 - everything off (the Manager's "Everything off" setup and
+                // "Clear everything"): like safe mode's level 2, and Glidepath's Engine.ini lines come out too. Checked
+                // before safe mode, which would otherwise count the launch it never sees end as a crash.
+                bool allOff = !GetPrivateProfileIntA("Glidepath", "Enabled", 1, ini);
+                int level = 2;
+                if (allOff)
+                {
+                    extern bool g_ueForceRemove;
+                    g_ueForceRemove = true;
+                    UeApplyEngineIni(ini, g_ueSummary, sizeof(g_ueSummary));
+                    _snprintf_s(g_safeSummary, sizeof(g_safeSummary), _TRUNCATE,
+                                "everything off ([Glidepath] Enabled = 0): nothing is hooked, winmm / version calls are only passed on");
+                }
+                else level = SafeModeStart(dir, ini, eff, sizeof(eff), g_safeSummary, sizeof(g_safeSummary));
                 if (level >= 2)
                 {
                     // out of the game's way: Glidepath's Engine.ini lines come out, nothing is hooked,
                     // the winmm / version calls are only passed on (proxy.cpp)
-                    if (_stricmp(eff, ini)) UeApplyEngineIni(eff, g_ueSummary, sizeof(g_ueSummary));
+                    if (!allOff && _stricmp(eff, ini)) UeApplyEngineIni(eff, g_ueSummary, sizeof(g_ueSummary));
                     char log[MAX_PATH];
                     _snprintf_s(log, sizeof(log), _TRUNCATE, "%sglidepath.log", dir);
                     FILE* lf = NULL;
