@@ -25,6 +25,8 @@
 #include <windows.h>
 #include <stdio.h>
 
+bool DiagnoseOn(const char* ini);   // GLIDEPATH 0.7.7: diagnose.cpp ([Diagnostics] Diagnose turns this on too)
+
 static HANDLE s_file = INVALID_HANDLE_VALUE;
 static volatile LONG s_count = 0, s_busy = 0, s_missed = 0;
 static int s_max = 0;
@@ -117,6 +119,7 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
 void ExcLogInit(const char* ini, const char* dir, void (*log)(const char*, ...))
 {
     s_max = GetPrivateProfileIntA("Diagnostics", "ExceptionLog", 0, ini);
+    if (s_max <= 0 && DiagnoseOn(ini)) s_max = 50;   // GLIDEPATH 0.7.7: [Diagnostics] Diagnose
     if (s_max <= 0) return;
     if (s_max > 200) s_max = 200;
     char path[MAX_PATH];

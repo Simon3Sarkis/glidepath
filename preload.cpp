@@ -73,6 +73,9 @@
 #include <unordered_set>
 #include <algorithm>
 
+bool DiagnoseOn(const char* ini);   // GLIDEPATH 0.7.7: diagnose.cpp ([Diagnostics] Diagnose turns this on too)
+void DiagAssetWait(double t0, double t1, const wchar_t* package, bool loading);
+
 typedef void (*PFN_Log)(const char*, ...);
 static PFN_Log s_log = NULL;
 LONGLONG GpQpc0();   // glidepath.cpp: the hitch log's clock
@@ -94,6 +97,30 @@ static bool InSec(const void* p, bool code)
 }
 static bool InData(const void* p) { for (auto& s : s_secs) if ((BYTE*)p >= s.lo && (BYTE*)p < s.lo + s.n && !s.code && s.writable) return true; return false; }
 static const Sec* SecOf(const void* p) { for (auto& s : s_secs) if ((BYTE*)p >= s.lo && (BYTE*)p < s.lo + s.n) return &s; return NULL; }
+// GLIDEPATH 0.7.7: a section goes into the list as its committed, readable runs only - every scan reads them whole,
+// and S.T.A.L.K.E.R. 2's exe has pages in its sections that can't be read at startup (2026-12-10, WidgetLog's scan).
+static void AddSec(BYTE* lo, SIZE_T n, bool code, bool writable)
+{
+    BYTE* p = lo; BYTE* end = lo + n;
+    while (p < end)
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
+        BYTE* rend = (BYTE*)mbi.BaseAddress + mbi.RegionSize;
+        if (rend > end) rend = end;
+        DWORD pr = mbi.Protect;
+        bool ok = mbi.State == MEM_COMMIT && !(pr & (PAGE_GUARD | PAGE_NOACCESS)) &&
+                  (pr & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+        if (ok)
+        {
+            if (!s_secs.empty() && s_secs.back().lo + s_secs.back().n == p && s_secs.back().code == code && s_secs.back().writable == writable)
+                s_secs.back().n += (SIZE_T)(rend - p);   // same section, next run: one entry
+            else
+                s_secs.push_back({ p, (SIZE_T)(rend - p), code, writable });
+        }
+        p = rend;
+    }
+}
 static BYTE* Rip(BYTE* ins, int dispAt, int len) { return ins + len + *(INT32*)(ins + dispAt); }
 
 static BYTE* FindBytes(BYTE* lo, SIZE_T n, const void* pat, SIZE_T len)
@@ -321,8 +348,8 @@ bool PreloadNamesReady()
         IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
         IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
         for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
-            s_secs.push_back({ s_base + sec[i].VirtualAddress, sec[i].Misc.VirtualSize, (sec[i].Characteristics & IMAGE_SCN_CNT_CODE) != 0,
-                               (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) != 0 });
+            AddSec(s_base + sec[i].VirtualAddress, sec[i].Misc.VirtualSize, (sec[i].Characteristics & IMAGE_SCN_CNT_CODE) != 0,
+                   (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) != 0);
     }
     BYTE* pool = ScanData(PoolLooksRight);
     if (pool) s_namePool = pool;
@@ -405,6 +432,44 @@ bool PreloadObjectAlive(void* obj)
         return !(internal & (0x20000000 | 0x10000000)) && !(flags & (0x8000 | 0x10000));
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// 0.7.7 (widgetlog.cpp, [Fix] PrebuildWidgets): the classes with these names - objects so named whose own class's
+// name ends in "Class" (a widget Blueprint's WidgetBlueprintGeneratedClass) - in one pass over the object table.
+// out[k] stays NULL for a name not found (not loaded yet). Returns how many were found.
+static bool ClassNamedAt(INT32 i, const wchar_t* const* names, int n, void** out, int* hit)
+{
+    __try
+    {
+        BYTE* item = ItemAt(i);
+        BYTE* obj = item ? *(BYTE**)item : NULL;
+        if (!obj) return false;
+        UINT64 nm = *(UINT64*)(obj + 0x18);
+        if (nm >> 32) return false;   // a numbered name: not a class
+        wchar_t t[128];
+        if (!NameText(nm, t, 128)) return false;
+        for (int k = 0; k < n; ++k)
+        {
+            if (out[k] || _wcsicmp(t, names[k])) continue;
+            void* cls = *(void**)(obj + 0x10);
+            wchar_t cn[128];
+            if (!cls || !NameText(*(UINT64*)((BYTE*)cls + 0x18), cn, 128)) return false;
+            size_t L = wcslen(cn);
+            if (L < 5 || _wcsicmp(cn + L - 5, L"Class")) return false;
+            out[k] = obj; *hit = k;
+            return true;
+        }
+        return false;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+int PreloadFindClasses(const wchar_t* const* names, int n, void** out)
+{
+    if (!s_objects || !s_namePool || n <= 0) return 0;
+    int found = 0;
+    INT32 num = *(volatile INT32*)(s_objects + 0x14);
+    for (INT32 i = 0; i < num && found < n; ++i) { int k; if (ClassNamedAt(i, names, n, out, &k)) ++found; }
+    return found;
 }
 
 // FNamePool: block 0 starts with "None" and "ByteProperty" (names 0 and 1)
@@ -629,8 +694,39 @@ static volatile LONG s_idKey[IDS];
 static volatile LONG64 s_idName[IDS];
 static volatile LONG s_waitLogs = 0;
 
+// 0.7.7 (widgetlog.cpp [Fix] PrebuildWidgets): requests for these packages are logged (when and on which thread), and
+// widgetlog gets a call each game-thread frame
+static wchar_t s_watch[16][96];
+static int s_watchN;
+static volatile LONG s_watchLogs;
+void WidgetFrame(double now, bool loading);   // widgetlog.cpp
+void PreloadWatchPackages(const wchar_t* const* names, int n)
+{
+    for (int i = 0; i < n && s_watchN < 16; ++i)
+    {
+        wcsncpy_s(s_watch[s_watchN], names[i], _TRUNCATE);
+        size_t L = wcslen(s_watch[s_watchN]);
+        if (L > 2 && !_wcsicmp(s_watch[s_watchN] + L - 2, L"_C")) s_watch[s_watchN][L - 2] = 0;   // the class's package
+        _wcslwr_s(s_watch[s_watchN]);
+        ++s_watchN;
+    }
+}
+static double NowMs();
 static void NoteLoad(INT32 id, const void* path)
 {
+    if (s_watchN && path && s_watchLogs < 200)
+    {
+        wchar_t name[600];
+        if (NameText(*(UINT64*)path, name, 600))
+        {
+            const wchar_t* leaf = wcsrchr(name, L'/'); leaf = leaf ? leaf + 1 : name;
+            wchar_t low[128]; wcsncpy_s(low, leaf, _TRUNCATE); _wcslwr_s(low);
+            for (int i = 0; i < s_watchN; ++i)
+                if (!wcscmp(low, s_watch[i]) && InterlockedIncrement(&s_watchLogs) <= 200)
+                    s_log("PRELOAD: at %.1f ms %ls requested (id %d) on %s", NowMs(), name, id,
+                          GetCurrentThreadId() == s_gameTid ? "the game thread" : "another thread");
+        }
+    }
     if (id > 0 && path)
     {
         int k = id & (IDS - 1);
@@ -658,6 +754,7 @@ static void Waited(const INT32* ids, int n, double t0, double t1)
     if (ms < s_minWait) return;
     // a loading screen: recently a long frame, or this frame already ran 100 ms before the wait (a level load)
     bool loading = t0 < s_loadingUntil || t0 - s_lastFrame > 100 || ms > 1000;
+    bool reported = false;
     for (int i = 0; i < n; ++i)
     {
         INT32 id = ids[i]; int k = id & (IDS - 1);
@@ -680,6 +777,7 @@ static void Waited(const INT32* ids, int n, double t0, double t1)
                 LeaveCriticalSection(&s_cs);
             }
         }
+        if (!reported) { DiagAssetWait(t0, t1, name, loading); reported = true; }   // 0.7.7: diagnose.cpp, once per wait
         if (InterlockedIncrement(&s_waitLogs) <= 3000)
             s_log("PRELOAD: at %.1f ms waited %.1f ms for %ls%s%s", t1, ms, name, loading ? " (loading screen)" : "",
                   kept > 0 ? " - kept loaded from now on" : "");
@@ -764,6 +862,7 @@ static INT32 h_ProcessLoading(void* self, bool useTimeLimit, bool useFullTimeLim
         ++depth;
         if (!s_find && s_canKeep) ApplyScanHits();
         PreloadTick(now);
+        WidgetFrame(now, now < s_loadingUntil);   // 0.7.7
         --depth;
     }
     return o_ProcessLoading(self, useTimeLimit, useFullTimeLimit, timeLimit);
@@ -1014,7 +1113,7 @@ void PreloadExit()
 void PreloadInit(const char* ini, const char* dir, PFN_Log log)
 {
     s_log = log;
-    s_learn = GetPrivateProfileIntA("Preload", "Learn", 0, ini);
+    s_learn = GetPrivateProfileIntA("Preload", "Learn", 0, ini) || DiagnoseOn(ini) ? 1 : 0;   // 0.7.7: Diagnose reads the waits too
     s_keep = GetPrivateProfileIntA("Preload", "Keep", 0, ini);
     s_preload = GetPrivateProfileIntA("Preload", "Preload", 0, ini);
     if (!s_learn && !s_keep && !s_preload) return;
@@ -1027,8 +1126,8 @@ void PreloadInit(const char* ini, const char* dir, PFN_Log log)
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
     IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     for (int s = 0; s < nt->FileHeader.NumberOfSections; ++s)
-        s_secs.push_back({ s_base + sec[s].VirtualAddress, sec[s].Misc.VirtualSize, (sec[s].Characteristics & IMAGE_SCN_CNT_CODE) != 0,
-                           (sec[s].Characteristics & IMAGE_SCN_MEM_WRITE) != 0 });
+        AddSec(s_base + sec[s].VirtualAddress, sec[s].Misc.VirtualSize, (sec[s].Characteristics & IMAGE_SCN_CNT_CODE) != 0,
+               (sec[s].Characteristics & IMAGE_SCN_MEM_WRITE) != 0);
     HANDLE h = CreateThread(NULL, 0, SetupThread, NULL, 0, NULL);
     if (h) CloseHandle(h); else log("PRELOAD: couldn't start its setup thread - [Preload] off");
 }

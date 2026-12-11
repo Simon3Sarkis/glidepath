@@ -1430,6 +1430,11 @@ static PFN_ENQ  o_Enqueue;
 void SamplerSetLog(void (*fn)(const char*, ...));
 void SamplerInit(const char* ini, const char* dir);
 void ExcLogInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // GLIDEPATH 0.7.2: excelog.cpp
+void SCacheLogInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // GLIDEPATH 0.7.7: scachelog.cpp
+// GLIDEPATH 0.7.7: diagnose.cpp - [Diagnostics] Diagnose: a CAUSE line for each hitch
+struct DiagFrame { double ms, endMs; LONGLONG endQpc; LONG creates; double createMs, otherWaitMs; };
+void DiagnoseInit(const char* ini, void (*log)(const char*, ...));
+void DiagOnHitch(const DiagFrame& f);
 void SamplerOnHitch(LONGLONG frameEnd, LONGLONG frameTicks, double atMs);
 void SamplerNoteFrameThread();
 // GLIDEPATH 0.6: timer resolution, AutoCap's refresh rate, the session recorder (pacing.cpp)
@@ -3978,6 +3983,8 @@ static void OnFrame()
             Ms(now - g_qpc0));
         if (ccTxt[0]) Log2("%s", ccTxt);
         if (plTxt[0]) Log2("%s", plTxt);
+        DiagFrame df = { ms, Ms(now - g_qpc0), now, creates, Ms(ct), Ms(ot) };
+        DiagOnHitch(df);   // GLIDEPATH 0.7.7: [Diagnostics] Diagnose - the CAUSE line right after the HITCH line
     }
 
     if (Ms(now - g_stats.windowStart) >= 30000.0)
@@ -5450,6 +5457,30 @@ static HRESULT CreateDeviceBody(PFN_D3D12CreateDevice orig, const char* how, IUn
     PsoDeviceCreateBegin();
     HRESULT hr = orig(adapter, fl, riid, pp);
     PsoDeviceCreateEnd();
+    // GLIDEPATH 0.7.7: [Fix] KeepExtraDevices. S.T.A.L.K.E.R. 2 (2026-12-10, [Diagnostics] ShaderCacheLog): 8.8 s and
+    // 8.95 s into a launch, while 24 threads compile pipelines on its main device, the game makes two more D3D12 devices
+    // (the PC lists the RTX 4090 several times, each its own adapter) and releases the second 4.5 ms later. Releasing
+    // it destroys a Windows shader cache (D3DSCache) that the main device shares for the same GPU; the main device's
+    // next compiles then read a null pointer in D3D12Core's cache code (an access violation in ShaderCache_AddValue1,
+    // or D3D12Core+0x121B61) - the game crashed or froze on a black screen. A device made after the main one is kept
+    // (one reference held for the process's life), so it is never destroyed.
+    if (SUCCEEDED(hr) && pp && *pp && g_devicePatched)
+    {
+        static int keep = -1;
+        if (keep < 0) keep = GetPrivateProfileIntA("Fix", "KeepExtraDevices", 0, g_files.iniPath) ? 1 : 0;
+        if (keep)
+        {
+            ID3D12Device* extra = NULL;
+            if (SUCCEEDED(((IUnknown*)*pp)->QueryInterface(IID_PPV_ARGS(&extra))))   // the reference kept
+            {
+                LUID l = extra->GetAdapterLuid();
+                static volatile LONG kept = 0;
+                Log("device: another D3D12 device after the main one (adapter %08lX:%08lX) - kept, so releasing it can't "
+                    "take the shader cache it shares with the main device down ([Fix] KeepExtraDevices, %ld kept)",
+                    (unsigned long)l.HighPart, (unsigned long)l.LowPart, InterlockedIncrement(&kept));
+            }
+        }
+    }
     if (SUCCEEDED(hr) && pp && *pp && !g_devicePatched)
     {
         ID3D12Device* dev = NULL;
@@ -6592,6 +6623,7 @@ static DWORD WINAPI InitThread(LPVOID)
         SamplerSetLog(Log);
         SamplerInit(g_files.iniPath, dir);
         ExcLogInit(g_files.iniPath, dir, Log);   // GLIDEPATH 0.7.2: [Diagnostics] ExceptionLog
+        DiagnoseInit(g_files.iniPath, Log);       // GLIDEPATH 0.7.7: [Diagnostics] Diagnose
         OverlaySetLog(Log);        // GLIDEPATH 0.6.1: the in-game stats panel
         OverlayInit(g_files.iniPath);
         PacingSetLog(Log);          // GLIDEPATH 0.6: timer resolution, session recorder
@@ -6645,6 +6677,11 @@ static DWORD WINAPI InitThread(LPVOID)
         GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge
         WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
+        {   // GLIDEPATH 0.7.7: [Diagnostics] ShaderCacheLog (Windows' shader cache, D3DSCache.dll)
+            char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
+            char* sl = strrchr(sd, '\\'); if (sl) sl[1] = 0;
+            SCacheLogInit(g_files.iniPath, sd, Log);
+        }
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity
         { char pd[MAX_PATH]; strncpy_s(pd, sizeof(pd), g_files.iniPath, _TRUNCATE); char* sl = strrchr(pd, '\\'); if (sl) *sl = 0; PreloadInit(g_files.iniPath, pd, Log); }   // GLIDEPATH 0.7.2: [Preload] Learn, Keep, Preload

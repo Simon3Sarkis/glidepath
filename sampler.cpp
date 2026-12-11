@@ -39,6 +39,8 @@
 #include <algorithm>
 #include <unordered_map>
 
+bool DiagnoseOn(const char* ini);   // GLIDEPATH 0.7.7: diagnose.cpp ([Diagnostics] Diagnose turns this on too)
+
 typedef void (*PFN_Log)(const char*, ...);
 static PFN_Log s_log = NULL;
 #define SLOG(...) do { if (s_log) s_log(__VA_ARGS__); } while (0)
@@ -1008,7 +1010,7 @@ void SamplerNoteFrameThread() { DWORD t = GetCurrentThreadId(); if (s_frameTid !
 
 void SamplerInit(const char* ini, const char* dir)
 {
-    s_on = GetPrivateProfileIntA("Diagnostics", "HitchRecorder", 0, ini) ? 1 : 0;
+    s_on = GetPrivateProfileIntA("Diagnostics", "HitchRecorder", 0, ini) || DiagnoseOn(ini) ? 1 : 0;
     s_hz = GetPrivateProfileIntA("Diagnostics", "SampleHz", 1000, ini);
     // GLIDEPATH 0.6.8: how many functions each thread's lines list (more = a hitch can be added up by library)
     s_topSelf = GetPrivateProfileIntA("Diagnostics", "TopSelf", 8, ini); if (s_topSelf < 1) s_topSelf = 1;

@@ -15,6 +15,10 @@ public static class LogParserService
         @"^HITCH ([0-9.]+) ms \| creates (\d+) \(committed (\d+), sub (\d+).*?thread-ms in creates ([0-9.]+) \(residency wait ([0-9.]+)\).*?pipelines (\d+) ([0-9.]+) ms.*?top:\s*(.+?)\s*\|\s*ends at ([0-9.]+) ms",
         RegexOptions.Compiled);
 
+    // GLIDEPATH 0.7.7: CAUSE <ms> ms at <t> ms | kind | confidence | subject | details[ | also: ...]
+    private static readonly Regex RxCause = new(
+        @"^CAUSE ([0-9.]+) ms at ([0-9.]+) ms \| ([a-z]+) \| ([a-z]+) \| ([^|]*)\| (.*)$", RegexOptions.Compiled);
+
     private static readonly Regex RxShaders = new(
         @"^SHADERS:\s*game asked (\d+)\s*\|\s*served at once (\d+)\s*\|\s*compiled by the driver (\d+)",
         RegexOptions.Compiled);
@@ -142,6 +146,20 @@ public static class LogParserService
                         sum.MaxSystemRamSpillMB = Math.Max(sum.MaxSystemRamSpillMB, int.Parse(sp.Groups[3].Value, CultureInfo.InvariantCulture));
                     }
                 }
+            }
+            else if (line.StartsWith("CAUSE "))
+            {
+                var c = RxCause.Match(line);
+                if (c.Success)
+                    sum.Causes.Add(new CauseEvent
+                    {
+                        FrameMs = double.Parse(c.Groups[1].Value, CultureInfo.InvariantCulture),
+                        AtSec = double.Parse(c.Groups[2].Value, CultureInfo.InvariantCulture) / 1000.0,
+                        Kind = c.Groups[3].Value.Trim(),
+                        Confidence = c.Groups[4].Value.Trim(),
+                        Subject = c.Groups[5].Value.Trim(),
+                        Detail = c.Groups[6].Value.Trim(),
+                    });
             }
             else if (line.StartsWith("HITCH "))
             {

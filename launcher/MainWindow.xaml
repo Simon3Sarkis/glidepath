@@ -804,6 +804,7 @@
                                                                                             <DataTrigger Binding="{Binding Verdict}" Value="CanFix"><Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}"/></DataTrigger>
                                                                                             <DataTrigger Binding="{Binding Verdict}" Value="MayHelp"><Setter Property="Background" Value="{DynamicResource SystemFillColorAttentionBackgroundBrush}"/></DataTrigger>
                                                                                             <DataTrigger Binding="{Binding Verdict}" Value="CannotFix"><Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}"/></DataTrigger>
+                                                                                            <DataTrigger Binding="{Binding Verdict}" Value="NotYet"><Setter Property="Background" Value="{DynamicResource SystemFillColorAttentionBackgroundBrush}"/></DataTrigger>
                                                                                         </Style.Triggers>
                                                                                     </Style>
                                                                                 </Border.Style>

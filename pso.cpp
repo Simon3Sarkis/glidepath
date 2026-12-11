@@ -88,6 +88,8 @@ static std::unordered_map<UINT64, Blob>      s_rsBytes;      // for the preload 
 static std::unordered_map<UINT64, std::vector<BYTE>> s_liveRsBytes; // root signatures created in this session (for live AheadCompute)
 static std::unordered_map<UINT64, ID3D12RootSignature*> s_rsMade;   // preload's root signatures
 static std::vector<std::pair<UINT32, const std::string*>> s_work;   // (seconds, key) to preload
+struct AsyncPso;
+static std::unordered_map<std::string, AsyncPso*> s_aPending;   // under s_lock: stand-ins still compiling (0.7.7: declared here for the preload)
 static std::vector<BYTE> s_fileBuf;
 
 static SRWLOCK      s_wlock = SRWLOCK_INIT;                  // the records waiting to be written
@@ -117,6 +119,13 @@ static PFN_CPS s_aOrig;   // the game's CreatePipelineState (unhooked)
 static int s_asyncPlayThreads = 2;   // GLIDEPATH 0.6.8: stand-in compiles at once during play (0 = AsyncThreads)
 static int s_asyncBackground = 0;   // GLIDEPATH 0.6.8: 1 = stand-ins for requests from background threads too
 static volatile LONG s_aBackground;  // requests from background threads, made the normal way
+// GLIDEPATH 0.7.7: background stand-ins. Stalker 2 (cold driver cache, run 9): 569 of 717 menu stutters had the render
+// thread blocked while the game's own PSOPrecompilePool threads built its 43,000-pipeline list - the frame waits on that
+// queue. With AsyncBackground = 1 those requests get a stand-in at once and Glidepath builds them in its own queue.
+static int s_asyncBgThreads = 0;          // [Shaders] AsyncBackgroundThreads (0 = auto)
+static int s_asyncBgMaxMB = 2048;         // [Shaders] AsyncBackgroundMaxMB: copied shader code waiting at most
+static volatile LONG s_aBgMade, s_aBgWaitOnDraw, s_aBgFull, s_aQueuedBg;
+static volatile LONG64 s_aBgBytes;
 // GLIDEPATH 0.6.8: loading. A pipeline asked for while the game shows no frames (start-up, a loading
 // screen: the last frame ended over 300 ms ago) or in the first seconds after a frame longer than a
 // second (a load just ended) is made the normal way. The wait is part of the load, and nothing is
@@ -208,6 +217,7 @@ void PsoDeviceCreateEnd()
     InterlockedDecrement(&s_devCreating);
 }
 static volatile LONG   s_gameCompiling = 0;        // game threads currently inside synchronous driver PSO compile
+static volatile LONG   s_gameCompilingFg = 0;      // 0.7.7: those of them at normal priority or above (a frame may wait on them)
 
 // ----------------------------------------------------------------------------
 // Hashing and byte helpers
@@ -668,6 +678,9 @@ static DWORD WINAPI WriterThread(LPVOID)
                 PLOG("SHADERS: stand-ins %ld (+%ld asked again while compiling, %ld boosted) | ready %ld, failed %ld | ready after avg %.0f ms, longest %.0f ms | draws skipped %lld | compute %ld, dispatches skipped %lld, indirect held %lld | waited %ld (private data %ld) | no room %ld | made normally (busy) %ld, (background thread) %ld, (loading) %ld",
                      s_aMade, s_aShared, s_aBoosted, s_aReady, s_aFailed, s_aReady + s_aFailed ? s_aLatTotalUs / 1000.0 / (s_aReady + s_aFailed) : 0.0,
                      s_aLatMaxUs / 1000.0, s_aDrawsSkipped, s_aComputeMade, s_aDispatchSkipped, s_aIndirectHeld, s_aWaits, s_aPrivate, s_aNoRoom, s_aBusy, s_aBackground, s_aLoading);
+            if (s_async && s_asyncBackground)   // 0.7.7
+                PLOG("SHADERS: background stand-ins %ld (%ld of them wait when drawn instead of skipping) | waiting now %ld (%.0f MB) | made the normal way because %d MB were waiting: %ld",
+                     s_aBgMade, s_aBgWaitOnDraw, s_aQueuedBg, s_aBgBytes / 1048576.0, s_asyncBgMaxMB, s_aBgFull);
             if (s_async && s_asyncEffects)   // 0.7.5
                 PLOG("SHADERS: AsyncEffects stand-ins - G-buffer geometry with no vertex layout %ld, blended HDR effects %ld | passes turned down for their kind %ld",
                      s_aGbufNoInput, s_aHdrEffect, s_aPassSkipped);
@@ -688,23 +701,29 @@ static DWORD WINAPI PreloadWorker(LPVOID)
     {
         if (s_preStop) break;
         // Never fight the game's own synchronous shader compiles for the driver compiler lock.
-        while (s_gameCompiling > 0 && !s_preStop) Sleep(5);
+        // 0.7.7: only the game's frame-side compiles (normal priority) pause the preload - not its background
+        // precompiling - and a cold driver cache doesn't shrink it to one thread (it runs at the lowest priority):
+        // Stalker 2 run 9 built 412 pipelines in its first 3 minutes that way, and play stuttered on the rest
+        // when loaded in early (run 8). Run 10 (this way): play after a cold launch was smooth.
+        const bool own = true;
+        volatile LONG& gameBusy = s_gameCompilingFg;
+        while (gameBusy > 0 && !s_preStop) Sleep(5);
         // When the driver shader cache is cold (e.g. after a driver update or cache clear):
         // cap to 1 thread on sustained cold compiles (>=10 ms each) so the game stays playable,
         // or 2 threads during mild cold compiles once gameplay is underway.
-        bool deepCold = s_preColdRun >= 10;
+        bool deepCold = !own && s_preColdRun >= 10;
         if (deepCold && s_asked >= 10 && !InterlockedExchange(&s_preColdWarned, 1))
             PLOG("SHADERS: graphics driver cache is cold - throttling preload to 1 thread (run 'Prepare shaders now' in Glidepath Manager for instant startups)");
-        while (!s_preStop && (s_gameCompiling > 0 ||
+        while (!s_preStop && (gameBusy > 0 ||
                (deepCold && s_asked >= 10 && s_preActive >= 1) ||
-               (s_preCold && s_asked >= 50 && s_preActive >= 2)))
+               (!own && s_preCold && s_asked >= 50 && s_preActive >= 2)))
             Sleep(5);
         if (s_preStop) break;
         LONG i = InterlockedIncrement(&s_next) - 1;
         if (i >= (LONG)s_work.size()) break;
         const std::string& key = *s_work[i].second;
         AcquireSRWLockShared(&s_lock);
-        bool have = s_held.count(key) != 0;
+        bool have = s_held.count(key) != 0 || s_aPending.count(key) != 0;   // 0.7.7: or a stand-in already building it
         ReleaseSRWLockShared(&s_lock);
         if (have) { InterlockedIncrement(&s_preHad); InterlockedIncrement(&s_preDone); continue; }
         ID3D12PipelineState* pso = NULL;
@@ -720,7 +739,7 @@ static DWORD WINAPI PreloadWorker(LPVOID)
         else if (bms < 1.0) InterlockedExchange(&s_preCold, 0);
         if (bms >= 10.0) InterlockedIncrement(&s_preColdRun);
         else if (bms < 2.0) InterlockedExchange(&s_preColdRun, 0);
-        if (s_preColdRun >= 10 && s_asked >= 10 && !s_preStop) Sleep(15);
+        if (!own && s_preColdRun >= 10 && s_asked >= 10 && !s_preStop) Sleep(15);
         if (SUCCEEDED(hr) && pso) { Hold(key, pso, false); InterlockedIncrement(&s_preMade); InterlockedExchange(&s_failRun, 0); }
         else
         {
@@ -742,7 +761,7 @@ static DWORD WINAPI PreloadWorker(LPVOID)
             }
         }
         InterlockedIncrement(&s_preDone);
-        if (s_preCold && s_asked >= 50) Sleep(1);
+        if (!own && s_preCold && s_asked >= 50) Sleep(1);
     }
     if (InterlockedDecrement(&s_preRunning) == 0)
     {
@@ -847,7 +866,7 @@ static void* s_proxyVt;   // every stand-in's vtable: how one is told apart from
 static SRWLOCK s_aqLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE s_aqCv = CONDITION_VARIABLE_INIT;
 static std::deque<AsyncPso*> s_aq;
-static std::unordered_map<std::string, AsyncPso*> s_aPending;   // under s_lock: stand-ins still compiling
+static std::deque<AsyncPso*> s_aqBg;   // 0.7.7: background stand-ins, after s_aq
 
 struct AsyncPso final : ID3D12PipelineState
 {
@@ -866,7 +885,10 @@ struct AsyncPso final : ID3D12PipelineState
     std::deque<std::vector<D3D12_VIEW_INSTANCE_LOCATION>> views;
     ID3D12RootSignature* rs = NULL;
     bool compute = false;
-    LONG no = 0;   // 0.6.8: its number, for the log
+    LONG no = 0;   // 0.6.8: its number, for the log (0 = a background one, not logged)
+    bool bg = false;           // 0.7.7: asked by a background thread (counted in s_aQueuedBg)
+    bool waitOnDraw = false;   // 0.7.7: a pass never skipped (UI, full-screen): drawing with it waits for it
+    size_t bytes = 0;          // 0.7.7: copied inputs, for AsyncBackgroundMaxMB
     // what the game stores on it (kept here: the real one may not exist yet)
     SRWLOCK pdLock = SRWLOCK_INIT;
     struct PD { GUID g; std::vector<BYTE> data; IUnknown* unk; bool isUnk; };
@@ -1192,7 +1214,7 @@ static bool HdrFormat(DXGI_FORMAT f)
 {
     return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT;
 }
-static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
+static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a, bool anyPass = false)
 {
     t_passWhy[0] = 0;
     const BYTE* p = (const BYTE*)d->pPipelineStateSubobjectStream;
@@ -1339,6 +1361,9 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a)
     }
     if (!a->compute && !safe3d && !allBlended && !gbufNoInput && !hdrEffect)
     {
+        // 0.7.7: a background request for a pass that is never skipped: stood in for, but drawing with it
+        // before it is built waits for that one pipeline (moved to the front of the queue)
+        if (anyPass) { a->waitOnDraw = true; return true; }
         bool anyBlend = false;
         for (UINT i = 0; i < numRtv && i < 8; ++i) anyBlend |= rtBlended[indepBlend ? i : 0];
         sprintf_s(t_passWhy, "depth %s, %s, vertex layout %s, %u target%s (first format %d)%s, %s",
@@ -1368,17 +1393,21 @@ static void AsyncBoost(AsyncPso* a)
             break;
         }
     }
+    if (!woke && a->bg)   // 0.7.7: a background one the game needs now goes ahead of everything
+        for (auto it = s_aqBg.begin(); it != s_aqBg.end(); ++it)
+            if (*it == a) { s_aqBg.erase(it); s_aq.push_front(a); InterlockedIncrement(&s_aBoosted); woke = true; break; }
     ReleaseSRWLockExclusive(&s_aqLock);
     if (woke) WakeConditionVariable(&s_aqCv);
 }
 
-static DWORD WINAPI AsyncWorker(LPVOID)
+static DWORD WINAPI AsyncWorker(LPVOID param)
 {
-    SetThreadDescription(GetCurrentThread(), L"Glidepath pipeline compile");
+    const bool bgOnly = param != NULL;   // 0.7.7: an extra thread for background stand-ins (and boosted ones)
+    SetThreadDescription(GetCurrentThread(), bgOnly ? L"Glidepath pipeline compile (background)" : L"Glidepath pipeline compile");
     // below the game's threads: compiles use idle CPU only. At normal priority, 30 of them
     // starved Townfall's menu and level load on a cold first run (470-580 ms frames, a 4.2 s
     // load-in frame; 2026-11-30)
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), bgOnly ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
     // 0.6.8: [Shaders] AsyncPlayThreads (2). Was 6: eleven compute stand-ins at once, six compiling together, had
     // Wukong's RHI thread wait for the process heap's lock 70-80% of each frame (the driver's compiler allocates
     // from it), against 20-40% with one compile running - 40 ms frames for half a second (2026-12-06)
@@ -1386,31 +1415,40 @@ static DWORD WINAPI AsyncWorker(LPVOID)
     for (;;)
     {
         AcquireSRWLockExclusive(&s_aqLock);
+        bool fromBg = false;
         for (;;)
         {
-            if (s_aq.empty()) { SleepConditionVariableSRW(&s_aqCv, &s_aqLock, INFINITE, 0); continue; }
+            // 0.7.7: the game's own requests (s_aq) first, then background stand-ins (s_aqBg); the extra
+            // background threads take from s_aq only what the game is waiting on (boosted)
+            bool fg = !s_aq.empty() && (!bgOnly || s_aq.front()->boosted);
+            if (!fg && s_aqBg.empty()) { SleepConditionVariableSRW(&s_aqCv, &s_aqLock, bgOnly ? 50 : INFINITE, 0); continue; }
             // During steady gameplay, cap concurrent non-urgent driver compiles to playCap so
             // background bursts don't contend for CPU/L3/driver locks; urgent (boosted) on-screen
             // stand-ins and large loading bursts use all threads immediately.
-            if (s_asked >= 300 && s_aQueued < 64 && s_aActive >= playCap && !s_aq.front()->boosted)
+            if (fg && s_asked >= 300 && s_aQueued < 64 && s_aActive >= playCap && !s_aq.front()->boosted)
             {
-                SleepConditionVariableSRW(&s_aqCv, &s_aqLock, 15, 0);
-                continue;
+                if (s_aqBg.empty()) { SleepConditionVariableSRW(&s_aqCv, &s_aqLock, 15, 0); continue; }
+                fg = false;
             }
+            fromBg = !fg;
             break;
         }
-        AsyncPso* a = s_aq.front(); s_aq.pop_front();
+        AsyncPso* a;
+        if (fromBg) { a = s_aqBg.front(); s_aqBg.pop_front(); }
+        else { a = s_aq.front(); s_aq.pop_front(); }
         InterlockedIncrement(&s_aActive);
         ReleaseSRWLockExclusive(&s_aqLock);
         struct Dec
         {
+            AsyncPso* a;
             ~Dec()
             {
                 InterlockedDecrement(&s_aActive);
-                InterlockedDecrement(&s_aQueued);
-                if (s_aQueued > 0) WakeConditionVariable(&s_aqCv);
+                if (a->bg) { InterlockedDecrement(&s_aQueuedBg); InterlockedAdd64(&s_aBgBytes, -(LONG64)a->bytes); }
+                else InterlockedDecrement(&s_aQueued);
+                if (s_aQueued > 0 || s_aQueuedBg > 0) WakeConditionVariable(&s_aqCv);
             }
-        } dec;   // queued = waiting or compiling
+        } dec{ a };   // queued = waiting or compiling
 
         D3D12_PIPELINE_STATE_STREAM_DESC sd = { a->size, a->stream.data() };
         ID3D12PipelineState* real = NULL;
@@ -1475,7 +1513,7 @@ static DWORD WINAPI AsyncWorker(LPVOID)
         SetEvent(a->done);
         LARGE_INTEGER now; QueryPerformanceCounter(&now);
         LONG us = (LONG)((now.QuadPart - a->made) * 1000000 / s_freq);
-        if (a->no <= 400 && us >= 20000)
+        if (a->no > 0 && a->no <= 400 && us >= 20000)
             PLOG("SHADERS: stand-in %ld ready after %.0f ms (dispatches skipped so far %lld, draws %lld)", a->no, us / 1000.0, s_aDispatchSkipped, s_aDrawsSkipped);
         InterlockedAdd64(&s_aLatTotalUs, us);
         for (LONG m = s_aLatMaxUs; us > m; m = s_aLatMaxUs)
@@ -1583,6 +1621,12 @@ static ID3D12PipelineState* Settle(CL* l, ID3D12PipelineState* p, bool* skip)
     ID3D12PipelineState* r = RealOf(p, false);
     if (r) { SkipClear(l); return r; }
     if (a->state == 2) { SkipSet(l); *skip = true; return NULL; }   // never compiled: what it draws stays hidden
+    if (a->waitOnDraw)   // 0.7.7: a pass that is never skipped - wait for this one pipeline (boosted to the front)
+    {
+        r = RealOf(p, true);
+        if (r) { SkipClear(l); return r; }
+        SkipSet(l); *skip = true; return NULL;
+    }
     AsyncBoost(a);
     if (SkipSet(l)) { *skip = true; return NULL; }
     r = RealOf(p, true);
@@ -3615,6 +3659,10 @@ void PsoInit(const char* ini, const char* dir)
     s_asyncEffects = GetPrivateProfileIntA("Shaders", "AsyncEffects", 0, ini) ? 1 : 0;   // 0.7.5
     s_asyncGuard = GetPrivateProfileIntA("Shaders", "AsyncComputeGuard", 1, ini) ? 1 : 0;
     s_asyncBackground = GetPrivateProfileIntA("Shaders", "AsyncBackground", 0, ini) ? 1 : 0;
+    s_asyncBgThreads = GetPrivateProfileIntA("Shaders", "AsyncBackgroundThreads", 0, ini);
+    if (s_asyncBgThreads <= 0 || s_asyncBgThreads > 64) s_asyncBgThreads = AutoThreads(1, 4, 24);
+    s_asyncBgMaxMB = GetPrivateProfileIntA("Shaders", "AsyncBackgroundMaxMB", 2048, ini);
+    if (s_asyncBgMaxMB < 64) s_asyncBgMaxMB = 64;
     s_asyncAfterLoadMs = GetPrivateProfileIntA("Shaders", "AsyncAfterLoadMs", 3000, ini);
     if (s_asyncMaxQueue < 1) s_asyncMaxQueue = 256;
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_freq = f.QuadPart;
@@ -3717,11 +3765,23 @@ void PsoDeviceReady(ID3D12Device* dev, PFN_CPS oCPS, PFN_CRS oCRS)
         probe->Release();
         s_aOrig = oCPS;
         if (AsyncInstall(dev))
+        {
             for (int i = 0; i < s_asyncThreads; ++i)
             {
                 HANDLE th = CreateThread(NULL, 0, AsyncWorker, NULL, 0, NULL);
                 if (th) CloseHandle(th);
             }
+            if (s_asyncBackground)   // 0.7.7: more threads for the game's background requests, at the lowest priority
+            {
+                for (int i = s_asyncThreads; i < s_asyncBgThreads; ++i)
+                {
+                    HANDLE th = CreateThread(NULL, 0, AsyncWorker, (LPVOID)1, 0, NULL);
+                    if (th) CloseHandle(th);
+                }
+                PLOG("SHADERS: background stand-ins ON - the game's own background shader builds get a stand-in at once and are built on %d threads (up to %d MB of them waiting)",
+                     s_asyncBgThreads > s_asyncThreads ? s_asyncBgThreads : s_asyncThreads, s_asyncBgMaxMB);
+            }
+        }
         else s_async = 0;
     }
     LARGE_INTEGER now; QueryPerformanceCounter(&now); s_t0 = now.QuadPart;
@@ -3801,16 +3861,18 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     // GLIDEPATH 0.4: a graphics pipeline not held yet - a stand-in at once, compiled in the background
     // a loading burst (the queue already long): made the normal way, as before - stand-ins are for
     // the few new pipelines mid-play, not thousands at once (their objects would stay hidden long)
-    bool busy = s_async && s_aQueued >= s_asyncMaxQueue;
-    if (busy) InterlockedIncrement(&s_aBusy);
+    const bool lowPrio = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL;
+    const bool bgStand = s_async && s_asyncBackground && lowPrio;   // 0.7.7
+    bool busy = s_async && (bgStand ? s_aBgBytes >= ((LONG64)s_asyncBgMaxMB << 20) : s_aQueued >= s_asyncMaxQueue);
+    if (busy) InterlockedIncrement(bgStand ? &s_aBgFull : &s_aBusy);
     // GLIDEPATH 0.6.8: a request from a thread below normal priority is a background precompile (Unreal's
     // "Background Worker" threads: 29,482 stand-ins in the two minutes of Black Myth: Wukong's shader
     // compile screen). No frame is waiting for it, so it is made the normal way - the caller gets the
     // real pipeline, and the game's own cache is saved complete.
-    bool background = s_async && !busy && !s_asyncBackground && GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL;
+    bool background = s_async && !busy && !s_asyncBackground && lowPrio;
     if (background) InterlockedIncrement(&s_aBackground);
     double sinceFrame = 0, sinceLoad = 0;
-    bool loading = s_async && !busy && !background && LoadingNow(&sinceFrame, &sinceLoad);   // 0.6.8
+    bool loading = s_async && !busy && !background && !bgStand && LoadingNow(&sinceFrame, &sinceLoad);   // 0.6.8 (0.7.7: not for background ones)
     if (loading) InterlockedIncrement(&s_aLoading);
     if (s_async && !busy && !background && !loading && s_aOrig && d == s_dev &&
         (riid == __uuidof(ID3D12PipelineState) || riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Pageable) ||
@@ -3828,9 +3890,11 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
             return S_OK;   // already recorded with the first request
         }
         a = new AsyncPso();
-        if (CopyStream(desc, a))
+        a->bg = bgStand;
+        if (CopyStream(desc, a, bgStand))
         {
             a->key = key;
+            if (a->bg) { a->bytes = a->size; for (auto& bl : a->blobs) a->bytes += bl.size(); }
             LARGE_INTEGER now; QueryPerformanceCounter(&now); a->made = now.QuadPart;
             AcquireSRWLockExclusive(&s_lock);
             auto ins = s_aPending.emplace(key, a);
@@ -3840,14 +3904,20 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
             if (other) { a->Release(); *pp = static_cast<ID3D12PipelineState*>(other); InterlockedIncrement(&s_aShared); return S_OK; }
             a->AddRef();   // the worker's
             AcquireSRWLockExclusive(&s_aqLock);
-            s_aq.push_back(a);
-            InterlockedIncrement(&s_aQueued);
+            if (a->bg)
+            {
+                s_aqBg.push_back(a);
+                InterlockedIncrement(&s_aQueuedBg);
+                InterlockedAdd64(&s_aBgBytes, (LONG64)a->bytes);
+            }
+            else { s_aq.push_back(a); InterlockedIncrement(&s_aQueued); }
             ReleaseSRWLockExclusive(&s_aqLock);
             WakeConditionVariable(&s_aqCv);
             *pp = static_cast<ID3D12PipelineState*>(a);
-            a->no = InterlockedIncrement(&s_aMade);
+            if (a->bg) { InterlockedIncrement(&s_aBgMade); if (a->waitOnDraw) InterlockedIncrement(&s_aBgWaitOnDraw); }
+            else a->no = InterlockedIncrement(&s_aMade);
             if (a->compute) { InterlockedIncrement(&s_aComputeMade); InterlockedIncrement(&s_aComputePending); }
-            if (a->no <= 400)
+            if (a->no > 0 && a->no <= 400)
             {
                 char who[64]; ThreadLabel(who, sizeof(who));
                 PLOG("SHADERS: stand-in %ld (%s) asked by %s | last frame ended %.0f ms ago, last load ended %.1f s ago%s",
@@ -3870,7 +3940,9 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     if (!stoodIn)
     {
         InterlockedIncrement(&s_gameCompiling);
+        if (!lowPrio) InterlockedIncrement(&s_gameCompilingFg);
         hr = orig(d, desc, riid, pp);
+        if (!lowPrio) InterlockedDecrement(&s_gameCompilingFg);
         InterlockedDecrement(&s_gameCompiling);
         InterlockedIncrement(&s_compiled);
         if (FAILED(hr) || !*pp) return hr;

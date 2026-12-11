@@ -36,6 +36,7 @@ public static class SafeModeService
         ("FrameRate", "LowLatency", "0"),
         ("Overlay", "Overlay", "0"), ("Prefetch", "Prefetch", "0"), ("Input", "Mode", "off"),
         ("Diagnostics", "HitchRecorder", "0"),
+        ("Diagnostics", "Diagnose", "0"),
         ("UE", "Enabled", "0"), ("UE", "RemoveBlock", "1"),
     };
 

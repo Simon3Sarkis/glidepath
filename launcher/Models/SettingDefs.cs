@@ -352,6 +352,15 @@ public static class SettingCatalog
             Hint: "A minute is a good length."),
 
         // ---------------- For troubleshooting ----------------
+        new(GTrouble, "Diagnostics", "Diagnose", "Diagnose stutters",
+            "Play normally - no keys to press - and Glidepath names the cause of each stutter as it happens: a screen the " +
+            "game built (and whether for the first time), something it stopped to read from disk, a shader the frame " +
+            "waited for, graphics memory requests, waits in the driver, or a loading screen. When nothing explains a " +
+            "stutter it says so instead of guessing.\n\nAfter you play, the Sessions tab's \"Why it stuttered\" shows each " +
+            "cause with what fixes it. It also turns on the hitch recorder and a few logs that only read, so turn it off " +
+            "again once you have your answer. Read at launch.",
+            SettingKind.Toggle, "0",
+            Hint: "Names the cause of each stutter while you play, then shows the fix."),
         new(GTrouble, "Advanced", "SafeMode", "Safe mode after crashes",
             "After two crashed launches in a row, the next launches start with Glidepath's optional and experimental parts " +
             "off (your settings stay as they are; a copy is used). After a launch of 2 minutes or more without a crash, " +

@@ -371,6 +371,18 @@ public class StatsWindow
     public string VramText => VramBudgetMB > 0 ? $"{VramMB / 1024.0:F1} / {VramBudgetMB / 1024.0:F1} GB" : $"{VramMB} MB";
 }
 
+/// <summary>A CAUSE line ([Diagnostics] Diagnose): what one stutter was, named while the game ran.</summary>
+public class CauseEvent
+{
+    public double FrameMs { get; set; }
+    public double AtSec { get; set; }
+    public string Kind { get; set; } = "";      // loading, asset, shader, shaderbg, screen, memory, driver, unknown
+    public string Confidence { get; set; } = "";
+    public string Subject { get; set; } = "";
+    public string Detail { get; set; } = "";
+    public bool FirstTime => Detail.StartsWith("built for the first time");
+}
+
 public class HitchEvent
 {
     public double FrameMs { get; set; }
@@ -424,6 +436,7 @@ public class LogSummary
     public int ShadersNewToFile { get; set; }
     /// <summary>Every hitch in the log, in order (TopHitches keeps only the worst).</summary>
     public List<HitchEvent> AllHitches { get; set; } = new();
+    public List<CauseEvent> Causes { get; set; } = new();
     /// <summary>"SUB left with the game" counts: kind → number of requests the pool didn't take.</summary>
     public Dictionary<string, int> LeftWithGame { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Requests that fell back to the driver because a pool hit its size limit.</summary>

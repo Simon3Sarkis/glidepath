@@ -1,8 +1,9 @@
+using System.Text.RegularExpressions;
 using GlidepathManager.Models;
 
 namespace GlidepathManager.Services;
 
-public enum FixVerdict { CanFix, MayHelp, CannotFix, Normal, Info }
+public enum FixVerdict { CanFix, MayHelp, CannotFix, Normal, Info, NotYet }
 
 /// <summary>One setting the analysis or the optimizer wants changed, and why.</summary>
 public record SettingChange(string Section, string Key, string Value, string Reason)
@@ -55,6 +56,7 @@ public class StutterGroup
         FixVerdict.MayHelp => "Glidepath may help",
         FixVerdict.CannotFix => "Inside the game",
         FixVerdict.Normal => "Normal",
+        FixVerdict.NotYet => "No fix in Glidepath yet",
         _ => "Good to know",
     };
     public bool HasChanges => Changes.Count > 0;
@@ -243,7 +245,7 @@ public static class StutterAnalysisService
 
         game.Verdict = FixVerdict.CannotFix;
         game.Explanation = "The frame spent no notable time on graphics memory, shaders or driver waits. The time went into the game's own code: loading and starting things in the area, physics, scripts or audio.";
-        game.VerdictText = "This is in the game's own code, so settings from outside can't remove it. A faster CPU or the game's own updates are what help.";
+        game.VerdictText = "This is in the game's own code. Turn on Diagnose stutters (For troubleshooting) and play once: it names what the game was doing in each of these.";
         if (isUe)
         {
             bool ueEnabled = !ini.TryGetValue("UE:Enabled", out var ueEn) || ueEn.Trim() != "0";
@@ -269,13 +271,26 @@ public static class StutterAnalysisService
             }
         }
 
-        foreach (var grp in new[] { memory, vram, shaders, driver, game, afterLoad, loading })
-            if (grp.Count > 0) r.Groups.Add(grp);
+        if (log.Causes.Count > 0)
+            r.Groups.AddRange(CauseGroups(log, ini, isUe, shaders, memory, driver, loading, afterLoad, game));   // 0.7.7: Diagnose named each one
+        else
+        {
+            foreach (var grp in new[] { memory, vram, shaders, driver, game, afterLoad, loading })
+                if (grp.Count > 0) r.Groups.Add(grp);
+            if (game.Count + memory.Count + driver.Count + shaders.Count > 0 && !On(ini, "Diagnostics", "Diagnose"))
+                r.Groups.Add(new StutterGroup
+                {
+                    Title = "Want each stutter named?", Glyph = "\uE721", Verdict = FixVerdict.Info,
+                    CountNote = "Diagnose stutters",
+                    Explanation = "Turn on Diagnose stutters and play once, with no keys to press. Glidepath then names each stutter as it happens - a screen the game built, something it read from disk, a shader the frame waited for - and this card shows what fixes each one.",
+                    Changes = { new("Diagnostics", "Diagnose", "1", "names the cause of each stutter while you play") },
+                });
+        }
 
         // ---- headline
-        int gameplay = r.Groups.Where(x => x != loading && x != afterLoad).Sum(x => x.Count);
+        int gameplay = r.Groups.Where(x => x != loading && x != afterLoad && x.Title != loading.Title && x.Title != afterLoad.Title).Sum(x => x.Count);
         double minutes = log.StatsWindows.Count * 0.5;
-        var top = r.Groups.Where(x => x != loading && x != afterLoad).OrderByDescending(x => x.TotalMs).FirstOrDefault();
+        var top = r.Groups.Where(x => x != loading && x != afterLoad && x.Title != loading.Title && x.Title != afterLoad.Title).OrderByDescending(x => x.TotalMs).FirstOrDefault();
         if (gameplay == 0)
             r.Headline = loading.Count + afterLoad.Count > 0 ? "Smooth while playing: the only hitches were around loading." : "No stutters in the last session.";
         else
@@ -290,10 +305,10 @@ public static class StutterAnalysisService
                 + (around == 0 ? "" : around == 1 ? " " + Loc.T("Plus 1 around loading.") : " " + Loc.F("Plus {0} around loading.", around));
         }
         var rec = HitchRecorderService.Read(g.BinDir, g.ExeName, Math.Max(1, int.TryParse(Get(ini, "Advanced", "HitchMs"), out int hms) ? hms : 20));
-        if (rec != null) r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad)), Recorder(rec, log));
+        if (rec != null) r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad && x.Title != loading.Title && x.Title != afterLoad.Title)), Recorder(rec, log));
         if (pacing != null)
         {
-            r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad)), pacing);
+            r.Groups.Insert(Math.Min(r.Groups.Count, r.Groups.Count(x => x != loading && x != afterLoad && x.Title != loading.Title && x.Title != afterLoad.Title)), pacing);
             if (gameplay == 0) r.Headline = Loc.T("No big stutters, but frames arrive unevenly.");
             else r.Summary += Loc.T(" Frames also arrive unevenly between the hitches (see Uneven frame pacing).");
         }
@@ -306,6 +321,138 @@ public static class StutterAnalysisService
                 r.Summary += Loc.F(" Most came early ({0} in the first half, {1} in the second), so it settled down as you played.", early, late);
         }
         return r;
+    }
+
+    // ---- 0.7.7: [Diagnostics] Diagnose - the CAUSE lines, grouped by what each stutter was
+    static readonly Regex RxOfClass = new(@": (\d+) of this class", RegexOptions.Compiled);
+
+    /// <summary>"W_PDABookView_C" -> "PDA Book View"</summary>
+    public static string ScreenName(string cls)
+    {
+        string s = cls;
+        foreach (var pre in new[] { "WBP_", "WB_", "W_", "UI_", "BP_" })
+            if (s.StartsWith(pre, StringComparison.OrdinalIgnoreCase)) { s = s[pre.Length..]; break; }
+        if (s.EndsWith("_C")) s = s[..^2];
+        s = Regex.Replace(s.Replace('_', ' '), @"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ");
+        return s.Trim();
+    }
+
+    static List<StutterGroup> CauseGroups(LogSummary log, Dictionary<string, string> ini, bool isUe,
+                                          StutterGroup shadersRef, StutterGroup memoryRef, StutterGroup driverRef, StutterGroup loadingRef, StutterGroup afterLoadRef, StutterGroup gameRef)
+    {
+        var groups = new List<StutterGroup>();
+        // unnamed hitches in the seconds after a load are the game settling into the area
+        var loadEnds = log.Causes.Where(c => c.Kind == "loading").Select(c => c.AtSec).ToList();
+        bool AfterLoad(CauseEvent c) => loadEnds.Any(t => c.AtSec > t && c.AtSec - t <= AfterLoadingSec);
+        StutterGroup Fill(StutterGroup grp, IEnumerable<CauseEvent> evs)
+        {
+            foreach (var e in evs) { grp.Count++; grp.TotalMs += e.FrameMs; grp.WorstMs = Math.Max(grp.WorstMs, e.FrameMs); grp.Times.Add(e.AtSec); }
+            return grp;
+        }
+
+        // screens: one group per screen class, first builds apart from rebuilds
+        string keepNow = Get(ini, "Fix", "KeepWidgets");
+        foreach (var byScreen in log.Causes.Where(c => c.Kind == "screen").GroupBy(c => (c.Subject, c.FirstTime)))
+        {
+            var (cls, first) = byScreen.Key;
+            int perOpen = byScreen.Select(c => RxOfClass.Match(c.Detail)).Where(m => m.Success).Select(m => int.Parse(m.Groups[1].Value)).DefaultIfEmpty(1).Max();
+            var grp = Fill(new StutterGroup { Title = Loc.F("Opening a screen: {0}", ScreenName(cls)), Glyph = "\uE737" }, byScreen);
+            if (first)
+            {
+                grp.Explanation = Loc.F("The game builds this screen ({0}) from scratch the first time you open it, and the frame waits while it does. Later opens reuse it.", cls);
+                grp.Verdict = FixVerdict.NotYet;
+                grp.VerdictText = "Glidepath can't build screens ahead of time yet. Export report… and send it to the Glidepath developer: this stutter is named, so it can be worked on.";
+            }
+            else
+            {
+                grp.Explanation = Loc.F("The game throws this screen ({0}) away when you close it and builds it again every time you open it.", cls);
+                bool kept = keepNow.Split(',', ';', ' ').Any(k => k.Trim().Equals(cls, StringComparison.OrdinalIgnoreCase));
+                if (perOpen == 1 && !kept && isUe)
+                {
+                    grp.Verdict = FixVerdict.CanFix;
+                    grp.VerdictText = "Glidepath can keep the screen after its first build and hand it back on the next open.";
+                    string list = string.IsNullOrWhiteSpace(keepNow) ? cls : keepNow.Trim() + ", " + cls;
+                    grp.Changes.Add(new("Fix", "KeepWidgets", list, "keeps this screen after its first build"));
+                }
+                else if (kept)
+                {
+                    grp.Verdict = FixVerdict.MayHelp;
+                    grp.VerdictText = "Glidepath already keeps this screen; the game still rebuilt it (a different world or owner, or it was still on screen).";
+                }
+                else
+                {
+                    grp.Verdict = FixVerdict.NotYet;
+                    grp.VerdictText = Loc.F("The game builds {0} of these each time, as separate pieces; keeping one doesn't cover them. Export report… and send it to the Glidepath developer.", perOpen);
+                }
+            }
+            groups.Add(grp);
+        }
+
+        // assets read from disk while playing
+        var assets = log.Causes.Where(c => c.Kind == "asset").ToList();
+        if (assets.Count > 0)
+        {
+            var grp = Fill(new StutterGroup { Title = "Waiting for something to load from disk", Glyph = "\uE896" }, assets);
+            var names = assets.GroupBy(a => a.Subject).OrderByDescending(x => x.Count()).Take(3).Select(x => x.Key.Split('/').Last());
+            grp.Explanation = Loc.F("The game stopped to read something it needed right away from disk: {0}.", string.Join(", ", names));
+            if (isUe && (!On(ini, "Preload", "Keep") || !On(ini, "Preload", "Preload")))
+            {
+                grp.Verdict = FixVerdict.CanFix;
+                grp.VerdictText = "Glidepath can remember these and load them in the background at the start, and keep them loaded.";
+                foreach (var k in new[] { "Learn", "Keep", "Preload" })
+                    if (!On(ini, "Preload", k)) grp.Changes.Add(new("Preload", k, "1", "loads what the game stopped for ahead of time"));
+            }
+            else
+            {
+                grp.Verdict = isUe ? FixVerdict.MayHelp : FixVerdict.CannotFix;
+                grp.VerdictText = isUe ? "Loading ahead is on; these were new this session and are remembered for next time." : "Glidepath's loading ahead works in Unreal Engine 5 games only.";
+            }
+            groups.Add(grp);
+        }
+
+        // shaders: on the frame's own thread (sure), or a background build the frame waited for (likely)
+        var sh = log.Causes.Where(c => c.Kind is "shader" or "shaderbg").ToList();
+        if (sh.Count > 0)
+        {
+            var grp = Fill(new StutterGroup { Title = shadersRef.Title, Glyph = shadersRef.Glyph }, sh);
+            int bg = sh.Count(c => c.Kind == "shaderbg");
+            grp.Explanation = shadersRef.Explanation + (bg > 0 ? " " + Loc.F("{0} of these were built on a background thread that the frame then waited for.", bg) : "");
+            grp.Verdict = shadersRef.Verdict; grp.VerdictText = shadersRef.VerdictText; grp.Changes = shadersRef.Changes;
+            groups.Add(grp);
+        }
+
+        void Reuse(string kind, StutterGroup reference)
+        {
+            var evs = log.Causes.Where(c => c.Kind == kind).ToList();
+            if (evs.Count == 0) return;
+            var grp = Fill(new StutterGroup { Title = reference.Title, Glyph = reference.Glyph }, evs);
+            grp.Explanation = reference.Explanation; grp.Verdict = reference.Verdict; grp.VerdictText = reference.VerdictText; grp.Changes = reference.Changes;
+            groups.Add(grp);
+        }
+        Reuse("memory", memoryRef);
+        Reuse("driver", driverRef);
+
+        var settle = log.Causes.Where(c => c.Kind == "unknown" && AfterLoad(c)).ToList();
+        var unknown = log.Causes.Where(c => c.Kind == "unknown" && !AfterLoad(c)).ToList();
+        if (unknown.Count > 0)
+        {
+            var grp = Fill(new StutterGroup { Title = "Cause not named yet", Glyph = gameRef.Glyph }, unknown);
+            grp.Explanation = "None of Glidepath's checks explains these: no screen was built, nothing was read from disk, no shader or graphics memory work took the time. The game's own code did something else.";
+            int withBg = unknown.Count(c => c.Detail.Contains("shader build(s) on background threads"));
+            if (withBg >= unknown.Count / 2 && withBg > 0)
+                grp.Explanation += " " + Loc.F("In {0} of them the game was building shaders on background threads at the same time, so that is the lead to follow.", withBg);
+            grp.Verdict = FixVerdict.Info;
+            grp.VerdictText = "What the game's threads were doing is in \"What the game was doing in the hitches\" below. Export report… sends it to the Glidepath developer to name.";
+            groups.Add(grp);
+        }
+        if (settle.Count > 0)
+        {
+            var grp = Fill(new StutterGroup { Title = afterLoadRef.Title, Glyph = afterLoadRef.Glyph }, settle);
+            grp.Explanation = afterLoadRef.Explanation; grp.Verdict = FixVerdict.Normal;
+            groups.Add(grp);
+        }
+        Reuse("loading", loadingRef);
+        return groups.OrderBy(x => x.Verdict == FixVerdict.Normal).ThenByDescending(x => x.TotalMs).ToList();
     }
 
     /// <summary>The hitch recorder's samples, in words: what the frame thread did, and what kept the other threads busy.</summary>
