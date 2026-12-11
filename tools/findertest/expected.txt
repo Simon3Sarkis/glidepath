@@ -1,0 +1,3 @@
+# findertest: <exe> <finders> - offsets confirmed in play (update when a game patch moves them)
+SB-Win64-Shipping.exe CreateWidget=0x3D265F0 ClassByRef=0 AddToScreen=0x3D20800 FullScreenOff=0x258 TakeWidget=0x0 TakeThunk=0x0 StaticLoadObject=0x2B97B30
+Stalker2-Win64-Shipping.exe CreateWidget=0x932EC2 ClassByRef=1 AddToScreen=0x0 FullScreenOff=0x0 TakeWidget=0x91A062 TakeThunk=0x91C1C2 StaticLoadObject=0x36545B

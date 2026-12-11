@@ -411,6 +411,10 @@ static void __fastcall AddToScreen(void* self, void* localPlayer, int zOrder)
 }
 
 // ---------------------------------------------------------------- finding them
+// the exe the finders look in: the game's own, or (offline self-test, tools\findertest) a game exe mapped by the test
+static BYTE* s_img;
+static BYTE* Img() { return s_img ? s_img : (BYTE*)GetModuleHandleA(NULL); }
+
 static BYTE* FuncStart(BYTE* addr)
 {
     DWORD64 ib = 0;
@@ -450,7 +454,7 @@ template <class F> static void ForReadable(BYTE* p, size_t n, F f)
 
 static BYTE* ByWideText(const wchar_t* text)
 {
-    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    BYTE* base = Img();
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
     IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     size_t nb = (wcslen(text) + 1) * 2;
@@ -486,7 +490,7 @@ static BYTE* ByWideText(const wchar_t* text)
 //   lea rax, [rip+thunk] ; mov [r8], rax ; ... ; call TakeWidget_Private
 static BYTE* AnsiText(const char* text, bool suffix)
 {
-    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    BYTE* base = Img();
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
     IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     size_t nb = strlen(text) + 1;
@@ -512,7 +516,7 @@ static bool FindTakeWidget(BYTE** take, BYTE** thunk)
     BYTE* a = AnsiText("SSpacer", false);
     BYTE* b = AnsiText("UMG/Private/UserWidget.cpp", true);
     if (!a || !b) return false;
-    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    BYTE* base = Img();
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
     IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     BYTE* fa[64]; int na = 0; BYTE* fb[64]; int nbf = 0;
@@ -629,7 +633,7 @@ void WidgetLogInit(const char* ini, PFN_Log log, PFN_Hook hook)
     s_minMs = GetPrivateProfileIntA("Diagnostics", "WidgetLogMinUs", 500, ini) / 1000.0;
     BYTE* create = ByWideText(L"Unable to create the widget {0}, no outer provided.");
     BYTE* add = ByWideText(L"WidgetAlreadyOnScreen");
-    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    BYTE* base = Img();
     s_clsByRef = create && ClassArgByRef(create);
     bool okC = create && hook(create, (void*)Create, (void**)&s_create);
     if (add) s_fullScreenOff = FindFullScreenOff(add);
@@ -657,4 +661,22 @@ void WidgetLogInit(const char* ini, PFN_Log log, PFN_Hook hook)
         HANDLE t = CreateThread(NULL, 0, NamesThread, NULL, 0, NULL);
         if (t) CloseHandle(t);
     }
+}
+
+// GLIDEPATH 0.7.7: offline self-test (tools\findertest\findertest.exe <game.exe>): every finder above, run on a game exe
+// mapped as an image without running it. Offsets from the exe's start; 0 = not found.
+int WidgetFindersTest(BYTE* img, char* out, int cap)
+{
+    s_img = img;
+    BYTE* create = ByWideText(L"Unable to create the widget {0}, no outer provided.");
+    BYTE* add = ByWideText(L"WidgetAlreadyOnScreen");
+    BYTE* take = NULL; BYTE* thunk = NULL;
+    bool okT = FindTakeWidget(&take, &thunk);
+    BYTE* lo = ByWideText(L"Failed to find object '{ClassName} {OuterName}.{ObjectName}'");
+    auto rel = [&](BYTE* p) { return p ? (unsigned long long)(p - img) : 0ull; };
+    sprintf_s(out, cap, "CreateWidget=0x%llX ClassByRef=%d AddToScreen=0x%llX FullScreenOff=0x%X TakeWidget=0x%llX TakeThunk=0x%llX StaticLoadObject=0x%llX",
+              rel(create), create && ClassArgByRef(create) ? 1 : 0, rel(add), add ? FindFullScreenOff(add) : 0,
+              okT ? rel(take) : 0ull, okT ? rel(thunk) : 0ull, rel(lo));
+    s_img = NULL;
+    return (create ? 1 : 0) + (okT ? 1 : 0) + (lo ? 1 : 0);
 }
