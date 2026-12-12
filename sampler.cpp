@@ -164,13 +164,16 @@ static char    s_whileThread[64], s_whileSite[128];   // GLIDEPATH 0.7.2: [Diagn
 static char    s_hot[8][96]; static int s_nHot;       // GLIDEPATH 0.7.2: [Diagnostics] HotSpots = function,...
 
 // Walks the paused thread's stack into `out`. No locks, no allocation.
-static int Walk(CONTEXT* c, UINT64* out)
+// GLIDEPATH 0.7.7: only inside the thread's stack [lo, hi): a read of the guard page just below it would be taken
+// by THIS thread - Windows then drops the guard, and the game thread crashes the next time its stack has to grow.
+static int Walk(CONTEXT* c, UINT64* out, UINT64 lo, UINT64 hi)
 {
     int n = 0;
     __try
     {
         while (n < MAX_FRAMES && c->Rip)
         {
+            if (lo && (c->Rsp < lo || c->Rsp + 8 > hi)) break;
             out[n++] = c->Rip;
             int mi = ModOf(c->Rip);
             const RUNTIME_FUNCTION* f = mi >= 0 ? FuncOf(s_mods[mi], c->Rip) : NULL;
@@ -195,14 +198,23 @@ static int Walk(CONTEXT* c, UINT64* out)
 static LONG s_dropSuspend, s_dropContext, s_dropEmpty;   // samples lost, by why (in each report)
 static DWORD s_lastCtxError;
 
+typedef LONG (NTAPI* PFN_NtQIT2)(HANDLE, int, PVOID, ULONG, PULONG);
+struct GpThreadBasic { LONG exitStatus; PVOID teb; PVOID pid, tid; ULONG_PTR affinity; LONG prio, basePrio; };
 static void SampleHandle(HANDLE h, DWORD tid)
 {
+    // the thread's TEB (its NT_TIB holds the stack's top and committed bottom), asked before it is paused
+    static PFN_NtQIT2 qit = (PFN_NtQIT2)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    GpThreadBasic tb = {};
+    const NT_TIB* tib = qit && qit(h, 0 /*ThreadBasicInformation*/, &tb, sizeof(tb), NULL) == 0 ? (const NT_TIB*)tb.teb : NULL;
     if (SuspendThread(h) == (DWORD)-1) { ++s_dropSuspend; return; }
     CONTEXT c = {};
     c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     Sample* s = &s_ring[s_written % RING];
     s->n = 0;
-    if (GetThreadContext(h, &c)) { s->n = (BYTE)Walk(&c, s->pc); if (!s->n) ++s_dropEmpty; }
+    UINT64 lo = 0, hi = 0;
+    if (tib) __try { lo = (UINT64)tib->StackLimit; hi = (UINT64)tib->StackBase; } __except (EXCEPTION_EXECUTE_HANDLER) { lo = hi = 0; }
+    if (!lo || hi <= lo) { ResumeThread(h); ++s_dropContext; return; }   // no known stack: not walked (a guess could break it)
+    if (GetThreadContext(h, &c)) { s->n = (BYTE)Walk(&c, s->pc, lo, hi); if (!s->n) ++s_dropEmpty; }
     else { ++s_dropContext; s_lastCtxError = GetLastError(); }
     ResumeThread(h);
     LARGE_INTEGER q; QueryPerformanceCounter(&q);
@@ -313,7 +325,7 @@ static void NoteHeapOwner(LONGLONG qpc)
     if (it == s_ownerHandles.end())
     {
         if (s_ownerHandles.size() >= 48) return;
-        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
         it = s_ownerHandles.emplace(tid, h).first;
         if (h)
         {
@@ -377,7 +389,7 @@ static void AutoPick(double seconds)
         bool have = false;
         for (int i = 0; i < s_nThreads && !have; ++i) have = s_threads[i].tid == tid;
         if (have) continue;
-        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
         if (h) Track(tid, h, false);
     }
 }
@@ -394,7 +406,7 @@ static void FindThreads()
         bool known = false;
         for (int i = 0; i < s_nThreads && !known; ++i) known = s_threads[i].tid == te.th32ThreadID;
         if (known) continue;
-        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
         if (!h) continue;
         PWSTR wname = NULL; char name[64] = "";
         if (SUCCEEDED(GetThreadDescription(h, &wname)) && wname)

@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "stalker-2",
+  "gameName": "S.T.A.L.K.E.R. 2: Heart of Chornobyl",
+  "exeName": "Stalker2-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-11",
+  "glidepathVersion": "0.7.7",
+  "settings": "Stalker2.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch."
+}

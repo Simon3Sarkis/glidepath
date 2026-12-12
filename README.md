@@ -152,6 +152,7 @@ its recipe and any extra files); a `.gppack` is a zip of the same thing.
 | Senua's Saga: Hellblade II | Unreal Engine 5 |
 | Black Myth: Wukong (see below) | Unreal Engine 5 |
 | Cronos: The New Dawn | Unreal Engine 5 |
+| S.T.A.L.K.E.R. 2: Heart of Chornobyl | Unreal Engine 5 |
 | Lies of P | Unreal Engine 4 |
 | Stellar Blade | Unreal Engine 4 |
 | The First Berserker: Khazan | Unreal Engine 4 |
@@ -308,6 +309,16 @@ Marked `GLIDEPATH` in the source.
   essentials are the setup it ran without stutter with: building shaders ahead, holding
   shaders and the extra memory pool kinds are off (they gave frame-rate bumps at the first
   load); the full setup is still there as a ready-made setup.
+- 0.7.7: S.T.A.L.K.E.R. 2 gets a tested setup. `[Fix] KeepExtraDevices` keeps the extra
+  D3D12 devices a game makes after its main one (releasing one took the shader cache it
+  shares with the main device down: a crash or black screen at launch);
+  `[Fix] PrebuildWidgets` builds named screens (Stalker 2's bag and PDA) during the loading
+  screen, so they don't stutter the first time they open. `[Diagnostics] Diagnose` writes a
+  CAUSE line for each stutter and the Manager names the cause and the fix;
+  `[Diagnostics] ShaderCacheLog` and `CacheKeyLog` (`keyprobe.cpp`) are for development.
+  Background shader builds pause while the game creates a device; exe scans read only
+  readable memory. `glidepath-precompile.exe --library` (experimental, not used by the
+  Manager) reads the game's own Unreal shader library.
 - `rtnowait.cpp` (0.7.6, off by default): `[Shaders] RayTracingBuildPriority` runs Unreal's
   ray tracing pipeline builds at a lower task priority, so the game's own background work
   isn't queued behind them (Phantom Blade Zero's loading freeze: `= 3`).

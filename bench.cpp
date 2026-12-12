@@ -83,9 +83,12 @@ void BenchInit(const char* ini, PFN_Log log)
 
 void BenchFrame(double ms, double atMs)
 {
-    if (!s_summary) return;
+    if (!s_summary || s_written) return;
+    EnterCriticalSection(&s_cs);   // BenchExit may run on another thread (process exit) while this one still presents
+    if (s_written) { LeaveCriticalSection(&s_cs); return; }
     if (s_frames.empty()) { GetSystemTimeAsFileTime(&s_wall0); s_at0 = atMs; }
     if (s_frames.size() < (1u << 22)) { Frame f = { (float)(atMs / 1000.0), (float)ms }; s_frames.push_back(f); }
+    LeaveCriticalSection(&s_cs);
 }
 
 static void WallText(const FILETIME& ft, char* out, size_t n)
@@ -125,7 +128,11 @@ static void AggLine(FILE* f, const char* label, const Agg& a)
 
 void BenchExit()
 {
-    if (!s_summary || InterlockedExchange(&s_written, 1)) return;
+    if (!s_summary) return;
+    EnterCriticalSection(&s_cs);   // waits for a frame being added right now; no frame is added after this
+    LONG was = InterlockedExchange(&s_written, 1);
+    LeaveCriticalSection(&s_cs);
+    if (was) return;
     const Frame* fr = s_frames.data(); int n = (int)s_frames.size();
     char wall[64]; WallText(s_wall0, wall, sizeof(wall));
     char p[MAX_PATH];
@@ -188,7 +195,14 @@ static bool s_dumpFailed = false;
 
 static bool DumpSetup(ID3D12Resource* bb)
 {
-    if (s_dev) return true;
+    if (s_dev)
+    {
+        // the game made a new device (settings change, device lost): our objects belong to the old one
+        ID3D12Device* now = NULL;
+        if (FAILED(bb->GetDevice(__uuidof(ID3D12Device), (void**)&now)) || !now) return false;
+        bool same = now == s_dev; now->Release();
+        return same;
+    }
     if (FAILED(bb->GetDevice(__uuidof(ID3D12Device), (void**)&s_dev))) return false;
     D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_COPY;
     if (FAILED(s_dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void**)&s_copyQ))) return false;
@@ -318,7 +332,10 @@ void BenchPresent(IDXGISwapChain* sc)
     if (now - s_lastDump < s_dumpSec) return;
     if (InterlockedCompareExchange(&s_busy, 1, 0)) return;
     s_lastDump = now;
-    ID3D12CommandQueue* dq = s_directQ;
+    // the swap chain's own queue (a D3D12 swap chain's "device" is its queue): the frame is finished there;
+    // the last direct queue seen is only the fallback
+    ID3D12CommandQueue* dq = NULL;
+    if (FAILED(sc->GetDevice(__uuidof(ID3D12CommandQueue), (void**)&dq)) || !dq) { dq = s_directQ; if (dq) dq->AddRef(); }
     IDXGISwapChain3* sc3 = NULL; ID3D12Resource* bb = NULL;
     bool ok = false;
     do
@@ -348,6 +365,6 @@ void BenchPresent(IDXGISwapChain* sc)
         SetEvent(s_workEvt);
         ok = true;
     } while (0);
-    if (bb) bb->Release(); if (sc3) sc3->Release();
+    if (bb) bb->Release(); if (sc3) sc3->Release(); if (dq) dq->Release();
     if (!ok) InterlockedExchange(&s_busy, 0);
 }

@@ -195,6 +195,10 @@ void DiagOnHitch(const DiagFrame& f)
     bool shaderBg = nearTid && nearGap <= 3.0 && nearDur >= 0.5 * f.ms;
     bool memory = f.createMs >= 5.0 && f.createMs >= 0.25 * f.ms;
     bool driver = f.otherWaitMs >= 5.0 && f.otherWaitMs >= 0.3 * f.ms;
+    // 0.7.7: a screen built in this frame is the cause for sure only when building it took a real share of the frame;
+    // a smaller one comes after the measured causes (a background shader build, memory, driver waits) as "likely"
+    const bool screenSeen = top >= 0 && ((scrMs >= 1.0 && pieces >= 5) || scrMs >= 3.0 || pieces >= 50);   // a real screen, not one small widget
+    const bool screenShare = scrMs >= 0.3 * f.ms;
     if (loading || (f.ms >= 1000.0 && (nAsset > 0 || f.creates >= 500)))
     {
         strcpy_s(kind, "loading"); strcpy_s(conf, "sure");
@@ -212,7 +216,7 @@ void DiagOnHitch(const DiagFrame& f)
         strcpy_s(kind, "shader"); strcpy_s(conf, "sure"); strcpy_s(subj, sizeof(subj), tn);
         _snprintf_s(det, sizeof(det), _TRUNCATE, "%s built shaders for %.1f ms of this frame (the driver compiled them)", tn, fgMs);
     }
-    else if (top >= 0 && ((scrMs >= 1.0 && pieces >= 5) || scrMs >= 3.0 || pieces >= 50))   // a real screen, not one small widget
+    else if (screenSeen && screenShare)
     {
         strcpy_s(kind, "screen"); strcpy_s(conf, "sure"); strcpy_s(subj, sizeof(subj), scr[top].cls);
         _snprintf_s(det, sizeof(det), _TRUNCATE, "%s: %d of this class, %d pieces in all (%d classes), %.1f ms building them; the rest of the frame is setting the screen up",
@@ -233,6 +237,12 @@ void DiagOnHitch(const DiagFrame& f)
     {
         strcpy_s(kind, "driver"); strcpy_s(conf, "sure"); strcpy_s(subj, sizeof(subj), "graphics driver / Windows waits");
         _snprintf_s(det, sizeof(det), _TRUNCATE, "%.1f ms waiting in the graphics kernel", f.otherWaitMs);
+    }
+    else if (screenSeen)
+    {
+        strcpy_s(kind, "screen"); strcpy_s(conf, "likely"); strcpy_s(subj, sizeof(subj), scr[top].cls);
+        _snprintf_s(det, sizeof(det), _TRUNCATE, "%s: %d of this class, %d pieces in all (%d classes), %.1f ms building them; setting the screen up is the likely rest of the frame",
+                    scr[top].first ? "built for the first time" : "built again (the game throws it away when closed)", scr[top].n, pieces, nScr, scrMs);
     }
     else
     {

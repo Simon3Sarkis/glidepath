@@ -90,6 +90,25 @@ static volatile LONG s_luidSet = 0;
 static UINT s_bbW = 0, s_bbH = 0;
 static DXGI_FORMAT s_bbFmt = DXGI_FORMAT_UNKNOWN;
 static int  s_fullscreen = 0;
+static bool s_pqScreen = false;   // the game's screen is in HDR10 (PQ) mode
+// overlay brightness for the back buffer's format: scRGB 1.0 is 80 nits; a 10-bit buffer on an HDR10 screen holds PQ
+// values, where the SDR 0.92 white would be thousands of nits - 0.62 x gives ~200 nits there
+static float OverlayBright(DXGI_FORMAT f)
+{
+    if (f == DXGI_FORMAT_R16G16B16A16_FLOAT) return 2.5f;
+    if (f == DXGI_FORMAT_R10G10B10A2_UNORM && s_pqScreen) return 0.62f;
+    return 1.0f;
+}
+static void CheckScreen(IDXGISwapChain* sc)
+{
+    BOOL fs = FALSE; sc->GetFullscreenState(&fs, NULL); s_fullscreen = fs ? 1 : 0;
+    IDXGIOutput* o = NULL; IDXGIOutput6* o6 = NULL; DXGI_OUTPUT_DESC1 od = {};
+    bool pq = false;
+    if (SUCCEEDED(sc->GetContainingOutput(&o)) && o && SUCCEEDED(o->QueryInterface(IID_PPV_ARGS(&o6))) && SUCCEEDED(o6->GetDesc1(&od)))
+        pq = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    if (o6) o6->Release(); if (o) o->Release();
+    s_pqScreen = pq;
+}
 
 void OverlaySetLog(PFN_Log fn) { s_log = fn; }
 bool OverlayWanted() { return s_mode != 0; }
@@ -362,7 +381,7 @@ static DWORD WINAPI StatsThread(LPVOID)
         char info[INFO][96] = {};
         _snprintf_s(info[0], 96, _TRUNCATE, "%s", gpu[0] ? gpu : "Graphics card: waiting for the game");
         _snprintf_s(info[1], 96, _TRUNCATE, "%s", cpu);
-        const char* hdr = s_bbFmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? " | HDR (scRGB)" : s_bbFmt == DXGI_FORMAT_R10G10B10A2_UNORM ? " | 10-bit" : "";
+        const char* hdr = s_bbFmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? " | HDR (scRGB)" : s_bbFmt == DXGI_FORMAT_R10G10B10A2_UNORM ? (s_pqScreen ? " | HDR10" : " | 10-bit") : "";
         _snprintf_s(info[2], 96, _TRUNCATE, "%u x %u | %s | DirectX %d%s", s_bbW, s_bbH, s_fullscreen ? "fullscreen" : "windowed / borderless",
                     g_gpApi == 11 ? 11 : 12, hdr);
         int bOn = 0, bLim = 0, bSaved = 0; double bSec = 0;
@@ -392,6 +411,14 @@ static Glyph s_glyph[96];          // ' ' .. '~', [95] = the white block for sol
 static int s_fontPx = 0, s_lineH = 0, s_atlasW = 0, s_atlasH = 0;
 static std::vector<BYTE> s_atlasPixels;
 
+// the font, sized for the picture: 15 px at 1080p, scaled with the height and Size, kept to 10-64 px
+// (one place: the per-frame "picture size changed" check must use the same clamp, or it rebuilds every frame)
+static int FontPxFor(UINT bbHeight)
+{
+    int px = (int)(15.0 * (bbHeight ? bbHeight : 1080) / 1080.0 * s_sizePct / 100.0 + 0.5);
+    if (px < 10) px = 10; if (px > 64) px = 64;
+    return px;
+}
 static bool BuildAtlas(int px)
 {
     HDC dc = CreateCompatibleDC(NULL);
@@ -562,8 +589,7 @@ static bool CreateObjects(ID3D12Device* dev, UINT bbHeight)
     if (FAILED(hr = s_vb->Map(0, &none, (void**)&s_vbMap))) return Fail("vertex buffer map", hr);
 
     // the font, sized for the picture: 15 px at 1080p, scaled with the height and Size
-    int px = (int)(15.0 * (bbHeight ? bbHeight : 1080) / 1080.0 * s_sizePct / 100.0 + 0.5);
-    if (px < 10) px = 10; if (px > 64) px = 64;
+    int px = FontPxFor(bbHeight);
     if (!BuildAtlas(px)) return Fail("font", E_FAIL);
     D3D12_HEAP_PROPERTIES def = { D3D12_HEAP_TYPE_DEFAULT };
     D3D12_RESOURCE_DESC td = {};
@@ -618,6 +644,10 @@ static ID3D12PipelineState* PsoFor(DXGI_FORMAT fmt)
     if (FAILED(hr)) { OLOG("OVERLAY: no pipeline for back buffer format %d (0x%08lX)", (int)fmt, (unsigned long)hr); return NULL; }
     for (auto& p : s_pso)
         if (!p.pso) { p.pso = pso; p.fmt = fmt; return pso; }
+    // all slots taken (a fifth back-buffer format): the last panel may still be drawing with the one we replace
+    if (s_fence && s_fenceEvent && s_fence->GetCompletedValue() < s_fenceVal &&
+        SUCCEEDED(s_fence->SetEventOnCompletion(s_fenceVal, s_fenceEvent)) && WaitForSingleObject(s_fenceEvent, 500) != WAIT_OBJECT_0)
+    { pso->Release(); return NULL; }   // GPU still busy: skip the overlay this frame rather than free a pipeline in use
     Rel(s_pso[3].pso); s_pso[3] = { fmt, pso };
     return pso;
 }
@@ -824,12 +854,12 @@ void OverlayOnPresent(IDXGISwapChain* sc)
         why = "no picture size (minimised?)";
         if (FAILED(sc3->GetDesc1(&d)) || !d.Width || !d.Height) break;
         static UINT checks = 0;
-        if (checks++ % 120 == 0) { BOOL fs = FALSE; sc->GetFullscreenState(&fs, NULL); s_fullscreen = fs ? 1 : 0; }
+        if (checks++ % 120 == 0) CheckScreen(sc);
         s_bbW = d.Width; s_bbH = d.Height; s_bbFmt = d.Format;
         why = "setting up its graphics objects failed";
         if (dev != s_dev) { ReleaseAll(); if (!CreateObjects(dev, d.Height)) break; }
         // a much bigger or smaller picture: rebuild the font for it
-        int want = (int)(15.0 * d.Height / 1080.0 * s_sizePct / 100.0 + 0.5);
+        int want = FontPxFor(d.Height);
         if (abs(want - s_fontPx) > s_fontPx / 4) { ReleaseAll(); if (!CreateObjects(dev, d.Height)) break; }
         if (!s_luidSet) { s_luid = dev->GetAdapterLuid(); InterlockedExchange(&s_luidSet, 1); }
         ID3D12PipelineState* pso = PsoFor(d.Format);
@@ -880,7 +910,7 @@ void OverlayOnPresent(IDXGISwapChain* sc)
         s_list->RSSetViewports(1, &vp); s_list->RSSetScissorRects(1, &sr);
         s_list->SetGraphicsRootSignature(s_rs);
         s_list->SetDescriptorHeaps(1, &s_srvHeap);
-        float consts[4] = { 2.0f / d.Width, 2.0f / d.Height, d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 2.5f : 1.0f, 0 };
+        float consts[4] = { 2.0f / d.Width, 2.0f / d.Height, OverlayBright(d.Format), 0 };
         s_list->SetGraphicsRoot32BitConstants(0, 4, consts, 0);
         s_list->SetGraphicsRootDescriptorTable(1, s_srvHeap->GetGPUDescriptorHandleForHeapStart());
         D3D12_VERTEX_BUFFER_VIEW vbv = { s_vb->GetGPUVirtualAddress() + (UINT64)slot * MAXV * sizeof(Vtx), (UINT)(s_v.size() * sizeof(Vtx)), sizeof(Vtx) };
@@ -962,8 +992,7 @@ static bool Create11(ID3D11Device* dev, UINT bbHeight)
     if (FAILED(hr = dev->CreateBuffer(&bd, NULL, &s11_vb))) return Fail11("vertex buffer", hr);
     D3D11_BUFFER_DESC cd = { 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
     if (FAILED(hr = dev->CreateBuffer(&cd, NULL, &s11_cb))) return Fail11("constant buffer", hr);
-    int px = (int)(15.0 * (bbHeight ? bbHeight : 1080) / 1080.0 * s_sizePct / 100.0 + 0.5);
-    if (px < 10) px = 10; if (px > 64) px = 64;
+    int px = FontPxFor(bbHeight);
     if (!BuildAtlas(px)) return Fail11("font", E_FAIL);
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = s_atlasW; td.Height = s_atlasH; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8_UNORM;
@@ -999,11 +1028,11 @@ static const char* Draw11(IDXGISwapChain* sc, ID3D11Device* dev)
     DXGI_SWAP_CHAIN_DESC d = {};
     if (FAILED(sc->GetDesc(&d)) || !d.BufferDesc.Width || !d.BufferDesc.Height) return "no picture size (minimised?)";
     static UINT checks = 0;
-    if (checks++ % 120 == 0) { BOOL fs = FALSE; sc->GetFullscreenState(&fs, NULL); s_fullscreen = fs ? 1 : 0; }
+    if (checks++ % 120 == 0) CheckScreen(sc);
     UINT W = d.BufferDesc.Width, H = d.BufferDesc.Height;
     s_bbW = W; s_bbH = H; s_bbFmt = d.BufferDesc.Format;
     if (dev != s11_dev) { Release11(); if (!Create11(dev, H)) return "setting up its graphics objects failed"; }
-    int want = (int)(15.0 * H / 1080.0 * s_sizePct / 100.0 + 0.5);
+    int want = FontPxFor(H);
     if (abs(want - s_fontPx) > s_fontPx / 4) { Release11(); if (!Create11(dev, H)) return "setting up its graphics objects failed"; }
     if (!s_luidSet)
     {
@@ -1035,7 +1064,7 @@ static const char* Draw11(IDXGISwapChain* sc, ID3D11Device* dev)
         c1->Unmap(s11_vb, 0);
         if (SUCCEEDED(c1->Map(s11_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
         {
-            float consts[4] = { 2.0f / W, 2.0f / H, d.BufferDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 2.5f : 1.0f, 0 };
+            float consts[4] = { 2.0f / W, 2.0f / H, OverlayBright(d.BufferDesc.Format), 0 };
             memcpy(m.pData, consts, sizeof(consts));
             c1->Unmap(s11_cb, 0);
         }

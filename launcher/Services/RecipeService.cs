@@ -25,24 +25,51 @@ public static class RecipeService
         return b;
     }
 
+    /// <summary>
+    /// Counts a record file's entries by kind without reading it whole: the 16-byte header, then each record's 5-byte
+    /// head, skipping its body (recordings reach hundreds of MB). Results are kept per file size + write time.
+    /// </summary>
+    static (byte[] Magic, ulong Exe, Dictionary<char, int> Kinds)? Scan(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length < 16) return null;
+            string key = fi.FullName + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+            lock (s_scans) if (s_scans.TryGetValue(key, out var hit)) return hit;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+            var head = new byte[16];
+            fs.ReadExactly(head);
+            var kinds = new Dictionary<char, int>();
+            var rh = new byte[5];
+            long len = fs.Length, q = 16;
+            while (q + 5 <= len)
+            {
+                fs.Position = q;
+                fs.ReadExactly(rh);
+                int n = BitConverter.ToInt32(rh, 1);
+                if (n < 0 || q + 5 + n > len) break;
+                char k = (char)rh[0];
+                kinds[k] = kinds.TryGetValue(k, out int c) ? c + 1 : 1;
+                q += 5 + n;
+            }
+            var result = (head[..8], BitConverter.ToUInt64(head, 8), kinds);
+            lock (s_scans) { if (s_scans.Count > 64) s_scans.Clear(); s_scans[key] = result; }
+            return result;
+        }
+        catch { return null; }
+    }
+    static readonly Dictionary<string, (byte[] Magic, ulong Exe, Dictionary<char, int> Kinds)> s_scans = new();
+    static int Count(Dictionary<char, int> k, char c) => k.TryGetValue(c, out int n) ? n : 0;
+
     /// <summary>What a recording (GPPSO001) or a recipe file (GPRCP001) holds; null when it's neither.</summary>
     public static Info? Read(string path)
     {
-        byte[] b;
-        try { b = ReadShared(path); } catch { return null; }
-        if (b.Length < 16) return null;
-        bool rec = b.AsSpan(0, 8).SequenceEqual(RecMagic), rcp = b.AsSpan(0, 8).SequenceEqual(RcpMagic);
-        if (!rec && !rcp) return null;
-        int p = 0, s = 0, r = 0;
-        for (int q = 16; q + 5 <= b.Length;)
-        {
-            char kind = (char)b[q];
-            int n = BitConverter.ToInt32(b, q + 1);
-            if (n < 0 || q + 5 + n > b.Length) break;
-            if (kind == 'P') p++; else if (kind == 'S' || kind == 'H') s++; else if (kind == 'R') r++;
-            q += 5 + n;
-        }
-        return new Info(BitConverter.ToUInt64(b, 8), p, s, r);
+        var sc = Scan(path);
+        if (sc == null) return null;
+        var (magic, exe, k) = sc.Value;
+        if (!magic.AsSpan().SequenceEqual(RecMagic) && !magic.AsSpan().SequenceEqual(RcpMagic)) return null;
+        return new Info(exe, Count(k, 'P'), Count(k, 'S') + Count(k, 'H'), Count(k, 'R'));
     }
 
     public static ulong ExeSize(string exePath) { try { return (ulong)new FileInfo(exePath).Length; } catch { return 0; } }
@@ -57,20 +84,12 @@ public static class RecipeService
     /// <summary>What a ray tracing recording or recipe holds; null when it's neither.</summary>
     public static RtInfo? ReadRt(string path)
     {
-        byte[] b;
-        try { b = ReadShared(path); } catch { return null; }
-        if (b.Length < 16) return null;
-        bool rec = b.AsSpan(0, 8).SequenceEqual(RtRecMagic), rcp = b.AsSpan(0, 8).SequenceEqual(RtRcpMagic);
+        var sc = Scan(path);
+        if (sc == null) return null;
+        var (magic, exe, k) = sc.Value;
+        bool rec = magic.AsSpan().SequenceEqual(RtRecMagic), rcp = magic.AsSpan().SequenceEqual(RtRcpMagic);
         if (!rec && !rcp) return null;
-        int o = 0;
-        for (int q = 16; q + 5 <= b.Length;)
-        {
-            int n = BitConverter.ToInt32(b, q + 1);
-            if (n < 0 || q + 5 + n > b.Length) break;
-            if (b[q] == (byte)'O') o++;
-            q += 5 + n;
-        }
-        return new RtInfo(BitConverter.ToUInt64(b, 8), o, rec);
+        return new RtInfo(exe, Count(k, 'O'), rec);
     }
 
     /// <summary>Makes a ray tracing recipe from a recording: every shader library is left out. Returns the state objects kept.</summary>

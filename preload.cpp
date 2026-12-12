@@ -276,7 +276,14 @@ static bool s_canKeep = false;                // the object table's flags are wh
 
 // FName -> text through the name table (5.x: block = index >> 16, entry at block + 2 * (index & 0xFFFF),
 // a 2-byte header: bit 0 wide, length = header >> 6)
+static bool NameTextRaw(UINT64 name, wchar_t* out, int cap);
+// 0.7.7: guarded - names come from objects and request tables the game may be changing (a bad one must not crash it)
 static bool NameText(UINT64 name, wchar_t* out, int cap)
+{
+    __try { return NameTextRaw(name, out, cap); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { if (cap > 0) out[0] = 0; return false; }
+}
+static bool NameTextRaw(UINT64 name, wchar_t* out, int cap)
 {
     if (!s_namePool || cap < 8) return false;
     UINT32 idx = (UINT32)name, num = (UINT32)(name >> 32);
@@ -547,11 +554,16 @@ static void SaveList()
 
 // ---- keeping an asset loaded -------------------------------------------------------------------------------------
 static volatile LONG s_rooted = 0;
-static bool IsMapClass(void* obj)
+static bool IsMapClassRaw(void* obj)
 {
     void* cls = *(void**)((BYTE*)obj + 0x10);
     wchar_t cn[128] = L"";
     return cls && NameText(*(UINT64*)((BYTE*)cls + 0x18), cn, 128) && (!wcscmp(cn, L"World") || !wcscmp(cn, L"Level"));
+}
+static bool IsMapClass(void* obj)   // unreadable: treated as a map (never kept)
+{
+    __try { return IsMapClassRaw(obj); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return true; }
 }
 static void Root(BYTE* item)
 {
@@ -700,6 +712,7 @@ static wchar_t s_watch[16][96];
 static int s_watchN;
 static volatile LONG s_watchLogs;
 void WidgetFrame(double now, bool loading);   // widgetlog.cpp
+void UeConGameFrame();                         // uecon.cpp
 void PreloadWatchPackages(const wchar_t* const* names, int n)
 {
     for (int i = 0; i < n && s_watchN < 16; ++i)
@@ -769,6 +782,14 @@ static void Waited(const INT32* ids, int n, double t0, double t1)
             e.waits++; e.ms += ms / n; e.missing = false;
             bool keepIt = s_keep && s_canKeep && !e.kept;
             LeaveCriticalSection(&s_cs);
+            // 0.7.7: kept assets stay in memory for the rest of the session - no more than MaxPackages of them
+            if (keepIt && s_rooted >= s_maxPackages)
+            {
+                keepIt = false;
+                static volatile LONG once = 0;
+                if (!InterlockedExchange(&once, 1))
+                    s_log("PRELOAD: %ld assets kept loaded - the limit ([Preload] MaxPackages = %d); later ones are not kept", (long)s_rooted, s_maxPackages);
+            }
             if (s_learn) InterlockedExchange(&s_dirty, 1);
             if (keepIt && (kept = Keep(name)) != 0)
             {
@@ -863,6 +884,7 @@ static INT32 h_ProcessLoading(void* self, bool useTimeLimit, bool useFullTimeLim
         if (!s_find && s_canKeep) ApplyScanHits();
         PreloadTick(now);
         WidgetFrame(now, now < s_loadingUntil);   // 0.7.7
+        UeConGameFrame();                         // 0.7.7: [UE.Live.Set] made on the game thread
         --depth;
     }
     return o_ProcessLoading(self, useTimeLimit, useFullTimeLimit, timeLimit);

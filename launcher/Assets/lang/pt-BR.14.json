@@ -25,5 +25,6 @@
  "3e45f2473c": "Causa ainda sem nome",
  "9a1631734b": "Nenhuma verificação do Glidepath explica estas: nenhuma tela foi montada, nada foi lido do disco, nem shaders nem memória gráfica tomaram esse tempo. O próprio código do jogo fez outra coisa.",
  "1fe1989318": "Em {0} delas o jogo estava montando shaders em threads em segundo plano ao mesmo tempo, então essa é a pista a seguir.",
- "d3c6724c5c": "O que as threads do jogo estavam fazendo está abaixo, em \"O que o jogo estava fazendo durante as travadas\". Com \"Exportar relatório…\" você pode enviar ao desenvolvedor do Glidepath para nomear."
+ "d3c6724c5c": "O que as threads do jogo estavam fazendo está abaixo, em \"O que o jogo estava fazendo durante as travadas\". Com \"Exportar relatório…\" você pode enviar ao desenvolvedor do Glidepath para nomear.",
+ "664a6841e5": "O teste de travadas está ativo; inicie o jogo pela página dele."
 }

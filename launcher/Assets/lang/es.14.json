@@ -25,5 +25,6 @@
  "3e45f2473c": "Causa aún sin nombrar",
  "9a1631734b": "Ninguna comprobación de Glidepath los explica: no se construyó ninguna pantalla, no se leyó nada del disco y ni los shaders ni la memoria gráfica ocuparon ese tiempo. El propio código del juego hizo otra cosa.",
  "1fe1989318": "En {0} de ellos el juego estaba construyendo shaders en hilos en segundo plano al mismo tiempo, así que esa es la pista a seguir.",
- "d3c6724c5c": "Lo que hacían los hilos del juego está abajo, en «Qué hacía el juego durante los tirones». Con «Exportar informe…» puedes enviarlo al desarrollador de Glidepath para que lo nombre."
+ "d3c6724c5c": "Lo que hacían los hilos del juego está abajo, en «Qué hacía el juego durante los tirones». Con «Exportar informe…» puedes enviarlo al desarrollador de Glidepath para que lo nombre.",
+ "664a6841e5": "La prueba de tirones está activa; inicia el juego desde su página."
 }

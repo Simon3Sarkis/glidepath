@@ -12,13 +12,18 @@
 //
 //  Usage:
 //    glidepath-precompile.exe --pipelines <path> [--threads N] [--stage-exe Name.exe]
+//    glidepath-precompile.exe --library <game exe> [--done <file>] [--threads N] [--stage-exe Name.exe]
+//        (0.7.7, shaderlib.cpp: the game's own Unreal shader library, no recording needed)
+//    glidepath-precompile.exe --rule-check <glidepath_pipelines.bin>
 //    glidepath-precompile.exe --gpu-info
+//    glidepath-precompile.exe --cache-probe --stage-exe Name.exe   (prints "NVCACHE <id> <files>": that program's NVIDIA cache pair)
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -32,6 +37,12 @@
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "shell32.lib")
+
+namespace shaderlib {
+int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int limit, const std::wstring& donePath, const std::string& driver);
+int RuleCheck(const std::wstring& path);
+}
 
 static const char FILE_MAGIC[8] = { 'G', 'P', 'P', 'S', 'O', '0', '0', '1' };
 
@@ -151,6 +162,23 @@ static HRESULT BuildOne(WorkCtx& ctx, const std::string& key)
         UINT32 len = *(const UINT32*)&key[q + 4];
         SubInfo si;
         if (!Info(type, si)) return E_INVALIDARG;
+        if (len > key.size() - q - 8) return E_INVALIDARG;
+        size_t need = si.kind == K_ROOTSIG ? 8 : si.kind == K_SHADER ? 20 : si.kind == K_INPUT || si.kind == K_SO ? 4 : si.kind == K_VIEWINST ? 12 : 0;
+        if (len < need) return E_INVALIDARG;
+        if (si.kind == K_INPUT)
+        {
+            const char* r = &key[q + 8]; const char* e = r + len;
+            UINT32 n = *(const UINT32*)r; r += 4;
+            if (n > 64) return E_INVALIDARG;
+            for (UINT32 i = 0; i < n; ++i)
+            {
+                if (e - r < 4) return E_INVALIDARG;
+                UINT32 ln = *(const UINT32*)r; r += 4;
+                if ((size_t)(e - r) < (size_t)ln + 24) return E_INVALIDARG;
+                r += ln + 24;
+            }
+        }
+        if (si.kind == K_VIEWINST && (*(const UINT32*)&key[q + 16] > 4 || len < 12 + *(const UINT32*)&key[q + 16] * sizeof(D3D12_VIEW_INSTANCE_LOCATION))) return E_INVALIDARG;
         total += si.size;
         q += 8 + len;
     }
@@ -273,7 +301,92 @@ static DWORD WINAPI WorkerProc(LPVOID param)
     return 0;
 }
 
-static int StageAndRun(const std::string& exeName, const std::string& pipelinesPath, int threads, int limit)
+// ---------------------------------------------------------------------------
+// --cache-probe: which NVIDIA DXCache files belong to a program name?
+// The driver names each program's cache pair "<kind 8 hex><program id 8 hex>.nvph" and the id is not the exe name
+// in readable form, so: run under the game's exe name (--stage-exe), compile one never-seen shader, and see which
+// pair changed. Prints "NVCACHE <id> <file> <file>" per match.
+// ---------------------------------------------------------------------------
+typedef HRESULT (WINAPI* PFN_D3DCompile)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+static int ProbeCompile()
+{
+    HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    PFN_D3DCompile comp = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : NULL;
+    if (!comp) { fprintf(stderr, "ERROR d3dcompiler_47.dll not found\n"); return 30; }
+    IDXGIAdapter1* ad = NULL; std::string n, v; UINT64 mb = 0;
+    if (!PickHardwareAdapter(&ad, n, v, mb)) return 10;
+    ID3D12Device* dev = NULL;
+    HRESULT hr = D3D12CreateDevice(ad, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev));
+    ad->Release();
+    if (FAILED(hr) || !dev) return 14;
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    char src[256];   // a constant nobody compiled before: the driver must store a new entry
+    snprintf(src, sizeof(src), "RWByteAddressBuffer b : register(u0); [numthreads(1,1,1)] void main() { b.Store(0, %lluu); b.Store(4, %luu); }",
+             (unsigned long long)(q.QuadPart & 0xFFFFFFF), GetCurrentProcessId());
+    ID3DBlob* cs = NULL; ID3DBlob* err = NULL;
+    hr = comp(src, strlen(src), "probe", NULL, NULL, "main", "cs_5_0", 0, 0, &cs, &err);
+    if (err) err->Release();
+    if (FAILED(hr) || !cs) { dev->Release(); return 31; }
+    D3D12_ROOT_PARAMETER rp = {}; rp.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; rp.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_SIGNATURE_DESC rd = { 1, &rp, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+    ID3DBlob* rsb = NULL; ID3D12RootSignature* rs = NULL; ID3D12PipelineState* pso = NULL;
+    if (SUCCEEDED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &rsb, NULL)) && rsb &&
+        SUCCEEDED(dev->CreateRootSignature(0, rsb->GetBufferPointer(), rsb->GetBufferSize(), IID_PPV_ARGS(&rs))))
+    {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {}; pd.pRootSignature = rs; pd.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+        hr = dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso));
+    }
+    else hr = E_FAIL;
+    if (pso) pso->Release(); if (rs) rs->Release(); if (rsb) rsb->Release(); cs->Release(); dev->Release();
+    return SUCCEEDED(hr) ? 0 : 32;
+}
+struct CacheFile { UINT64 size, time; };
+static std::unordered_map<std::wstring, CacheFile> CacheSnapshot(const std::wstring& dir)
+{
+    std::unordered_map<std::wstring, CacheFile> m;
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((dir + L"\\*.nvph").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return m;
+    do m[fd.cFileName] = { ((UINT64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, ((UINT64)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime };
+    while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return m;
+}
+static int StageAndRun(const std::string& exeName, const std::wstring& passArgs);
+static int CacheProbe(const std::string& exeName, const std::wstring& passArgs)
+{
+    wchar_t la[MAX_PATH] = {};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) return 33;
+    std::wstring dir = std::wstring(la) + L"\\NVIDIA\\DXCache";
+    std::unordered_set<std::wstring> ids; bool first = true;
+    for (int round = 0; round < 3; ++round)   // another program may write its own pair at the same moment: keep what changes every time
+    {
+        auto before = CacheSnapshot(dir);
+        int rc = StageAndRun(exeName, passArgs);
+        if (rc) { fprintf(stderr, "ERROR probe run failed (%d)\n", rc); return rc; }
+        auto after = CacheSnapshot(dir);
+        std::unordered_set<std::wstring> now;
+        for (auto& kv : after)
+        {
+            auto it = before.find(kv.first);
+            if (it != before.end() && it->second.size == kv.second.size && it->second.time == kv.second.time) continue;
+            if (kv.first.size() == 21) now.insert(kv.first.substr(8, 8));   // "<8 hex kind><8 hex id>.nvph"
+        }
+        if (first) { ids = now; first = false; }
+        else { std::unordered_set<std::wstring> keep; for (auto& i : ids) if (now.count(i)) keep.insert(i); ids.swap(keep); }
+        if (ids.size() <= 1) break;
+    }
+    if (ids.empty()) { printf("NVCACHE none\n"); return 0; }
+    auto files = CacheSnapshot(dir);
+    for (auto& id : ids)
+    {
+        std::string line = "NVCACHE " + std::string(id.begin(), id.end());
+        for (auto& kv : files) if (kv.first.size() == 21 && kv.first.compare(8, 8, id) == 0) line += " " + std::string(kv.first.begin(), kv.first.end());
+        printf("%s\n", line.c_str());
+    }
+    return 0;
+}
+
+static int StageAndRun(const std::string& exeName, const std::wstring& passArgs)
 {
     // Validate exeName is a bare filename (no path traversal)
     if (exeName.empty() || exeName.find('\\') != std::string::npos || exeName.find('/') != std::string::npos ||
@@ -297,14 +410,16 @@ static int StageAndRun(const std::string& exeName, const std::string& pipelinesP
         return 3;
     }
 
-    std::string cmd = "\"" + stagedExe + "\" --pipelines \"" + pipelinesPath + "\" --threads " + std::to_string(threads);
-    if (limit > 0) cmd += " --limit " + std::to_string(limit);
+    wchar_t stagedW[MAX_PATH] = {}, dirW[MAX_PATH] = {};
+    MultiByteToWideChar(CP_ACP, 0, stagedExe.c_str(), -1, stagedW, MAX_PATH);
+    MultiByteToWideChar(CP_ACP, 0, stageDir.c_str(), -1, dirW, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(stagedW) + L"\"" + passArgs;
 
-    STARTUPINFOA si = {}; si.cb = sizeof(si);
+    STARTUPINFOW si = {}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-    std::vector<char> cmdBuf(cmd.begin(), cmd.end()); cmdBuf.push_back('\0');
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end()); cmdBuf.push_back(L'\0');
 
-    BOOL ok = CreateProcessA(stagedExe.c_str(), cmdBuf.data(), NULL, NULL, TRUE, 0, NULL, stageDir.c_str(), &si, &pi);
+    BOOL ok = CreateProcessW(stagedW, cmdBuf.data(), NULL, NULL, TRUE, 0, NULL, dirW, &si, &pi);
     DWORD exitCode = 4;
     if (ok)
     {
@@ -326,6 +441,23 @@ int main(int argc, char** argv)
     std::string pipelinesPath, stageExe;
     int threads = 0, limit = 0;
     bool gpuInfoOnly = false, infoOnly = false;
+    // paths in wide form (game folders can have any characters); everything but --stage-exe is passed on when staging
+    std::wstring libraryExe, donePath, ruleCheck, passArgs;
+    {
+        int wc = 0; LPWSTR* wv = CommandLineToArgvW(GetCommandLineW(), &wc);
+        for (int i = 1; wv && i < wc; ++i)
+        {
+            if (!wcscmp(wv[i], L"--stage-exe") && i + 1 < wc) { ++i; continue; }
+            if (!wcscmp(wv[i], L"--library") && i + 1 < wc) libraryExe = wv[i + 1];
+            else if (!wcscmp(wv[i], L"--done") && i + 1 < wc) donePath = wv[i + 1];
+            else if (!wcscmp(wv[i], L"--rule-check") && i + 1 < wc) ruleCheck = wv[i + 1];
+            passArgs += L" \""; passArgs += wv[i]; passArgs += L"\"";
+        }
+        if (wv) LocalFree(wv);
+    }
+    if (!ruleCheck.empty()) return shaderlib::RuleCheck(ruleCheck);
+    bool cacheProbe = false;
+    for (int i = 1; i < argc; ++i) if (!strcmp(argv[i], "--cache-probe")) cacheProbe = true;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -344,11 +476,18 @@ int main(int argc, char** argv)
         if (threads < 4) threads = 4;
         if (threads > 24) threads = 24;
     }
+    if (threads > MAXIMUM_WAIT_OBJECTS) threads = MAXIMUM_WAIT_OBJECTS;   // the progress wait below takes at most 64 thread handles
 
+    if (cacheProbe)
+    {
+        if (stageExe.empty()) return ProbeCompile();             // the staged copy, under the game's name
+        return CacheProbe(stageExe, passArgs);                    // the app's call: --cache-probe --stage-exe <Game.exe>
+    }
     if (!stageExe.empty())
     {
-        if (pipelinesPath.empty()) { fprintf(stderr, "ERROR --pipelines required\n"); return 1; }
-        return StageAndRun(stageExe, pipelinesPath, threads, limit);
+        if (pipelinesPath.empty() && libraryExe.empty()) { fprintf(stderr, "ERROR --pipelines or --library required\n"); return 1; }
+        passArgs += L" --threads " + std::to_wstring(threads);
+        return StageAndRun(stageExe, passArgs);
     }
 
     IDXGIAdapter1* adapter = NULL;
@@ -363,6 +502,19 @@ int main(int argc, char** argv)
     fflush(stdout);
 
     if (gpuInfoOnly) { adapter->Release(); return 0; }
+    if (!libraryExe.empty())
+    {
+        if (getenv("GP_D3D_DEBUG")) { ID3D12Debug* dbg = NULL; if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) { dbg->EnableDebugLayer(); dbg->Release(); printf("NOTE debug layer on\n"); } }
+        ID3D12Device2* ldev = NULL;
+        HRESULT lhr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&ldev));
+        adapter->Release();
+        if (FAILED(lhr) || !ldev) { fprintf(stderr, "ERROR D3D12CreateDevice failed (0x%08lX)\n", (unsigned long)lhr); return 14; }
+        // below-normal priority: the player may be using the PC meanwhile
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        int rc = shaderlib::RunLibrary(libraryExe, ldev, threads, limit, donePath, gpuName + " " + drvVer);
+        ldev->Release();
+        return rc;
+    }
     if (pipelinesPath.empty()) { fprintf(stderr, "ERROR --pipelines required\n"); adapter->Release(); return 1; }
 
     FILE* f = NULL;

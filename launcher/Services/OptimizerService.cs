@@ -121,6 +121,8 @@ public static class OptimizerService
             var experimental = new List<SettingChange>();
             foreach (var c in report.AllChanges)
             {
+                // troubleshooting recorders (Diagnose, hitch recorder) are for one session, not a lasting tune
+                if (c.Section.Equals("Diagnostics", StringComparison.OrdinalIgnoreCase)) continue;
                 if (c.Value != "0" && IsExperimental(c.Section, c.Key))
                     experimental.Add(c);
                 else if (g.HasProfile && c.Section.Equals("Fix", StringComparison.OrdinalIgnoreCase) && !c.Key.Equals("Suballocate", StringComparison.OrdinalIgnoreCase))

@@ -37,6 +37,7 @@
 #include <psapi.h>
 #include <d3d12.h>
 #include <stdio.h>
+#include <io.h>
 #include <stddef.h>
 #include <string.h>
 #include <string>
@@ -106,7 +107,7 @@ static ID3D12Device* s_dev;
 static PFN_CPS   s_oCPS;
 static PFN_CRS   s_oCRS;
 
-static volatile LONG s_asked, s_served, s_compiled, s_recorded, s_notRecordable;
+static volatile LONG s_asked, s_served, s_compiled, s_recorded, s_notRecordable, s_otherDevice;
 static volatile LONG s_preTotal, s_preDone, s_preMade, s_preHad, s_preFailed;
 static volatile LONG s_preRunning, s_preStarted, s_preStop, s_failRun;
 static LONGLONG s_t0Pre;   // when the preload started (QPC)
@@ -204,10 +205,35 @@ static volatile LONG   s_preActive = 0;            // preload workers currently 
 // in D3DSCache), with a cold driver cache that makes each compile slow. The two never overlap now: workers don't
 // start a build while a device is being made, and a device creation waits for builds already running.
 static volatile LONG   s_devCreating = 0;
+// 0.7.7: every background build counts (preload, build-ahead, stand-ins, ray tracing preload - rtpso.cpp), not only
+// the preload's: any driver compile on another thread can meet a device creation in the driver's shader cache
+static volatile LONG   s_bgBuilds = 0;
+void PsoBgBuildBegin()
+{
+    InterlockedIncrement(&s_bgBuilds);
+    for (int waited = 0; s_devCreating > 0 && waited < 60000; waited += 5)
+    { InterlockedDecrement(&s_bgBuilds); Sleep(5); InterlockedIncrement(&s_bgBuilds); }
+}
+void PsoBgBuildEnd() { InterlockedDecrement(&s_bgBuilds); }
+// 0.7.7: a game thread now waits for a pipeline a low-priority builder is compiling: the builder runs at the
+// waiter's priority (at least normal) until its next job, when it sets its own back. Without this a busy CPU
+// could keep the game thread waiting behind the builder's low priority.
+void PsoRaiseBuilder(DWORD tid)
+{
+    if (!tid || tid == GetCurrentThreadId()) return;
+    int want = GetThreadPriority(GetCurrentThread());
+    if (want == THREAD_PRIORITY_ERROR_RETURN || want < THREAD_PRIORITY_NORMAL) want = THREAD_PRIORITY_NORMAL;
+    if (want > THREAD_PRIORITY_HIGHEST) want = THREAD_PRIORITY_HIGHEST;
+    HANDLE h = OpenThread(THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+    if (!h) return;
+    int now = GetThreadPriority(h);
+    if (now != THREAD_PRIORITY_ERROR_RETURN && now < want) SetThreadPriority(h, want);
+    CloseHandle(h);
+}
 void PsoDeviceCreateBegin()
 {
     InterlockedIncrement(&s_devCreating);
-    for (int waited = 0; s_preActive > 0 && waited < 20000; waited += 2) Sleep(2);
+    for (int waited = 0; s_bgBuilds > 0 && waited < 20000; waited += 2) Sleep(2);
 }
 static volatile LONG64 s_lastDevCreate = 0;   // QPC of the last D3D12CreateDevice return
 void PsoDeviceCreateEnd()
@@ -300,6 +326,34 @@ static bool Info(UINT type, SubInfo& si)
 
 struct ShaderRef { std::string digest; const void* p; UINT32 n; };
 
+// GLIDEPATH 0.7.7: the padding bytes inside a few descriptions are whatever the game's memory held: zeroed in the
+// key, so the same pipeline always gets the same key (else held pipelines are missed and the file gains duplicates)
+static void ZeroPad(std::string& pay, size_t from, size_t to) { for (size_t i = from; i < to && i < pay.size(); ++i) pay[i] = 0; }
+static void NormalizeRaw(UINT type, std::string& pay)
+{
+    switch (type)
+    {
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND:
+        for (int k = 0; k < 8; ++k)
+        {
+            size_t b = offsetof(D3D12_BLEND_DESC, RenderTarget) + k * sizeof(D3D12_RENDER_TARGET_BLEND_DESC);
+            ZeroPad(pay, b + offsetof(D3D12_RENDER_TARGET_BLEND_DESC, RenderTargetWriteMask) + 1, b + sizeof(D3D12_RENDER_TARGET_BLEND_DESC));
+        }
+        break;
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL:
+        ZeroPad(pay, offsetof(D3D12_DEPTH_STENCIL_DESC, StencilWriteMask) + 1, offsetof(D3D12_DEPTH_STENCIL_DESC, FrontFace));
+        break;
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1:
+        ZeroPad(pay, offsetof(D3D12_DEPTH_STENCIL_DESC1, StencilWriteMask) + 1, offsetof(D3D12_DEPTH_STENCIL_DESC1, FrontFace));
+        ZeroPad(pay, offsetof(D3D12_DEPTH_STENCIL_DESC1, DepthBoundsTestEnable) + sizeof(BOOL), sizeof(D3D12_DEPTH_STENCIL_DESC1));
+        break;
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2:
+        for (size_t f : { offsetof(D3D12_DEPTH_STENCIL_DESC2, FrontFace), offsetof(D3D12_DEPTH_STENCIL_DESC2, BackFace) })
+            ZeroPad(pay, f + offsetof(D3D12_DEPTH_STENCILOP_DESC1, StencilWriteMask) + 1, f + sizeof(D3D12_DEPTH_STENCILOP_DESC1));
+        break;
+    }
+}
+
 // The key of a stream description; false if it can't be recorded (it is then
 // left entirely to the driver, as without Glidepath).
 static bool MakeKey(const D3D12_PIPELINE_STATE_STREAM_DESC* d, std::string& key, std::vector<ShaderRef>* shaders)
@@ -319,7 +373,7 @@ static bool MakeKey(const D3D12_PIPELINE_STATE_STREAM_DESC* d, std::string& key,
         std::string pay;
         switch (si.kind)
         {
-        case K_RAW: pay.assign((const char*)in, si.innerSize); break;
+        case K_RAW: pay.assign((const char*)in, si.innerSize); NormalizeRaw(type, pay); break;
         case K_ROOTSIG:
         {
             ID3D12RootSignature* rs = *(ID3D12RootSignature* const*)in;
@@ -433,6 +487,28 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
         UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
         SubInfo si;
         if (!Info(type, si)) { *why = "unknown subobject"; return E_INVALIDARG; }
+        // a damaged record (a write cut short, then later appends) must fail this one build, not read past its end
+        if (len > key.size() - q - 8) { *why = "damaged record"; return E_INVALIDARG; }
+        size_t need = si.kind == K_ROOTSIG ? 8 : si.kind == K_SHADER ? 20 : si.kind == K_INPUT || si.kind == K_SO ? 4 : si.kind == K_VIEWINST ? 12 : 0;
+        if (len < need) { *why = "damaged record"; return E_INVALIDARG; }
+        if (si.kind == K_INPUT)
+        {
+            const char* r = &key[q + 8]; const char* e = r + len;
+            UINT32 n = *(const UINT32*)r; r += 4;
+            if (n > D3D12_IA_VERTEX_INPUT_STRUCTURE_ELEMENT_COUNT) { *why = "damaged record"; return E_INVALIDARG; }
+            for (UINT32 i = 0; i < n; ++i)
+            {
+                if (e - r < 4) { *why = "damaged record"; return E_INVALIDARG; }
+                UINT32 ln = *(const UINT32*)r; r += 4;
+                if ((size_t)(e - r) < (size_t)ln + 24) { *why = "damaged record"; return E_INVALIDARG; }
+                r += ln + 24;
+            }
+        }
+        if (si.kind == K_VIEWINST)
+        {
+            UINT32 nv = *(const UINT32*)&key[q + 16];
+            if (nv > D3D12_MAX_VIEW_INSTANCE_COUNT || len < 12 + nv * sizeof(D3D12_VIEW_INSTANCE_LOCATION)) { *why = "damaged record"; return E_INVALIDARG; }
+        }
         total += si.size;
         q += 8 + len;
     }
@@ -534,7 +610,10 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
     }
     D3D12_PIPELINE_STATE_STREAM_DESC sd = { total, w };
     *why = "driver";
-    return s_oCPS(s_dev, &sd, IID_PPV_ARGS(out));
+    PsoBgBuildBegin();
+    HRESULT hr = s_oCPS(s_dev, &sd, IID_PPV_ARGS(out));
+    PsoBgBuildEnd();
+    return hr;
 }
 
 // ----------------------------------------------------------------------------
@@ -647,7 +726,11 @@ static void Flush()
     FILE* f = NULL;
     if (fopen_s(&f, s_path, "ab") || !f) { PLOG("SHADERS: can't write %s", s_path); return; }
     if (fresh) { fwrite(FILE_MAGIC, 1, 8, f); fwrite(&s_exeSize, 8, 1, f); }
-    fwrite(out.data(), 1, out.size(), f);
+    // a short write (disk full) would leave a part record that the next appends then follow: cut it back off
+    long long before = _ftelli64(f);   // "ab": at the end
+    size_t wrote = fwrite(out.data(), 1, out.size(), f);
+    bool ok = wrote == out.size() && fflush(f) == 0;
+    if (!ok && before >= 0) { fflush(f); _chsize_s(_fileno(f), before); PLOG("SHADERS: writing %s failed (disk full?) - this part wasn't kept", s_path); }
     fclose(f);
 }
 
@@ -673,6 +756,7 @@ static DWORD WINAPI WriterThread(LPVOID)
                             s_preDone, s_preTotal, s_preMade, s_preFailed, s_preStop ? " STOPPED" : s_preRunning ? "" : " done");
             PLOG("SHADERS: game asked %ld | served at once %ld | compiled by the driver %ld (new to the file %ld, not recordable %ld) | held %zu%s",
                  s_asked, s_served, s_compiled, s_recorded, s_notRecordable, held, pre);
+            if (s_otherDevice) PLOG("SHADERS: %ld kept pipelines not handed out - they belong to another graphics device (the game made a new one)", s_otherDevice);
             AheadStatus();
             if (s_async)
                 PLOG("SHADERS: stand-ins %ld (+%ld asked again while compiling, %ld boosted) | ready %ld, failed %ld | ready after avg %.0f ms, longest %.0f ms | draws skipped %lld | compute %ld, dispatches skipped %lld, indirect held %lld | waited %ld (private data %ld) | no room %ld | made normally (busy) %ld, (background thread) %ld, (loading) %ld",
@@ -784,10 +868,11 @@ static DWORD WINAPI PreloadWorker(LPVOID)
 static DWORD UsableProcessors(DWORD all);
 static int AutoThreads(int share, int lo, int hi);
 
-static DWORD WINAPI PreloadStart(LPVOID)
+// The game is up (its own queues made, pipelines asked for or settled) and has made no device for 3 s: the
+// time a preload may start. Shared by the ray tracing preload (rtpso.cpp, 0.7.7).
+void PsoWaitPreloadTime(const char* who)
 {
-    WaitForSingleObject(s_loaded, INFINITE);
-    if (!s_cfg.preload || s_work.empty()) return 0;
+    if (!s_freq) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); s_freq = fq.QuadPart; }   // this module may be off
     // Wait until the game has created its own command queues (so its real device
     // and driver state are set up) and either started asking for pipelines or
     // settled after creating its queues.
@@ -818,8 +903,15 @@ static DWORD WINAPI PreloadStart(LPVOID)
             if (waited >= 60000) break;
             Sleep(50); waited += 50;
         }
-        if (waited > 0) PLOG("SHADERS: preload waited %.1f s for the game to finish creating devices", waited / 1000.0);
+        if (waited > 0) PLOG("%s waited %.1f s for the game to finish creating devices", who, waited / 1000.0);
     }
+}
+
+static DWORD WINAPI PreloadStart(LPVOID)
+{
+    WaitForSingleObject(s_loaded, INFINITE);
+    if (!s_cfg.preload || s_work.empty()) return 0;
+    PsoWaitPreloadTime("SHADERS: preload");
     int n = s_cfg.threads > 0 ? s_cfg.threads : AutoThreads(4, 4, 4);   // 16+ threads: 4, 8: 2, 4-6: 1
     s_preTotal = (LONG)s_work.size();
     s_preRunning = n;
@@ -873,6 +965,8 @@ struct AsyncPso final : ID3D12PipelineState
     volatile LONG ref = 1;
     volatile LONG state = 0;                     // 0 compiling, 1 ready, 2 failed
     volatile LONG boosted = 0;                   // 1 once bumped to front of s_aq on first draw/wait
+    volatile DWORD builder = 0;                  // 0.7.7: the worker compiling it (raised while the game waits)
+    volatile LONG waiters = 0;                   // 0.7.7: game threads in Wait()
     ID3D12PipelineState* volatile real = NULL;
     HANDLE done = CreateEventA(NULL, TRUE, FALSE, NULL);
     std::string key;
@@ -913,7 +1007,14 @@ struct AsyncPso final : ID3D12PipelineState
     }
     ID3D12PipelineState* Wait()
     {
-        if (state == 0) { AsyncBoost(this); InterlockedIncrement(&s_aWaits); WaitForSingleObject(done, INFINITE); }
+        if (state == 0)
+        {
+            AsyncBoost(this); InterlockedIncrement(&s_aWaits);
+            InterlockedIncrement(&waiters);
+            PsoRaiseBuilder(builder);
+            WaitForSingleObject(done, INFINITE);
+            InterlockedDecrement(&waiters);
+        }
         return real;
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** pp) override
@@ -1339,7 +1440,10 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a, b
     bool allBlended = depthTested && numRtv > 0;
     for (UINT i = 0; i < numRtv && i < 8 && allBlended; ++i)
         allBlended = rtBlended[indepBlend ? i : 0];
-    bool safe3d = depthTested && (hasInput || hasMesh || depthWrite);
+    // 0.7.7: depth written with an ALWAYS test and no vertex layout is a full-screen depth copy / clear (a resolve, a
+    // hi-Z build), not geometry: skipping it would leave that frame's depth buffer wrong for every later pass
+    const bool depthGeometry = depthWrite && depthFunc != D3D12_COMPARISON_FUNC_ALWAYS;
+    bool safe3d = depthTested && (hasInput || hasMesh || depthGeometry);
     // GLIDEPATH 0.7.5: [Shaders] AsyncEffects - two more kinds of pass that are drawn every frame as part of the
     // scene, never baked once and kept (Stellar Blade's move hitches, 62-82 ms in the driver on the game's thread):
     //  - G-buffer geometry with no vertex layout: depth-tested, drawing into 2 or more targets at once, the vertices
@@ -1351,7 +1455,7 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a, b
     bool gbufNoInput = false, hdrEffect = false;
     if (s_asyncEffects && !a->compute && !safe3d && !allBlended)
     {
-        gbufNoInput = depthTested && numRtv >= 2;
+        gbufNoInput = depthTested && numRtv >= 2 && depthFunc != D3D12_COMPARISON_FUNC_ALWAYS;
         if (!gbufNoInput && !depthTested && dsvFormat != DXGI_FORMAT_UNKNOWN && numRtv > 0)
         {
             hdrEffect = true;
@@ -1438,6 +1542,9 @@ static DWORD WINAPI AsyncWorker(LPVOID param)
         else { a = s_aq.front(); s_aq.pop_front(); }
         InterlockedIncrement(&s_aActive);
         ReleaseSRWLockExclusive(&s_aqLock);
+        SetThreadPriority(GetCurrentThread(), bgOnly ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);   // raised for a waiter before?
+        InterlockedExchange((volatile LONG*)&a->builder, (LONG)GetCurrentThreadId());
+        if (a->waiters) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);   // the game was already waiting for it
         struct Dec
         {
             AsyncPso* a;
@@ -1452,7 +1559,9 @@ static DWORD WINAPI AsyncWorker(LPVOID param)
 
         D3D12_PIPELINE_STATE_STREAM_DESC sd = { a->size, a->stream.data() };
         ID3D12PipelineState* real = NULL;
+        PsoBgBuildBegin();
         HRESULT hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
+        PsoBgBuildEnd();
         if (SUCCEEDED(hr) && real)
         {
             // Replay all deferred SetPrivateData and SetPrivateDataInterface entries onto real
@@ -3851,9 +3960,15 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         ReleaseSRWLockShared(&s_lock);
         if (held)
         {
-            HRESULT hr = held->QueryInterface(riid, pp);
+            // only a pipeline of the device asking: after a device-removed recovery, or from a second device (test
+            // devices, a frame-generation tool's), one made on the other device would remove this one too
+            ID3D12Device* hd = NULL;
+            bool sameDev = SUCCEEDED(held->GetDevice(__uuidof(ID3D12Device), (void**)&hd)) && hd == d;
+            if (hd) hd->Release();
+            HRESULT hr = sameDev ? held->QueryInterface(riid, pp) : E_FAIL;
             held->Release();
             if (SUCCEEDED(hr)) { InterlockedIncrement(&s_served); AheadServed(key); return hr; }
+            if (!sameDev) InterlockedIncrement(&s_otherDevice);
         }
     }
     HRESULT hr = S_OK;

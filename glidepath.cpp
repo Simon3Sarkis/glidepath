@@ -124,6 +124,7 @@ static char g_envSummary[600] = "";  // what EnvApply set (DllMain), logged by I
 int  SafeModeStart(const char* dir, const char* ini, char* effIni, size_t effN, char* summary, size_t sumN);   // safemode.cpp (0.6.2)
 void SafeModeNoteExit(DWORD code);
 void SafeModeNoteGpuCrash();
+void SafeModeNoExitWatch();   // the exit can't be seen this launch: don't count it as a crash
 static char g_safeSummary[512] = "";   // what SafeModeStart decided (DllMain), logged by InitThread
 static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini this launch reads
 #pragma comment(lib, "advapi32.lib")   // RegGetValue, for the SYSTEM line
@@ -132,7 +133,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.6";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.7.7";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -172,7 +173,7 @@ struct Config
     int  hitchMs = 20;
     char captureKey[32] = "F8";
     int  suballocate = 0;   // GLIDEPATH 0.7.6: off unless the ini turns it on (essentials = shader caching only)
-    char toggleKey[32] = "F9";
+    char toggleKey[32] = "";   // off unless set: F9 is a quick-load key in many games, and the toggle is saved
     int  blockMB = 128;
     int  prewarmBlocks = 4;
     int  maxResourceKB = 16384;
@@ -355,8 +356,9 @@ static const char* DEFAULT_INI =
 "\n"
 "; Press this key while playing to switch Suballocate on or off, for\n"
 "; comparing the two in one session (rising chime = on, falling = off).\n"
-"; F1-F12, a letter, or Mouse4 / Mouse5; empty = off.\n"
-"ToggleKey = F9\n"
+"; F1-F12, a letter, or Mouse4 / Mouse5; empty = off (the default: many\n"
+"; games use F-keys themselves, and the switch is saved to this file).\n"
+"ToggleKey =\n"
 "\n"
 "; (read at launch) Create the game's copy queue at high priority, so new\n"
 "; areas' uploads finish sooner. 1 = on, 0 = the game's priority (default)\n"
@@ -805,6 +807,29 @@ static DWORD_PTR g_splitVCacheMask = 0;
 static DWORD_PTR g_splitOtherMask  = 0;
 static DWORD_PTR g_cacheDieMask    = 0;   // GLIDEPATH 0.6.9: the larger-L3 cores (HITCH lines' cpu part), 0 = one kind of core
 static DWORD     g_splitMainTid    = 0;
+// the process's main thread = its oldest thread (this code runs on Glidepath's own init thread, not the main one)
+static DWORD OldestThreadId()
+{
+    DWORD best = 0; ULONGLONG bestT = ~0ull, pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    THREADENTRY32 te = { sizeof(te) };
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    {
+        if (te.th32OwnerProcessID != pid) continue;
+        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+        if (!h) continue;
+        FILETIME c, e, k, u;
+        if (GetThreadTimes(h, &c, &e, &k, &u))
+        {
+            ULONGLONG t = ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime;
+            if (t < bestT) { bestT = t; best = te.th32ThreadID; }
+        }
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return best;
+}
 
 static bool StartsWithI(const char* s, const char* prefix)
 {
@@ -941,8 +966,7 @@ static void KeepOnCacheCores(const char* ini)
     {
         g_splitVCacheMask = want;
         g_splitOtherMask  = other;
-        g_splitMainTid    = GetCurrentThreadId();
-        SetThreadAffinityMask(GetCurrentThread(), want);
+        g_splitMainTid    = OldestThreadId();   // was this (init) thread, which ends: the game's main thread was never pinned
         HANDLE t = CreateThread(NULL, 0, SplitAffinityThread, NULL, 0, NULL);
         if (t) CloseHandle(t);
         int nBig = 0; for (DWORD_PTR m = want; m; m &= m - 1) ++nBig;
@@ -1086,6 +1110,9 @@ struct CallScope
 static UINT64 ResourceBytes(ID3D12Device* d, const D3D12_RESOURCE_DESC* rd)
 {
     if (!d || !rd) return 0;
+    // a buffer's size needs no driver call (D3D12 rounds it to 64 KB); only textures ask the driver,
+    // whose answer can be slow (allocinfo.cpp: Stellar Blade)
+    if (rd->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return (rd->Width + 65535) & ~65535ull;
     D3D12_RESOURCE_ALLOCATION_INFO ai = d->GetResourceAllocationInfo(0, 1, rd);
     return ai.SizeInBytes == UINT64_MAX ? 0 : ai.SizeInBytes;
 }
@@ -1211,14 +1238,22 @@ static void PlNote(ID3D12Heap* heap, UINT64 off, const D3D12_RESOURCE_DESC* rd)
 {
     if (g_plOn < 0)
     {
-        g_plOn = GetPrivateProfileIntA("Diagnostics", "PlacedCreates", 0, g_files.iniPath) ? 1 : 0;
-        if (g_plOn)
+        // several threads create placed resources at once: one sets up, and g_plOn = 1 only once the tables exist
+        AcquireSRWLockExclusive(&g_plLock);
+        if (g_plOn < 0)
         {
-            g_plDesc = (PlDesc*)VirtualAlloc(NULL, sizeof(PlDesc) * PL_DESCS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            g_plFull = (PlFull*)VirtualAlloc(NULL, sizeof(PlFull) * PL_FULLS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            if (!g_plDesc || !g_plFull) g_plOn = 0;
-            Log("PLACED CREATES: %s - each placed create is sorted into new / moved / repeat", g_plOn ? "on" : "FAILED (no memory)");
+            int on = GetPrivateProfileIntA("Diagnostics", "PlacedCreates", 0, g_files.iniPath) ? 1 : 0;
+            if (on)
+            {
+                g_plDesc = (PlDesc*)VirtualAlloc(NULL, sizeof(PlDesc) * PL_DESCS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                g_plFull = (PlFull*)VirtualAlloc(NULL, sizeof(PlFull) * PL_FULLS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if (!g_plDesc || !g_plFull) on = 0;
+                Log("PLACED CREATES: %s - each placed create is sorted into new / moved / repeat", on ? "on" : "FAILED (no memory)");
+            }
+            MemoryBarrier();
+            *(volatile int*)&g_plOn = on;
         }
+        ReleaseSRWLockExclusive(&g_plLock);
     }
     if (g_plOn != 1 || !rd) return;
     UINT64 k = PlMix(PlMix(PlMix(PlMix(PlMix(0, rd->Dimension), rd->Width), ((UINT64)rd->Height << 32) | rd->DepthOrArraySize),
@@ -1431,6 +1466,10 @@ void SamplerSetLog(void (*fn)(const char*, ...));
 void SamplerInit(const char* ini, const char* dir);
 void ExcLogInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // GLIDEPATH 0.7.2: excelog.cpp
 void SCacheLogInit(const char* ini, const char* dir, void (*log)(const char*, ...));   // GLIDEPATH 0.7.7: scachelog.cpp
+// GLIDEPATH 0.7.7: keyprobe.cpp - [Diagnostics] CacheKeyLog: what changes the key the driver files the game's shaders under
+void KeyProbeInit(const char* ini, const char* dir, void (*log)(const char*, ...));
+void KeyProbeDevice(ID3D12Device* dev, HRESULT (STDMETHODCALLTYPE* ccps)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**));
+void KeyProbeRequest(ID3D12Device* d, const void* stream, size_t size);
 // GLIDEPATH 0.7.7: diagnose.cpp - [Diagnostics] Diagnose: a CAUSE line for each hitch
 struct DiagFrame { double ms, endMs; LONGLONG endQpc; LONG creates; double createMs, otherWaitMs; };
 void DiagnoseInit(const char* ini, void (*log)(const char*, ...));
@@ -1727,7 +1766,7 @@ struct GpStream
     alignas(void*) BYTE buf[1024]; size_t n = 0; bool ok = true;
     template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE T, typename I> void Add(const I& v)
     {
-        GpSub<T, I> s; s.type = T; s.inner = v;
+        GpSub<T, I> s{}; s.type = T; s.inner = v;
         if (n + sizeof(s) > sizeof(buf)) { ok = false; return; }
         memcpy(buf + n, &s, sizeof(s)); n += sizeof(s);
     }
@@ -1742,6 +1781,7 @@ static HRESULT STDMETHODCALLTYPE h_CGPS(ID3D12Device* d, const D3D12_GRAPHICS_PI
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'G');   // 0.7.2: for the hitch reports
+    if (desc) KeyProbeRequest(d, desc, sizeof(*desc));   // [Diagnostics] CacheKeyLog
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1786,6 +1826,7 @@ static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIP
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'C');   // 0.7.2: for the hitch reports
+    if (desc) KeyProbeRequest(d, desc, sizeof(*desc));   // [Diagnostics] CacheKeyLog
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1813,6 +1854,7 @@ static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STA
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'S');   // 0.7.2: for the hitch reports
+    if (desc) KeyProbeRequest(d, desc->pPipelineStateSubobjectStream, desc->SizeInBytes);   // [Diagnostics] CacheKeyLog
     HRESULT hr = PsoCreateStream(d, desc, riid, pp, o_CPS);   // GLIDEPATH: recorded, or served from the preload
     PsoDone(t0);
     PsoSlow(t0, "CreatePipelineState", desc ? desc->SizeInBytes : 0);
@@ -3247,9 +3289,12 @@ static void SubPrewarm(ID3D12Device* dev)
     ReleaseSRWLockExclusive(&g_sub.lock);
     LONGLONG t0 = Now();
     int blocks = 0;
-    for (int i = 0; i < POOL_COUNT; ++i)
-        for (int k = 0; k < g_sub.pools[i].prewarm; ++k, ++blocks)
-            if (!SubGrow(g_sub.pools[i], NULL)) break;
+    // GLIDEPATH 0.7.7: blocks only when the fix is on - with it off they were made (~576 MB) and given back a second
+    // later, right as the game starts rendering. Switched on later, the grow thread makes them (SubAdopt).
+    if (g_cfg.suballocate)
+        for (int i = 0; i < POOL_COUNT; ++i)
+            for (int k = 0; k < g_sub.pools[i].prewarm; ++k, ++blocks)
+                if (!SubGrow(g_sub.pools[i], NULL)) break;
     if (!blocks)
     {
         AcquireSRWLockExclusive(&g_sub.lock);
@@ -3506,8 +3551,10 @@ static volatile LONG g_enqCarried, g_enqCpuSignals;
 
 static ID3D12Pageable* EnqCarrier(ID3D12Device* d)
 {
+    // the caller gets its own reference (released after the call): EnqDropHeap may let go of ours meanwhile
     AcquireSRWLockShared(&g_enqHeapLock);
     ID3D12Heap* h = g_enqHeapDev == d ? g_enqHeap : NULL;
+    if (h) h->AddRef();
     ReleaseSRWLockShared(&g_enqHeapLock);
     if (h) return h;
     AcquireSRWLockExclusive(&g_enqHeapLock);
@@ -3520,13 +3567,23 @@ static ID3D12Pageable* EnqCarrier(ID3D12Device* d)
         ID3D12Heap* nh = NULL;
         if (SUCCEEDED(o_CH ? o_CH(d, &hd, IID_PPV_ARGS(&nh)) : d->CreateHeap(&hd, IID_PPV_ARGS(&nh))) && nh)
         {
-            g_enqHeap = nh;   // an older device's heap is left as it is (rare; that device is gone)
+            if (g_enqHeap) g_enqHeap->Release();   // an older device's: it must not keep that device alive
+            g_enqHeap = nh;
             g_enqHeapDev = d;
         }
     }
     h = g_enqHeapDev == d ? g_enqHeap : NULL;
+    if (h) h->AddRef();
     ReleaseSRWLockExclusive(&g_enqHeapLock);
     return h;
+}
+// the device was removed: the carrier heap goes, so the game's next CreateDevice gets a new device, not this one
+static void EnqDropHeap()
+{
+    AcquireSRWLockExclusive(&g_enqHeapLock);
+    if (g_enqHeap) g_enqHeap->Release();
+    g_enqHeap = NULL; g_enqHeapDev = NULL;
+    ReleaseSRWLockExclusive(&g_enqHeapLock);
 }
 
 static HRESULT STDMETHODCALLTYPE h_Enqueue(ID3D12Device* d, D3D12_RESIDENCY_FLAGS f, UINT n,
@@ -3541,6 +3598,7 @@ static HRESULT STDMETHODCALLTYPE h_Enqueue(ID3D12Device* d, D3D12_RESIDENCY_FLAG
     else if (ID3D12Pageable* carrier = fence ? EnqCarrier(d) : NULL)
     {
         hr = o_Enqueue(d, f, 1, &carrier, fence, value);
+        carrier->Release();
         InterlockedIncrement(&g_enqCarried);
     }
     else
@@ -4688,6 +4746,16 @@ static void NoteQueue(ID3D12Device* dev, const D3D12_COMMAND_QUEUE_DESC* d, void
         SubWatchQueue(dev, queue);
         queue->Release();
     }
+    // a queue at the address of one released earlier (Glidepath's own probe queue, or a game's): the old entry
+    // would give it the old type, and a DIRECT-only flush could then go to a COPY or COMPUTE queue
+    int same = QueueIndex(q);
+    if (same >= 0)
+    {
+        g_queues[same].type = d->Type; g_queues[same].prio = d->Priority;
+        Log("QUEUE %d (new at a reused address): %s, priority %d", same, QueueType(d->Type), d->Priority);
+        HookQueueMethods(q);
+        return;
+    }
     LONG i = InterlockedIncrement(&g_nQueues) - 1;
     if (i >= MAX_QUEUES) { Log("QUEUE: more than %d queues; the rest are not counted", MAX_QUEUES); return; }
     g_queues[i].type = d->Type; g_queues[i].prio = d->Priority;
@@ -4993,9 +5061,8 @@ static void CrashKeepNewest(const char* newest, int keep)
     }
 }
 
-static void WriteCrashFile(HRESULT reason, const char* seenBy)
+static void WriteCrashFileBody(HRESULT reason, const char* seenBy)
 {
-    if (InterlockedCompareExchange(&g_crash.written, 1, 0) != 0) return;
     if (g_ptd.on) PtDrain();   // the debug layer's last words into the log, for the report's end of the log
     SYSTEMTIME st; GetLocalTime(&st);
     char path[MAX_PATH];
@@ -5041,7 +5108,7 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
                 for (int k = 0; node && k < 40; node = node->pNext, ++k)
                 {
                     char nm[160]; Wide(nm, sizeof(nm), node->ObjectNameA, node->ObjectNameW);
-                    if (strncmp(nm, "Glidepath", 14) == 0) ours = true;
+                    if (strncmp(nm, "Glidepath", 9) == 0) ours = true;   // "Glidepath DEFAULT block 3" ...
                     fprintf(f, "    %s: %s\n", AllocType(node->AllocationType), nm);
                 }
             }
@@ -5122,6 +5189,21 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
     CrashKeepNewest(path, 10);
 }
 
+// GLIDEPATH 0.7.7: the device is held only until the crash file is written. Holding a removed device longer makes
+// D3D12 hand the same broken device back when the game tries to recover by creating a new one.
+static SRWLOCK g_crashLock = SRWLOCK_INIT;
+static void WriteCrashFile(HRESULT reason, const char* seenBy)
+{
+    if (InterlockedCompareExchange(&g_crash.written, 1, 0) != 0) return;
+    AcquireSRWLockShared(&g_crashLock);
+    WriteCrashFileBody(reason, seenBy);
+    ReleaseSRWLockShared(&g_crashLock);
+    AcquireSRWLockExclusive(&g_crashLock);
+    if (g_crash.dev) { g_crash.dev->Release(); g_crash.dev = NULL; }
+    ReleaseSRWLockExclusive(&g_crashLock);
+    EnqDropHeap();
+}
+
 // Polls the device every 50 ms (one cheap call), for a removal the game reports
 // with its own error box, or by quitting, without presenting another frame.
 // The game asking why its device failed (Dead Space's "DirectX error" box comes
@@ -5129,7 +5211,13 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
 // the game can show its box or quit.
 typedef HRESULT (STDMETHODCALLTYPE* PFN_GDRR)(ID3D12Device*);
 static PFN_GDRR o_GetDeviceRemovedReason;
-static HRESULT DeviceReason() { return o_GetDeviceRemovedReason ? o_GetDeviceRemovedReason(g_crash.dev) : g_crash.dev->GetDeviceRemovedReason(); }
+static HRESULT DeviceReason()
+{
+    AcquireSRWLockShared(&g_crashLock);
+    HRESULT r = !g_crash.dev ? S_OK : o_GetDeviceRemovedReason ? o_GetDeviceRemovedReason(g_crash.dev) : g_crash.dev->GetDeviceRemovedReason();
+    ReleaseSRWLockShared(&g_crashLock);
+    return r;
+}
 static HRESULT STDMETHODCALLTYPE h_GetDeviceRemovedReason(ID3D12Device* d)
 {
     HRESULT r = o_GetDeviceRemovedReason(d);
@@ -5376,6 +5464,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     Log("setup: hooked %s", okList);
     if (skipList[0]) Log("setup: not hooked (interface not offered) %s", skipList);
     // GLIDEPATH: the pipeline preload starts as soon as the device is there
+    if (o_CCPS) KeyProbeDevice(dev, o_CCPS);   // GLIDEPATH 0.7.7: [Diagnostics] CacheKeyLog - before the preload builds anything
     if (o_CPS && o_CRS) PsoDeviceReady(dev, o_CPS, o_CRS);
     else Log("SHADERS: CreatePipelineState or CreateRootSignature not hooked - no recording or preload");
     if (o_CSO && o_CRS) RtDeviceReady(dev, o_CSO, o_ATSO);   // 0.7.4: ray tracing pipelines
@@ -6658,17 +6747,19 @@ static DWORD WINAPI InitThread(LPVOID)
     }
 
     MH_STATUS mh = MH_Initialize();
-    if (mh != MH_OK) Log("MinHook init FAILED (%s) - nothing hooked", MH_StatusToString(mh));
+    if (mh != MH_OK) { Log("MinHook init FAILED (%s) - nothing hooked", MH_StatusToString(mh)); SafeModeNoExitWatch(); }
     else
     {
+        // first: safe mode counts a launch without a seen exit as a crash, so the exit watch goes in before anything else
+        if (!HookExport("ntdll.dll", "NtTerminateProcess", (void*)h_NtTerminateProcess, (void**)&o_NtTerminateProcess,
+                        "process exit (NtTerminateProcess, for safe mode)"))
+            SafeModeNoExitWatch();
         MonoGcInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.9: [Mono] GCParams - first: Mono starts early
         LevelStreamInit(g_files.iniPath, Log, GpHookCode);           // GLIDEPATH 0.6.9: [Streaming] TimeSliceBlockingLevels
         GpuDiagInit(g_files.iniPath, Log, GpHookCode);               // GLIDEPATH 0.6.9: [Diagnostics] GpuTimer, RtBuildLog
         BenchInit(g_files.iniPath, Log);                             // GLIDEPATH 0.6.9: [Benchmark] Summary, FrameDumpSeconds
         HookExport("gdi32.dll", "D3DKMTWaitForSynchronizationObjectFromCpu", (void*)h_KmtWait,
                    (void**)&o_KmtWait, "residency wait (D3DKMTWaitForSynchronizationObjectFromCpu)");
-        HookExport("ntdll.dll", "NtTerminateProcess", (void*)h_NtTerminateProcess, (void**)&o_NtTerminateProcess,
-                   "process exit (NtTerminateProcess, for safe mode)");
         DisplayCacheInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.8: [Fix] CacheDisplayModes
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
@@ -6681,6 +6772,7 @@ static DWORD WINAPI InitThread(LPVOID)
             char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
             char* sl = strrchr(sd, '\\'); if (sl) sl[1] = 0;
             SCacheLogInit(g_files.iniPath, sd, Log);
+            KeyProbeInit(g_files.iniPath, sd, Log);   // GLIDEPATH 0.7.7: [Diagnostics] CacheKeyLog
         }
         { char d3[MAX_PATH]; strncpy_s(d3, sizeof(d3), g_files.iniPath, _TRUNCATE); char* sl = strrchr(d3, '\\'); if (sl) *sl = 0; W3RtInit(g_files.iniPath, d3, Log, GpHookCode); }   // GLIDEPATH 0.7.2: [Witcher3] RtTimeline
         W3ProxInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Witcher3] ParallelProximity

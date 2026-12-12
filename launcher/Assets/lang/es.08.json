@@ -95,7 +95,6 @@
 "a05690e49e": "El fotograma pasó el tiempo esperando al controlador gráfico o al propio Windows (no a peticiones de memoria ni a shaders).",
 "75c6d0b9d8": "Suele ser trabajo en segundo plano: otro programa que usa la tarjeta gráfica, una superposición o una grabación, o el controlador. Mira la página Revisión del PC, cierra superposiciones y grabadores, y mantén actualizado el controlador gráfico.",
 "6fc67f4fed": "El fotograma no pasó un tiempo notable en memoria gráfica, shaders ni esperas al controlador. El tiempo se fue en el código propio del juego: cargar y poner en marcha cosas de la zona, física, scripts o audio.",
-"8b735e7416": "Esto está en el código propio del juego, así que los ajustes de fuera no pueden quitarlo. Lo que ayuda es una CPU más rápida o las actualizaciones del propio juego.",
 "233cfb206f": "{0} de ellos parecen bloqueos por carga de niveles de Unreal Engine o por recolección de basura forzada en el hilo del juego, y los retoques de carga de UE de Glidepath están ahora desactivados. Pulsa Ajustar a mi PC en la pestaña Ajustes para activarlos.",
 "6ce6cdde26": "Sobre todo en el código propio del juego. En los juegos Unreal Engine, parte es carga de niveles y limpieza de memoria, que los ajustes de «Carga del mundo y limpieza de memoria» pueden repartir en más fotogramas.",
 "96b334727a": "ejecuta el juego en el chiplet con la caché extra, donde el código del juego va más rápido",

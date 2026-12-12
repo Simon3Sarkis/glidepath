@@ -25,5 +25,6 @@
  "3e45f2473c": "Ursache noch nicht benannt",
  "9a1631734b": "Keine von Glidepaths Prüfungen erklärt diese: Es wurde kein Bildschirm aufgebaut, nichts von der Festplatte gelesen, und weder Shader noch Grafikspeicher haben die Zeit gekostet. Der Code des Spiels hat etwas anderes gemacht.",
  "1fe1989318": "Bei {0} davon hat das Spiel gleichzeitig Shader auf Hintergrund-Threads gebaut – das ist die Spur, der man folgen sollte.",
- "d3c6724c5c": "Was die Threads des Spiels gemacht haben, steht unten unter „Was das Spiel während der Ruckler gemacht hat“. Mit „Bericht exportieren…“ kannst du es dem Glidepath-Entwickler zum Benennen schicken."
+ "d3c6724c5c": "Was die Threads des Spiels gemacht haben, steht unten unter „Was das Spiel während der Ruckler gemacht hat“. Mit „Bericht exportieren…“ kannst du es dem Glidepath-Entwickler zum Benennen schicken.",
+ "664a6841e5": "Der Ruckeltest läuft; starte das Spiel über seine Seite."
 }

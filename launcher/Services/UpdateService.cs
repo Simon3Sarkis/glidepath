@@ -77,7 +77,7 @@ public class UpdateService
     {
         if (string.IsNullOrEmpty(release.ZipUrl)) throw new InvalidOperationException("The release has no Glidepath zip to download.");
         var uri = new Uri(release.ZipUrl);
-        if (uri.Scheme != "https" || !(uri.Host.EndsWith("github.com") || uri.Host.EndsWith("githubusercontent.com")))
+        if (uri.Scheme != "https" || !(uri.Host == "github.com" || uri.Host.EndsWith(".github.com") || uri.Host.EndsWith(".githubusercontent.com")))
             throw new InvalidOperationException("The download isn't on GitHub, so it wasn't used.");
 
         string appDir = AppContext.BaseDirectory.TrimEnd('\\');
@@ -106,7 +106,7 @@ public class UpdateService
         // 2. unpack and check it is a Glidepath package
         progress.Report((92, "Unpacking…"));
         string unpack = Path.Combine(work, "files");
-        ZipFile.ExtractToDirectory(zip, unpack);
+        await Task.Run(() => ZipFile.ExtractToDirectory(zip, unpack), ct);
         string pkg = Directory.GetFiles(unpack, "GlidepathManager.exe", SearchOption.AllDirectories)
                               .Select(Path.GetDirectoryName).FirstOrDefault(d => File.Exists(Path.Combine(d!, "profiles", "registry.json")))
                      ?? throw new InvalidOperationException("The download doesn't look like a Glidepath package.");
@@ -125,19 +125,36 @@ public class UpdateService
         string old = exe + ".old";
         if (File.Exists(old)) File.Delete(old);
         File.Move(exe, old);
+        // every file that gets overwritten is kept first, so a failure halfway puts ALL of them back, not just the exe
+        string keep = Path.Combine(work, "before");
+        var replaced = new List<(string Target, string Kept)>();
+        var added = new List<string>();
         try
         {
-            foreach (string file in Directory.GetFiles(pkg, "*", SearchOption.AllDirectories))
+            await Task.Run(() =>
             {
-                string rel = Path.GetRelativePath(pkg, file);
-                string target = Path.Combine(appDir, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(file, target, true);
-            }
+                foreach (string file in Directory.GetFiles(pkg, "*", SearchOption.AllDirectories))
+                {
+                    string rel = Path.GetRelativePath(pkg, file);
+                    string target = Path.Combine(appDir, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    if (File.Exists(target))
+                    {
+                        string kept = Path.Combine(keep, rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+                        File.Copy(target, kept, true);
+                        replaced.Add((target, kept));
+                    }
+                    else added.Add(target);
+                    File.Copy(file, target, true);
+                }
+            });
         }
         catch
         {
-            if (!File.Exists(exe) && File.Exists(old)) File.Move(old, exe);   // put the old app back
+            foreach (var (target, kept) in replaced) try { File.Copy(kept, target, true); } catch { }
+            foreach (string a in added) try { File.Delete(a); } catch { }
+            if (File.Exists(old)) { try { if (File.Exists(exe)) File.Delete(exe); File.Move(old, exe); } catch { } }   // put the old app back
             throw;
         }
 

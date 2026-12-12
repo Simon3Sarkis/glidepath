@@ -108,6 +108,14 @@ static void Latency11(IDXGISwapChain* sc, IDXGIDevice1* dd)
 void LatencyAfterPresent(IDXGISwapChain* sc)
 {
     if (!s_on) return;
+    // frame-generation DLLs (Streamline, FSR 3, OptiScaler) usually load after startup: look again now and then
+    static UINT s_fgCheck = 0;
+    if (s_fgCheck++ % 300 == 0)
+        if (const char* fg = FrameGenModule())
+        {
+            char why[128]; _snprintf_s(why, sizeof(why), _TRUNCATE, "%s was loaded, and frame generation keeps its own queue", fg);
+            Off(why); return;
+        }
     DWORD me = GetCurrentThreadId();
     if (!s_thread) s_thread = me;
     else if (s_thread != me)

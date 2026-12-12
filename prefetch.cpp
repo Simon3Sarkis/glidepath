@@ -215,7 +215,7 @@ static bool Load(std::vector<FileRec>& files, std::vector<uint64_t>& order)
 }
 
 // this session's pieces first, then the earlier sessions' that weren't read again, up to the cap
-static void Save()
+static void Save(bool atExit = false)
 {
     std::vector<FileRec> files;
     std::unordered_map<std::wstring, uint32_t> idx;
@@ -229,7 +229,14 @@ static void Save()
         files.push_back(r); idx[k] = i;
         return i;
     };
-    AcquireSRWLockShared(&s_lock);
+    // 0.7.7: at exit the other threads are already gone - one that held the lock never lets it go, and waiting
+    // for it would leave the game's process hanging after its window closed. Then nothing is saved this time.
+    if (atExit)
+    {
+        int tries = 0;
+        while (!TryAcquireSRWLockShared(&s_lock)) { if (++tries > 50) return; Sleep(2); }
+    }
+    else AcquireSRWLockShared(&s_lock);
     for (uint64_t k : s_order)
     {
         uint64_t nk = ((uint64_t)fileOf(s_files[k >> 32]) << 32) | (uint32_t)k;
@@ -344,7 +351,7 @@ static DWORD WINAPI SaveThread(LPVOID)
     }
 }
 
-static void AtExitSave() { if (s_on && s_dirty) { SetSkip(1); Save(); } }
+static void AtExitSave() { if (s_on && s_dirty) { SetSkip(1); Save(true); } }
 
 // At launch. Returns true when the read hooks are wanted.
 bool PrefetchInit(const char* ini, const char* dir)

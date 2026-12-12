@@ -267,7 +267,7 @@ public class PackService
         static string Key(string l) { int t = l.IndexOf('\t'); return (t < 0 ? l : l[..t]).Trim(); }
     }
 
-    /// <summary>Takes out what pack installs added to this game: files and folders they created, and puts back files they replaced.</summary>
+    /// <summary>Takes out what pack installs added to this game: the files they added, the folders they created once those are empty, and puts back files they replaced. Anything the player put in those folders stays.</summary>
     public int RemoveExtras(GameEntry g)
     {
         var all = LoadRecords();
@@ -286,7 +286,11 @@ public class PackService
         foreach (string rel in rec.Dirs.OrderByDescending(d => d.Length))
         {
             string p = Inside(g.BinDir, rel);
-            if (Directory.Exists(p)) { try { Directory.Delete(p, true); n++; } catch (IOException) { } }   // logs the mods wrote go with them
+            if (!Directory.Exists(p)) continue;
+            // the pack's own files are gone already; what is left is the player's (their own mods, settings) and stays.
+            // Only the .log files the pack's loaders wrote go, then the folder if that left it empty.
+            try { foreach (string log in Directory.GetFiles(p, "*.log", SearchOption.TopDirectoryOnly)) File.Delete(log); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try { if (!Directory.EnumerateFileSystemEntries(p).Any()) { Directory.Delete(p, false); n++; } } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         all.Remove(g.Id);
         File.WriteAllText(_recordsPath, JsonSerializer.Serialize(all, Json));

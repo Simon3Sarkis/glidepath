@@ -92,6 +92,7 @@ static DWORD Feed(DWORD user, PadState* st, PFN_GetState orig)
         DWORD ms = (DWORD)((now - s_t0) * 1000 / s_freq);
         AcquireSRWLockShared(&s_lock);
         while (s_cursor + 1 < s_rec.size() && s_rec[s_cursor + 1].ms <= ms) ++s_cursor;
+        if (s_cursor >= s_rec.size()) s_cursor = 0;
         if (!s_rec.empty() && s_rec[s_cursor].ms <= ms) out = s_rec[s_cursor].pad;
         bool end = s_rec.empty() || (s_cursor + 1 >= s_rec.size() && ms > s_rec.back().ms + 500);
         ReleaseSRWLockShared(&s_lock);
@@ -152,6 +153,7 @@ static bool LoadRecording()
     fclose(f);
     AcquireSRWLockExclusive(&s_lock);
     s_rec.swap(v);
+    s_cursor = 0; s_t0 = NowTicks();   // a replay still running must not index the new, maybe shorter, recording with the old cursor
     ReleaseSRWLockExclusive(&s_lock);
     return true;
 }

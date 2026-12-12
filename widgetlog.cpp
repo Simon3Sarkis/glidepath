@@ -81,7 +81,7 @@ static Kept s_kept[16];                 // game thread only
 // ---- [Fix] PrebuildWidgets (0.7.7)
 typedef void* (__fastcall* PFN_TakeWidget)(void* self, void* ret, void* construct);   // UWidget::TakeWidget_Private
 struct SlateRef { void* obj; BYTE* ctrl; };   // a TSharedRef<SWidget>: shared count at ctrl+8, weak count at ctrl+0xC
-struct Pre { wchar_t name[96]; void* cls; void* widget; void* outer; void* world; void* player; SlateRef slate; double buildMs, readyMs; int state; };
+struct Pre { wchar_t name[96]; void* cls; void* widget; void* outer; void* world; void* player; SlateRef slate; double buildMs, readyMs; int state; bool pastLoad; };
 enum { PRE_NONE, PRE_READY, PRE_HANDED };   // READY: ours, rooted, waiting; HANDED: the game's now (slate held until it takes it)
 static Pre s_pre[16];                   // game thread only
 static int s_preN;
@@ -159,7 +159,7 @@ static void LetGo(Pre& e, const char* why)
     ReleaseRef(e.slate);
     if (e.state == PRE_READY && PreloadObjectAlive(e.widget)) PreloadSetRoot(e.widget, false);
     if (e.state == PRE_READY) s_log("WIDGET: prebuilt %s let go (%s)", wd, why);
-    e.widget = NULL; e.state = PRE_NONE;
+    e.widget = NULL; e.state = PRE_NONE; e.pastLoad = false;
 }
 // right after the PrebuildWidgetsWith widget is built (game thread)
 // a class not loaded yet: loaded from the package noted last time (game thread; a loading screen)
@@ -221,7 +221,7 @@ static void Prebuild(void* outer, void* world, void* player, bool missingOnly, v
         if (!w) { s_log("WIDGET: PrebuildWidgets - the game returned no %ls", e.name); continue; }
         PreloadSetRoot(w, true);
         e.widget = w; e.outer = outer; e.world = world; e.player = player; e.slate = r;
-        e.buildMs = t1 - t0; e.readyMs = t2 - t1; e.state = PRE_READY;
+        e.buildMs = t1 - t0; e.readyMs = t2 - t1; e.state = PRE_READY; e.pastLoad = false;
         char wd[256]; Describe(w, wd, sizeof(wd));
         s_log("WIDGET: prebuilt %s during loading - built in %.1f ms, made ready for the screen in %.1f ms%s",
               wd, e.buildMs, e.readyMs, s_take ? "" : " (TakeWidget not found: built only)");
@@ -360,12 +360,46 @@ static void* __fastcall Create(void* outer, void* clsArg, UINT64 name, void* wor
 }
 
 // 0.7.7: the loader's per-frame call (preload.cpp), game thread
+// GLIDEPATH 0.7.7: a widget kept in the root set holds what it points at - its owner and, through it, the world. Kept
+// across a map change, the old map could never be freed (and Unreal's check for leaked worlds can stop the game).
+// So at the start of a loading screen kept widgets are let go (built again once after it), and so are prebuilt
+// widgets that were already waiting before the last loading screen ended (made for an earlier map). The ones
+// prebuilt during this loading screen stay.
+static bool s_wasLoading;
+static void LoadingStarted(double now)
+{
+    int kept = 0, pre = 0;
+    if (s_objectsOk)
+        for (int i = 0; i < 16; ++i)
+            if (s_kept[i].widget)
+            {
+                if (PreloadObjectAlive(s_kept[i].widget)) PreloadSetRoot(s_kept[i].widget, false);
+                s_kept[i].widget = NULL; ++kept;
+            }
+    for (int i = 0; i < s_preN; ++i)
+        if (s_pre[i].state == PRE_READY && s_pre[i].pastLoad) { LetGo(s_pre[i], "a new loading screen - made for the map before"); ++pre; }
+    if (kept || pre) s_log("WIDGET: a loading screen at %.1f ms - %d kept and %d prebuilt widget(s) let go, so the old map can be freed", now, kept, pre);
+}
 void WidgetFrame(double now, bool loading)
 {
+    if (loading != s_wasLoading)
+    {
+        s_wasLoading = loading;
+        if (loading) LoadingStarted(now);
+        else for (int i = 0; i < s_preN; ++i) if (s_pre[i].state == PRE_READY) s_pre[i].pastLoad = true;
+    }
     if (!s_retry || !s_preOk) return;
     if (!loading) { s_retry = false; s_log("WIDGET: PrebuildWidgets - the loading screen ended at %.1f ms; not looked for again", now); return; }
     if (now - s_retryLast < 250) return;
     s_retryLast = now;
+    // the owner, world or player noted when the loading screen began may be gone since
+    if ((s_retryOuter && !PreloadObjectAlive(s_retryOuter)) || (s_retryWorld && !PreloadObjectAlive(s_retryWorld)) ||
+        (s_retryPlayer && !PreloadObjectAlive(s_retryPlayer)))
+    {
+        s_retry = false;
+        s_log("WIDGET: PrebuildWidgets - the owner noted at the start of the loading screen is gone; not looked for again");
+        return;
+    }
     Prebuild(s_retryOuter, s_retryWorld, s_retryPlayer, true, s_retryWClass);
 }
 

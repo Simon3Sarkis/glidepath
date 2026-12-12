@@ -124,6 +124,14 @@ void ExcLogInit(const char* ini, const char* dir, void (*log)(const char*, ...))
     if (s_max > 200) s_max = 200;
     char path[MAX_PATH];
     _snprintf_s(path, sizeof(path), _TRUNCATE, "%sglidepath_exceptions.txt", dir);
+    {   // appended every launch: past 1 MB the file starts again (the previous one stays as .old)
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (1u << 20)))
+        {
+            char old[MAX_PATH]; _snprintf_s(old, sizeof(old), _TRUNCATE, "%s.old", path);
+            MoveFileExA(path, old, MOVEFILE_REPLACE_EXISTING);
+        }
+    }
     s_file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_file == INVALID_HANDLE_VALUE) { if (log) log("EXCEPTIONS: couldn't open %s - not logged", path); return; }
     SYSTEMTIME st; GetLocalTime(&st);

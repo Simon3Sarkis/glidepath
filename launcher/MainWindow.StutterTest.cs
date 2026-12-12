@@ -34,7 +34,9 @@ public partial class MainWindow
         if (!ConfirmLeave()) return;
 
         ShowToast("Looking for this game's shader caches…");
-        var found = await Task.Run(() => StutterTestService.FindCaches(g));
+        string? tool = _paths.PrecompileExe;
+        var found = await Task.Run(() => StutterTestService.FindCaches(g, tool));
+        if (_game != g) return;   // the player opened another game meanwhile
         string list = found.Count == 0
             ? Loc.T("No shader caches were found for this game, so it already starts cold.")
             : string.Join("\n", found.GroupBy(c => c.Kind).Select(k => "• " + Loc.T(k.Key) + " (" + Size(k.Sum(c => c.Bytes)) + ")"));
@@ -46,7 +48,7 @@ public partial class MainWindow
                 "Stutter test", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try
         {
-            var (test, skipped) = await Task.Run(() => { var t = StutterTestService.Start(g, _ini, out var s); return (t, s); });
+            var (test, skipped) = await Task.Run(() => { var t = StutterTestService.Start(g, _ini, found, out var s); return (t, s); });
             _stutterTest = test;
             if (skipped.Count > 0)
                 Loc.Box(this, Loc.T("These files are in use and were left as they are; the test still runs:") + "\n\n" + string.Join("\n", skipped),
@@ -54,6 +56,7 @@ public partial class MainWindow
         }
         catch (InvalidOperationException) { ShowToast("Close the game first, then start the test.", error: true); return; }
         catch (Exception ex) { ShowError(Loc.T("Couldn't start the stutter test:") + " " + ex.Message); return; }
+        if (_game != g) { ShowToast("The stutter test is on; start the game from its page."); return; }   // not the game now on screen
         LoadSettings();
         RefreshStutterTestCard();
         RefreshShaderTab();

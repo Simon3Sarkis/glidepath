@@ -117,7 +117,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var extra = _settings.Current.ExtraLibraryFolders.ToList();
         _scanning = true;
         var scanProgress = new Progress<string>(t => TxtLibrarySub.Text = Loc.T(t));
-        try { _games = await Task.Run(() => _discovery.DiscoverGames(_registry, _hw, _warm, extra, scanProgress)); }
+        var warmCopy = new Dictionary<string, WarmRecord>(_warm, StringComparer.OrdinalIgnoreCase);   // the scan runs while shader preparing may add to _warm
+        try { _games = await Task.Run(() => _discovery.DiscoverGames(_registry, _hw, warmCopy, extra, scanProgress)); }
         finally { _scanning = false; }
         var hidden = new HashSet<string>(_settings.Current.HiddenGames, StringComparer.OrdinalIgnoreCase);
         foreach (var g in _games) g.IsHidden = hidden.Contains(g.Id);
@@ -908,23 +909,31 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void RefreshLog_Click(object sender, RoutedEventArgs e) { RefreshSession(); ShowToast("Log read again."); }
 
-    void RefreshSession()
+    async void RefreshSession()
     {
-        if (_game == null) return;
-        var s = LogParserService.Parse(_game.BinDir);
+        var g = _game;
+        if (g == null) return;
         int stutterMs = int.TryParse(_rows.FirstOrDefault(r => r.Def.Key == "HitchMs")?.Original, out int h) ? h : 20;
 
-        // the newest recorded session (frame times), when there is one
-        _sessions = SessionService.List(_game);
-        foreach (var f in _sessions) f.Label = SessionService.Describe(f);
-        SessionData? newest = null;
-        FrameStats? fs = null;
-        if (_sessions.Count > 0)
+        if (_sessions.Count > 0 && !_sessions[0].FramesPath.StartsWith(g.BinDir, StringComparison.OrdinalIgnoreCase)) _sessions = new();   // not another game's list meanwhile
+        // the log and the newest recorded session (frame times) are read off the window's thread: both can be large
+        var (s, sessions, newest, fs) = await Task.Run(() =>
         {
-            try { newest = LoadSession(_sessions[0]); fs = SessionService.Compute(newest, stutterMs); }
-            catch { newest = null; }
-            if (fs != null && fs.Frames < 30) { newest = null; fs = null; }
-        }
+            var log = LogParserService.Parse(g.BinDir);
+            var list = SessionService.List(g);
+            foreach (var f in list) f.Label = SessionService.Describe(f);
+            SessionData? nw = null;
+            FrameStats? st = null;
+            if (list.Count > 0)
+            {
+                try { nw = LoadSession(list[0]); st = SessionService.Compute(nw, stutterMs); }
+                catch { nw = null; }
+                if (st != null && st.Frames < 30) { nw = null; st = null; }
+            }
+            return (log, list, nw, st);
+        });
+        if (_game != g) return;   // another game was opened meanwhile
+        _sessions = sessions;
 
         bool hasLog = s.HasLog && s.StatsWindows.Count > 0;
         bool has = hasLog || fs != null;
@@ -1010,15 +1019,27 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     int ApplyChanges(IEnumerable<SettingChange> changes)
     {
         int n = 0;
+        var noRow = new List<(string Section, string Key, string Value)>();   // keys the settings page doesn't show ([Preload], KeepWidgets ...)
+        var now = CurrentIniValues();
         foreach (var c in changes)
         {
             var row = _rows.FirstOrDefault(r => r.Def.Section.Equals(c.Section, StringComparison.OrdinalIgnoreCase) && r.Def.Key.Equals(c.Key, StringComparison.OrdinalIgnoreCase));
-            if (row == null || row.Value == c.Value) continue;
+            if (row == null)
+            {
+                if (!(now.TryGetValue($"{c.Section}:{c.Key}", out var cur) && cur == c.Value)) { noRow.Add((c.Section, c.Key, c.Value)); n++; }
+                continue;
+            }
+            if (row.Value == c.Value) continue;
             row.Value = c.Value;
             n++;
         }
         BuildSettingGroups();
         if (!SaveSettings()) return -1;
+        if (noRow.Count > 0)
+        {
+            try { _ini.Write(_game!, noRow); }
+            catch { return -1; }
+        }
         return n;
     }
 
@@ -1223,11 +1244,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly Dictionary<string, (long bytes, SessionData data)> _sessionCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _compareLoading;
 
-    SessionData LoadSession(SessionFile f)
+    SessionData LoadSession(SessionFile f)   // also called from background tasks
     {
-        if (_sessionCache.TryGetValue(f.FramesPath, out var c) && c.bytes == f.Bytes) return c.data;
+        lock (_sessionCache) if (_sessionCache.TryGetValue(f.FramesPath, out var c) && c.bytes == f.Bytes) return c.data;
         var d = SessionService.Load(f);
-        _sessionCache[f.FramesPath] = (f.Bytes, d);
+        lock (_sessionCache) _sessionCache[f.FramesPath] = (f.Bytes, d);
         return d;
     }
 
@@ -1524,7 +1545,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                var shipping = Directory.GetFiles(dir, "*-Win64-Shipping.exe", SearchOption.AllDirectories).FirstOrDefault();
+                // only <dir>\<Project>\Binaries\Win64 (where Unreal puts it), and only when there is exactly one:
+                // a folder holding several games must not hand over another game's exe
+                var found = Directory.GetDirectories(dir)
+                    .Select(p => Path.Combine(p, "Binaries", "Win64"))
+                    .Where(Directory.Exists)
+                    .SelectMany(p => Directory.GetFiles(p, "*-Win64-Shipping.exe"))
+                    .ToList();
+                string? shipping = found.Count == 1 ? found[0] : null;
                 if (shipping != null) { exePath = shipping; exeName = Path.GetFileName(shipping); dir = Path.GetDirectoryName(shipping)!; }
             }
             catch { }

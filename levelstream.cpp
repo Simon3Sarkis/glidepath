@@ -30,6 +30,7 @@
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "readable.h"
 
 typedef void (*PFN_Log)(const char*, ...);
 typedef bool (*PFN_Hook)(void* target, void* detour, void** orig);
@@ -56,7 +57,7 @@ static const short kMatch[] = {
     0x45, 0x84, 0xFF, 0x74                                 // test r15b, r15b (IsGameWorld); je no_time_limit
 };
 
-static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
+static BYTE* FindRaw(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
 {
     BYTE* hit = NULL; *hits = 0;
     for (SIZE_T i = 0; i + len <= n; ++i)
@@ -67,6 +68,17 @@ static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
         if (k == len) { if (!hit) hit = lo + i; ++*hits; }
     }
     return hit;
+}
+// 0.7.7: only over readable pages (readable.h)
+static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
+{
+    BYTE* first = NULL; *hits = 0;
+    GpForReadable(lo, n, [&](BYTE* p, size_t m) {
+        int h = 0; BYTE* f = FindRaw(p, m, pat, len, &h);
+        if (f && !first) first = f;
+        *hits += h;
+    });
+    return first;
 }
 static bool Poke(BYTE* at, const BYTE* b, int n)
 {

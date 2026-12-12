@@ -95,7 +95,6 @@
 "a05690e49e": "Der Frame verbrachte seine Zeit mit Warten auf den Grafiktreiber oder Windows selbst (nicht auf Speicheranfragen oder Shader).",
 "75c6d0b9d8": "Meist Hintergrundarbeit: ein anderes Programm, das die Grafikkarte nutzt, ein Overlay oder eine Aufnahme, oder der Treiber. Sieh dir die Seite „PC-Check“ an, schließe Overlays und Aufnahmeprogramme und halte den Grafiktreiber aktuell.",
 "6fc67f4fed": "Der Frame verbrachte keine nennenswerte Zeit mit Grafikspeicher, Shadern oder Treiber-Wartezeiten. Die Zeit ging in den eigenen Code des Spiels: Dinge im Gebiet laden und starten, Physik, Skripte oder Audio.",
-"8b735e7416": "Das liegt im eigenen Code des Spiels, Einstellungen von außen können es also nicht entfernen. Eine schnellere CPU oder Updates des Spiels selbst helfen.",
 "233cfb206f": "{0} davon sehen nach Unreal-Engine-Level-Streaming oder erzwungenen Garbage-Collection-Hängern auf dem Spiel-Thread aus, und Glidepaths UE-Streaming-Anpassungen sind gerade aus. Klicke im Tab „Einstellungen“ auf „Für meinen PC abstimmen“, um sie einzuschalten.",
 "6ce6cdde26": "Größtenteils im eigenen Code des Spiels. In Unreal-Engine-Spielen ist ein Teil davon Level-Streaming und Speicherbereinigung, was die Einstellungen „Streaming und Speicherbereinigung“ auf mehr Frames verteilen können.",
 "96b334727a": "lässt das Spiel auf dem Die mit dem zusätzlichen Cache laufen, wo Spielcode am schnellsten läuft",

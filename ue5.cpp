@@ -237,6 +237,23 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
         else oldN = 0;
         fclose(f);
     }
+    // 0.7.7: Unreal saves an ini as UTF-16 (with a byte order mark) once it holds text outside ASCII. Edited as bytes,
+    // such a file came out half UTF-16, half ASCII - unreadable for the game. It is edited as UTF-8 and saved back
+    // as UTF-16.
+    bool utf16 = false;
+    if (old && oldN >= 2 && (BYTE)old[0] == 0xFF && (BYTE)old[1] == 0xFE)
+    {
+        int wn = (int)((oldN - 2) / 2);
+        int un = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)(old + 2), wn, NULL, 0, NULL, NULL);
+        char* u = un >= 0 ? (char*)malloc((size_t)un + 1) : NULL;
+        if (u)
+        {
+            WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)(old + 2), wn, u, un, NULL, NULL);
+            u[un] = 0;
+            free(old); old = u; oldN = un; utf16 = true;
+        }
+        else { free(old); old = NULL; oldN = 0; _snprintf_s(summary, summaryN, _TRUNCATE, "UE: %s is UTF-16 and couldn't be read - not changed", path); return; }
+    }
     if (removeOnly && !old)
     {
         free(old);
@@ -325,6 +342,35 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     }
     fclose(o);
     free(old);
+    if (utf16)   // back to UTF-16, as the game wrote it
+    {
+        FILE* r = NULL; char* u = NULL; long un = 0; bool ok = false;
+        if (fopen_s(&r, tmp, "rb") == 0 && r)
+        {
+            fseek(r, 0, SEEK_END); un = ftell(r); fseek(r, 0, SEEK_SET);
+            if (un >= 0 && (u = (char*)malloc((size_t)un + 1)) != NULL) un = (long)fread(u, 1, un, r);
+            fclose(r);
+        }
+        if (u)
+        {
+            int wn = MultiByteToWideChar(CP_UTF8, 0, u, (int)un, NULL, 0);
+            wchar_t* w = (wchar_t*)malloc(((size_t)wn + 1) * sizeof(wchar_t));
+            FILE* wf = NULL;
+            if (w && (wn == 0 || MultiByteToWideChar(CP_UTF8, 0, u, (int)un, w, wn) == wn) && fopen_s(&wf, tmp, "wb") == 0 && wf)
+            {
+                static const BYTE bom[2] = { 0xFF, 0xFE };
+                ok = fwrite(bom, 1, 2, wf) == 2 && fwrite(w, sizeof(wchar_t), wn, wf) == (size_t)wn;
+                ok = fclose(wf) == 0 && ok;
+            }
+            free(w); free(u);
+        }
+        if (!ok)
+        {
+            DeleteFileA(tmp);
+            _snprintf_s(summary, summaryN, _TRUNCATE, "UE: %s is UTF-16 and couldn't be written back - not changed", path);
+            return;
+        }
+    }
     if (removeOnly && !dropped)
     {
         DeleteFileA(tmp);

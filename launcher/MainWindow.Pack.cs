@@ -210,7 +210,7 @@ public partial class MainWindow
             return;
         try
         {
-            if (!g.IsInstalled) _ini.InstallOrUpdate(g, null, overwriteIni: true);
+            if (!g.IsInstalled) _ini.InstallOrUpdate(g, null, overwriteIni: !File.Exists(IniService.IniPath(g)));   // settings saved before install stay
             var res = Packs.Install(g, p, ids);
             ShowGame(g, askToSave: false);
             RefreshLibraryHeader();

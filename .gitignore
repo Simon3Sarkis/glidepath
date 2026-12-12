@@ -6,3 +6,4 @@ launcher/bin/
 launcher/obj/
 *.user
 tools/findertest/expected.local.txt
+__pycache__/

@@ -23,13 +23,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "readable.h"
 #include <stdio.h>
 #include <string.h>
 
 typedef void (*PFN_Log)(const char*, ...);
 typedef bool (*PFN_Hook)(void* target, void* detour, void** orig);
 typedef bool (__fastcall* PFN_Try)(UINT32 keepFlags, bool fullPurge);
-typedef void (__fastcall* PFN_Ipg)(bool useTimeLimit, float timeLimit);
+// 0.7.7: UE5 takes the time limit as a double, UE4 as a float - both arrive in xmm1. Declared double, the whole
+// 8 bytes go back to the engine unchanged either way (as a float, the hook dropped a UE5 double's upper half)
+typedef void (__fastcall* PFN_Ipg)(bool useTimeLimit, double timeLimit);
 
 static PFN_Log s_log;
 static PFN_Try s_try;
@@ -45,7 +48,13 @@ static double s_maxCollectMs, s_maxStepMs;   // since the last report (game thre
 
 static double NowMs() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart * 1000.0 / s_freq; }
 
-static void __fastcall Ipg(bool useTimeLimit, float timeLimit)
+static double LimitSecs(double raw)   // for the log: a UE5 double, or a UE4 float in the low 4 bytes
+{
+    if (raw > 0 && raw < 10.0) return raw;
+    float f; memcpy(&f, &raw, 4);
+    return f > 0 && f < 10.0f ? f : 0;
+}
+static void __fastcall Ipg(bool useTimeLimit, double timeLimit)
 {
     double t0 = NowMs();
     s_ipg(useTimeLimit, timeLimit);
@@ -57,7 +66,7 @@ static void __fastcall Ipg(bool useTimeLimit, float timeLimit)
     {
         InterlockedIncrement(&s_slowSteps);
         if (InterlockedIncrement(&s_logged) <= 200)
-            s_log("GC: purge step %.1f ms (time limit %s %.1f ms)", ms, useTimeLimit ? "on," : "off,", timeLimit * 1000.0);
+            s_log("GC: purge step %.1f ms (time limit %s %.1f ms)", ms, useTimeLimit ? "on," : "off,", LimitSecs(timeLimit) * 1000.0);
     }
 }
 
@@ -101,6 +110,12 @@ static DWORD WINAPI Reporter(LPVOID)
 static BYTE* s_base;
 static IMAGE_SECTION_HEADER* s_sec;
 static int s_nsec;
+static void ReadableSecs(IMAGE_NT_HEADERS* nt)
+{
+    static IMAGE_SECTION_HEADER rs[256];
+    s_nsec = GpReadableSections(s_base, IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections, rs, 256);
+    s_sec = rs;
+}
 
 // Start of the function holding addr, following chained unwind entries to the primary one.
 static BYTE* FuncStart(BYTE* addr, BYTE** end = NULL)
@@ -144,7 +159,7 @@ static bool Find(BYTE** cgiOut, BYTE** ipgOut, BYTE** tryOut, char* why, int cap
 {
     s_base = (BYTE*)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
-    s_sec = IMAGE_FIRST_SECTION(nt); s_nsec = nt->FileHeader.NumberOfSections;
+    ReadableSecs(nt);   // 0.7.7: only readable pages (readable.h)
     BYTE* str = FindString("GarbageCollection");
     if (!str) { strcpy_s(why, cap, "the GarbageCollection stat name isn't in the game"); return false; }
     BYTE* fns[8]; int nf = 0;

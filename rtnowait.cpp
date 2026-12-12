@@ -61,6 +61,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "readable.h"
 #include <intrin.h>
 #include <stdio.h>
 #include <string.h>
@@ -318,6 +319,12 @@ static DWORD WINAPI Reporter(LPVOID)
 static IMAGE_SECTION_HEADER* s_sec;
 static BYTE* s_end;   // end of the game's image
 static int s_nsec;
+static void ReadableSecs(IMAGE_NT_HEADERS* nt)
+{
+    static IMAGE_SECTION_HEADER rs[256];
+    s_nsec = GpReadableSections(s_base, IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections, rs, 256);
+    s_sec = rs;
+}
 
 static BYTE* FuncStart(BYTE* addr, BYTE** end)
 {
@@ -355,7 +362,7 @@ static bool Find(BYTE** getOut, BYTE** siteOut, char* why, int cap)
 {
     s_base = (BYTE*)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
-    s_sec = IMAGE_FIRST_SECTION(nt); s_nsec = nt->FileHeader.NumberOfSections;
+    ReadableSecs(nt);   // 0.7.7: only readable pages (readable.h)
     s_end = s_base + nt->OptionalHeader.SizeOfImage;
     BYTE* str = FindWide(L" - none usable for this request, ray tracing renders nothing this frame");
     if (!str) { strcpy_s(why, cap, "this game's engine has no non-blocking ray tracing material pipeline (its message isn't in the game)"); return false; }
@@ -747,6 +754,10 @@ static void AhBuilt(double ms)   // this thread only
 static volatile LONG s_ahFault;
 static int AhFilter(EXCEPTION_POINTERS* ep, const char* what)
 {
+    // 0.7.7: only a bad memory access (what a wrong address in an engine build we don't know would do) is caught.
+    // Anything else - an engine assert, a C++ exception - goes on to the game's own crash handling as without
+    // Glidepath: swallowed, the engine would carry on with whatever it held (locks, half-built state).
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
     if (!InterlockedExchange(&s_ahFault, 1))
         s_log("RTWAIT: ahead - exception 0x%08lX at %p (exe+0x%llX) while %s; building ahead stopped, the game goes on",
               ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
@@ -984,7 +995,7 @@ void RtNoWaitInit(const char* ini, PFN_Log log, PFN_Hook hook)
     {
         s_base = (BYTE*)GetModuleHandleA(NULL);
         IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(s_base + ((IMAGE_DOS_HEADER*)s_base)->e_lfanew);
-        s_sec = IMAGE_FIRST_SECTION(nt); s_nsec = nt->FileHeader.NumberOfSections;
+        ReadableSecs(nt);   // 0.7.7: only readable pages (readable.h)
         s_end = s_base + nt->OptionalHeader.SizeOfImage;
         char pinfo[400] = "";
         int np = PatchBuildPriority(prio, pinfo, sizeof(pinfo));

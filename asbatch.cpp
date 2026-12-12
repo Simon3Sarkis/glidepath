@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 typedef void (*PFN_Log)(const char*, ...);
-extern "C" { extern const int VT_AB[36]; }   // vtindex.c: the slots below, from the SDK's own interface layout
+extern "C" { extern const int VT_AB[36]; extern const int VT_L7_Barrier; }   // vtindex.c: the slots below, from the SDK's own interface layout
 
 enum
 {
@@ -44,7 +44,7 @@ static bool s_on;
 static ID3D12Device5* s_dev5;
 static volatile LONG s_pend;   // command lists holding builds right now (the fast path of every hook reads only this)
 
-struct VtB { void** vt; void* o[AB_N]; };
+struct VtB { void** vt; void* o[AB_N]; void* oBarrier7; };
 static VtB s_vt[4];
 static volatile LONG s_nvt;
 
@@ -334,6 +334,16 @@ static void STDMETHODCALLTYPE ab_Build(void* l, const D3D12_BUILD_RAYTRACING_ACC
     s->lastWasBuild = true;
 }
 
+// GLIDEPATH 0.7.7: an Enhanced Barrier (ID3D12GraphicsCommandList7::Barrier) is not looked into: the held builds are
+// recorded before it, as before any other GPU call. Unhooked, a held build could move past a barrier it needs.
+typedef void (STDMETHODCALLTYPE* PFN_Barrier7)(void*, UINT32, const void*);
+static void STDMETHODCALLTYPE ab_Barrier7(void* l, UINT32 n, const void* groups)
+{
+    Pre(l, AB_Barrier);
+    void** vt = *(void***)l;
+    for (LONG i = 0; i < s_nvt; ++i) if (s_vt[i].vt == vt && s_vt[i].oBarrier7) { ((PFN_Barrier7)s_vt[i].oBarrier7)(l, n, groups); return; }
+}
+
 // ---- install -----------------------------------------------------------------------------------------------------
 static void* const kDet[AB_N] = { (void*)ab_Close, (void*)ab_Reset, (void*)ab_ClearState, (void*)ab_Draw, (void*)ab_DrawIdx, (void*)ab_Dispatch,
     (void*)ab_CopyTex, (void*)ab_CopyRes, (void*)ab_CopyTiles, (void*)ab_Resolve, (void*)ab_ExecBundle, (void*)ab_ClearDSV, (void*)ab_ClearRTV,
@@ -357,6 +367,9 @@ void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**),
             ID3D12GraphicsCommandList6* l6 = NULL;
             bool same = SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l6))) && (void*)l6 == (void*)l;
             if (l6) l6->Release();
+            ID3D12GraphicsCommandList7* l7 = NULL;
+            bool has7 = SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l7))) && (void*)l7 == (void*)l;
+            if (l7) l7->Release();
             void** vt = *(void***)l;
             bool known = false;
             for (LONG i = 0; i < s_nvt; ++i) known |= s_vt[i].vt == vt;
@@ -366,7 +379,13 @@ void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**),
                 VtB& v = s_vt[s_nvt];
                 v.vt = vt;
                 for (int op = 0; op < AB_N; ++op) v.o[op] = vt[VT_AB[op]];
+                v.oBarrier7 = has7 ? vt[VT_L7_Barrier] : NULL;
                 InterlockedIncrement(&s_nvt);   // the originals are in place before any slot changes
+                if (has7 && v.oBarrier7 != (void*)ab_Barrier7)
+                {
+                    void* was = NULL;
+                    if (patch(vt, VT_L7_Barrier, (void*)ab_Barrier7, &was)) { v.oBarrier7 = was; ++done; } else ++failed;
+                }
                 for (int op = 0; op < AB_N; ++op)   // the calls that end a hold first, the build itself last
                 {
                     void* was = NULL;

@@ -25,5 +25,6 @@
  "3e45f2473c": "Cause pas encore nommée",
  "9a1631734b": "Aucune vérification de Glidepath ne les explique : aucun écran construit, rien lu sur le disque, ni shader ni mémoire graphique n'a pris ce temps. Le code du jeu a fait autre chose.",
  "1fe1989318": "Dans {0} d'entre elles, le jeu construisait des shaders sur des threads d'arrière-plan au même moment : c'est la piste à suivre.",
- "d3c6724c5c": "Ce que faisaient les threads du jeu se trouve plus bas, dans « Ce que faisait le jeu pendant les saccades ». « Exporter un rapport… » permet de l'envoyer au développeur de Glidepath pour qu'il le nomme."
+ "d3c6724c5c": "Ce que faisaient les threads du jeu se trouve plus bas, dans « Ce que faisait le jeu pendant les saccades ». « Exporter un rapport… » permet de l'envoyer au développeur de Glidepath pour qu'il le nomme.",
+ "664a6841e5": "Le test de saccades est actif ; lancez le jeu depuis sa page."
 }

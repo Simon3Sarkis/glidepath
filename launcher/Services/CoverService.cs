@@ -52,9 +52,12 @@ public class CoverService
                     TryDelete(f);
 
             // show what's cached at once
-            if (File.Exists(custom)) g.Cover = Load(custom, 420);
-            else if (File.Exists(cover)) g.Cover = Load(cover, 420);
-            if (File.Exists(hero)) g.Hero = Load(hero, 1920);
+            // decoded off the window's thread (a 1920 px picture per game adds up); the pictures are frozen, so safe to hand over
+            var (cachedCover, cachedHero) = await Task.Run(() => (
+                File.Exists(custom) ? Load(custom, 420) : File.Exists(cover) ? Load(cover, 420) : null,
+                File.Exists(hero) ? Load(hero, 1920) : null));
+            if (cachedCover != null) g.Cover = cachedCover;
+            if (cachedHero != null) g.Hero = cachedHero;
 
             bool needCover = !File.Exists(custom) && !File.Exists(cover) && ShouldTry(cover);
             bool needHero = !File.Exists(hero) && ShouldTry(hero);
@@ -63,16 +66,17 @@ public class CoverService
             await Gate.WaitAsync();
             try
             {
+                s_netError = false;   // one game at a time (Gate): set by any failed connection below
                 var (coverUrls, heroUrls) = await FindUrlsAsync(g, needCover, needHero);
                 if (needCover)
                 {
                     if (await DownloadFirstAsync(coverUrls, cover)) g.Cover = Load(cover, 420);
-                    else MarkMissing(cover);
+                    else if (!s_netError) MarkMissing(cover);   // offline is not "no picture": try again next start
                 }
                 if (needHero)
                 {
                     if (await DownloadFirstAsync(heroUrls, hero)) g.Hero = Load(hero, 1920);
-                    else MarkMissing(hero);
+                    else if (!s_netError) MarkMissing(hero);
                 }
             }
             finally { Gate.Release(); }
@@ -113,7 +117,7 @@ public class CoverService
                     if (needHero) heroes.AddRange(Urls(await SgdbGetAsync(key, $"heroes/{gamePart}?types=static&nsfw=false&humor=false")));
                 }
             }
-            catch { /* bad key or offline: fall back to Steam */ }
+            catch (Exception ex) { NoteNet(ex); /* bad key or offline: fall back to Steam */ }
         }
 
         // Steam: the store API gives the real (hashed) artwork addresses. Games bought elsewhere
@@ -127,7 +131,7 @@ public class CoverService
                 covers.AddRange(c);
                 heroes.AddRange(h);
             }
-            catch { }
+            catch (Exception ex) { NoteNet(ex); }
         }
 
         if (steamId is int id)
@@ -176,7 +180,7 @@ public class CoverService
                     return item.GetProperty("id").GetInt32();
             }
         }
-        catch { }
+        catch (Exception ex) { NoteNet(ex); }
         return null;
     }
 
@@ -234,10 +238,13 @@ public class CoverService
                 File.Move(tmp, target, true);
                 return true;
             }
-            catch { }
+            catch (Exception ex) { NoteNet(ex); }
         }
         return false;
     }
+
+    static volatile bool s_netError;
+    static void NoteNet(Exception ex) { if (ex is HttpRequestException || ex is TaskCanceledException || ex is System.Net.Sockets.SocketException) s_netError = true; }
 
     static bool ShouldTry(string file)
     {

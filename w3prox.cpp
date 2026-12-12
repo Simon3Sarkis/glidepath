@@ -391,6 +391,7 @@ void W3ProxInit(const char* ini, PFN_Log log, PFN_Hook hook)
     s_log = log;
     s_mode = GetPrivateProfileIntA("Witcher3", "ParallelProximity", 0, ini);
     if (s_mode <= 0) return;
+    if (s_mode != 1 && s_mode != 2) { log("W3PROX: ParallelProximity = %d is not a mode (1 = parallel, 2 = measure) - off", s_mode); s_mode = 0; return; }
     s_threads = GetPrivateProfileIntA("Witcher3", "ProximityThreads", 6, ini);
     if (s_threads < 1) s_threads = 1;
     if (s_threads > 15) s_threads = 15;

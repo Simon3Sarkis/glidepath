@@ -95,7 +95,6 @@
 "a05690e49e": "O quadro passou o tempo esperando o driver de vídeo ou o próprio Windows (não pedidos de memória nem shaders).",
 "75c6d0b9d8": "Normalmente é trabalho em segundo plano: outro programa usando a placa de vídeo, uma sobreposição ou gravação, ou o driver. Veja a página Verificação do PC, feche sobreposições e gravadores e mantenha o driver de vídeo atualizado.",
 "6fc67f4fed": "O quadro não passou tempo notável com memória de vídeo, shaders ou esperas pelo driver. O tempo foi para o código do próprio jogo: carregar e iniciar coisas na área, física, scripts ou áudio.",
-"8b735e7416": "Isto está no código do próprio jogo, então configurações de fora não conseguem remover. O que ajuda é uma CPU mais rápida ou atualizações do próprio jogo.",
 "233cfb206f": "{0} delas parecem paradas de streaming de níveis da Unreal Engine ou de coleta de lixo forçada na thread do jogo, e os ajustes de streaming de UE do Glidepath estão desligados agora. Clique em Ajustar para meu PC na aba Configurações para ligá-los.",
 "6ce6cdde26": "Principalmente no código do próprio jogo. Em jogos da Unreal Engine, parte disso é streaming de níveis e limpeza de memória, que as configurações de 'Streaming e limpeza de memória' podem espalhar por mais quadros.",
 "96b334727a": "roda o jogo no chiplet com o cache extra, onde o código de jogos roda mais rápido",

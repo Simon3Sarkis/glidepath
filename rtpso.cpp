@@ -67,6 +67,10 @@ typedef void (*PFN_Log)(const char*, ...);
 bool PsoRootSigBytes(UINT64 h, std::vector<BYTE>& out);   // pso.cpp: a root signature's blob by its hash
 void PsoLiveRootSigs(std::vector<UINT64>& out);           // pso.cpp: root signatures the game has made (hashes)
 bool PsoDxbcOk(const BYTE* code, size_t size);            // pso.cpp: a shader container's own checksum holds
+void PsoWaitPreloadTime(const char* who);                 // pso.cpp: game up, no device made for 3 s (0.7.7)
+void PsoBgBuildBegin();                                   // pso.cpp: a background build - waits while a device is made
+void PsoBgBuildEnd();
+void PsoRaiseBuilder(DWORD tid);                          // pso.cpp: a game thread waits on that builder - raise it
 
 static PFN_Log s_log = NULL;
 #define RLOG(...) do { if (s_log) s_log(__VA_ARGS__); } while (0)
@@ -93,7 +97,7 @@ static PFN_CSO s_oCSO;
 static PFN_ATSO s_oATSO;
 
 enum { ST_QUEUED = 0, ST_BUILDING = 1, ST_READY = 2, ST_FAILED = 3 };
-struct Held { ID3D12StateObject* obj = NULL; int state = ST_QUEUED; };
+struct Held { ID3D12StateObject* obj = NULL; int state = ST_QUEUED; DWORD builder = 0; };   // builder: a background thread building it (0.7.7)
 
 static SRWLOCK s_lock = SRWLOCK_INIT;                        // everything below
 static CONDITION_VARIABLE s_cv = CONDITION_VARIABLE_INIT;    // a state object finished (ready or failed)
@@ -583,11 +587,11 @@ static bool PreloadOne(const std::string& key, const std::string& kh)
     HRESULT hr = E_FAIL;
     if (BuildDesc(key, b))
     {
-        if (b.parent.empty()) hr = s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o));
+        if (b.parent.empty()) { PsoBgBuildBegin(); hr = s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); }
         else if (s_oATSO)
         {
             ID3D12StateObject* parent = WaitReady(b.parent);
-            if (parent) { hr = s_oATSO(s_dev, &b.desc, parent, IID_PPV_ARGS(&o)); parent->Release(); }
+            if (parent) { PsoBgBuildBegin(); hr = s_oATSO(s_dev, &b.desc, parent, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); parent->Release(); }
         }
     }
     if (FAILED(hr)) o = NULL;
@@ -634,7 +638,7 @@ static void RepairOne(const std::string& key, UINT64 only)
         auto it = s_held.find(kh);
         bool fresh = it == s_held.end();
         int st = fresh ? ST_QUEUED : it->second.state;
-        if (fresh || st == ST_QUEUED || st == ST_FAILED) s_held[kh].state = ST_BUILDING;
+        if (fresh || st == ST_QUEUED || st == ST_FAILED) { Held& nh = s_held[kh]; nh.state = ST_BUILDING; nh.builder = GetCurrentThreadId(); }
         ReleaseSRWLockExclusive(&s_lock);
         if (st == ST_READY || st == ST_BUILDING)   // already there (preloaded from the file, or the game made it)
         {
@@ -646,7 +650,12 @@ static void RepairOne(const std::string& key, UINT64 only)
         Built b;
         ID3D12StateObject* o = NULL;
         if (!BuildDesc(nk, b)) { o = NULL; InterlockedIncrement(&s_repDescFail); }
-        else if (FAILED(s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)))) o = NULL;
+        else
+        {
+            PsoBgBuildBegin();
+            if (FAILED(s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)))) o = NULL;
+            PsoBgBuildEnd();
+        }
         Tag(o, kh);
         AcquireSRWLockExclusive(&s_lock);
         if (o) { Held& h = s_held[kh]; h.obj = o; h.state = ST_READY; s_repairedKh.insert(kh); s_fix[pair] = y; LearnGlobal(y); }
@@ -668,6 +677,7 @@ static DWORD WINAPI PreloadThread(LPVOID)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     for (;;)
     {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);   // raised while the game waited on the last one?
         LONG i = InterlockedIncrement(&s_next) - 1;
         if (i >= (LONG)s_work.size()) break;
         const std::string& key = s_work[i];
@@ -675,7 +685,7 @@ static DWORD WINAPI PreloadThread(LPVOID)
         AcquireSRWLockExclusive(&s_lock);
         Held& h = s_held[kh];
         bool mine = h.state == ST_QUEUED;
-        if (mine) h.state = ST_BUILDING;
+        if (mine) { h.state = ST_BUILDING; h.builder = GetCurrentThreadId(); }
         ReleaseSRWLockExclusive(&s_lock);
         if (mine)
         {
@@ -699,12 +709,13 @@ static DWORD WINAPI PreloadThread(LPVOID)
         AcquireSRWLockExclusive(&s_lock);
         while (s_jobs.empty()) SleepConditionVariableSRW(&s_jobCv, &s_lock, INFINITE, 0);
         Job j = std::move(s_jobs.front()); s_jobs.pop_front();
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         if (j.build)
         {
             std::string kh = Hash16(j.key.data(), j.key.size());
             Held& h = s_held[kh];
             bool mine = h.state == ST_QUEUED;
-            if (mine) h.state = ST_BUILDING;
+            if (mine) { h.state = ST_BUILDING; h.builder = GetCurrentThreadId(); }
             ReleaseSRWLockExclusive(&s_lock);
             if (!mine) { InterlockedIncrement(&s_rcHad); continue; }
             InterlockedIncrement(PreloadOne(j.key, kh) ? &s_rcBuilt : &s_rcFailed);
@@ -1050,6 +1061,9 @@ static DWORD WINAPI PreloadStart(LPVOID)
 {
     WaitLoaded();
     if (s_work.empty() && !s_repair && s_recipe.empty()) return 0;
+    // 0.7.7: the same start as the regular preload - building while the game still makes its test devices froze
+    // Metal Eden inside the NVIDIA driver's shader cache
+    PsoWaitPreloadTime("RT SHADERS: preload");
     int n = s_threads;
     if (n <= 0) { n = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) / 4; n = std::max(2, std::min(n, 8)); }
     s_preTotal = (LONG)s_work.size();
@@ -1160,8 +1174,9 @@ HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12Sta
             }
             return orig();
         }
-        if (h.state == ST_BUILDING) { waited = true; SleepConditionVariableSRW(&s_cv, &s_lock, INFINITE, 0); continue; }
+        if (h.state == ST_BUILDING) { waited = true; PsoRaiseBuilder(h.builder); SleepConditionVariableSRW(&s_cv, &s_lock, INFINITE, 0); continue; }
         h.state = ST_BUILDING;   // queued, failed or new: the game's own call builds it
+        h.builder = 0;
         break;
     }
     ReleaseSRWLockExclusive(&s_lock);

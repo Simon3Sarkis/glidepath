@@ -84,3 +84,5 @@ const int VT_AB[36] = { LIST(Close), LIST(Reset), LIST(ClearState), LIST(DrawIns
     LIST(ResolveSubresourceRegion), LIST(WriteBufferImmediate), LIST(BeginRenderPass), LIST(EndRenderPass), LIST(InitializeMetaCommand),
     LIST(ExecuteMetaCommand), LIST(EmitRaytracingAccelerationStructurePostbuildInfo), LIST(CopyRaytracingAccelerationStructure), LIST(DispatchRays),
     LIST(DispatchMesh), LIST(ResourceBarrier), LIST(CopyBufferRegion), LIST(BuildRaytracingAccelerationStructure) };
+// GLIDEPATH 0.7.7: Enhanced Barriers (ID3D12GraphicsCommandList7) - BatchAccelBuilds must see them too
+const int VT_L7_Barrier = (int)(offsetof(ID3D12GraphicsCommandList7Vtbl, Barrier) / sizeof(void*));

@@ -24,6 +24,7 @@
 // [Diagnostics] SweepLogFunction = module+0xRVA overrides that. Actor and component names come from [Preload]'s
 // object table (preload.cpp), which the fast path needs too (hit component -> its actor).
 #include <windows.h>
+#include "readable.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -450,11 +451,12 @@ static BYTE* FindByStatName(HMODULE m)
 {
     BYTE* base = (BYTE*)m;
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
-    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    IMAGE_SECTION_HEADER sec[256];   // 0.7.7: the readable runs of each section (readable.h)
+    const int nsec = GpReadableSections(base, IMAGE_FIRST_SECTION(nt), nt->FileHeader.NumberOfSections, sec, 256);
     static const wchar_t name[] = L"SphereTraceMulti";
     const size_t nb = sizeof(name);   // with the terminator
     BYTE* str = NULL;
-    for (int i = 0; i < nt->FileHeader.NumberOfSections && !str; ++i)
+    for (int i = 0; i < nsec && !str; ++i)
     {
         if (sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
         BYTE* p = base + sec[i].VirtualAddress; size_t n = sec[i].Misc.VirtualSize;
@@ -463,7 +465,7 @@ static BYTE* FindByStatName(HMODULE m)
     }
     if (!str) return NULL;
     BYTE* found = NULL; int refs = 0;
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+    for (int i = 0; i < nsec; ++i)
     {
         if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
         BYTE* p = base + sec[i].VirtualAddress; size_t n = sec[i].Misc.VirtualSize;

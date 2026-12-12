@@ -125,6 +125,7 @@ static BOOL Serve(wchar_t kind, const std::wstring& key, void* out, DWORD inSize
         }
     }
     LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+    LONG genBefore = s_gen;   // the screens may change while Windows answers (up to ~300 ms): such an answer isn't kept
     ++t_depth;
     BOOL ret = call();
     DWORD err = GetLastError();
@@ -137,10 +138,10 @@ static BOOL Serve(wchar_t kind, const std::wstring& key, void* out, DWORD inSize
     if (s_mode == 1 && keep)
     {
         Entry e;
-        e.gen = s_gen; e.at = GetTickCount64(); e.ret = ret; e.err = err; e.size = wrote;
+        e.gen = genBefore; e.at = GetTickCount64(); e.ret = ret; e.err = err; e.size = wrote;
         memcpy(e.data, out, wrote);
         AcquireSRWLockExclusive(&s_lock);
-        if (s_cache.size() < 20000) s_cache[key] = e;
+        if (s_cache.size() < 20000 && s_gen == genBefore) s_cache[key] = e;
         ReleaseSRWLockExclusive(&s_lock);
     }
     SetLastError(err);
@@ -235,6 +236,22 @@ static void Prewarm()
     }
 }
 
+// the game (or Windows on its behalf) changes the display mode: drop the kept answers at once, not 2 s later
+typedef LONG (WINAPI* PFN_CDSEx)(LPCWSTR, DEVMODEW*, HWND, DWORD, LPVOID);
+static PFN_CDSEx o_CDSEx = NULL;
+static LONG WINAPI h_CDSEx(LPCWSTR dev, DEVMODEW* dm, HWND hwnd, DWORD flags, LPVOID param)
+{
+    LONG r = o_CDSEx(dev, dm, hwnd, flags, param);
+    if (r == DISP_CHANGE_SUCCESSFUL && !(flags & CDS_TEST))
+    {
+        InterlockedIncrement(&s_gen);
+        AcquireSRWLockExclusive(&s_lock);
+        s_cache.clear();
+        ReleaseSRWLockExclusive(&s_lock);
+    }
+    return r;
+}
+
 static DWORD WINAPI WatchThread(LPVOID)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -276,6 +293,11 @@ void DisplayCacheInit(const char* ini, PFN_Log log, PFN_Hook hook)
     if (!eds || !edsEx || !edd) { DLOG("DISPLAY: user32 display functions not found - off"); s_mode = 0; return; }
     bool ok = hook(edsEx, (void*)h_EDSEx, (void**)&o_EDSEx) && hook(eds, (void*)h_EDS, (void**)&o_EDS) && hook(edd, (void*)h_EDD, (void**)&o_EDD);
     if (!ok) { DLOG("DISPLAY: hooking the display functions failed - off"); s_mode = 0; return; }
+    if (s_mode == 1)
+    {
+        void* cds = (void*)GetProcAddress(u, "ChangeDisplaySettingsExW");
+        if (!cds || !hook(cds, (void*)h_CDSEx, (void**)&o_CDSEx)) DLOG("DISPLAY: ChangeDisplaySettingsExW not hooked - a mode change is seen within 2 s instead");
+    }
     DLOG("DISPLAY: %s (EnumDisplaySettingsW/ExW, EnumDisplayDevicesW hooked; [Fix] CacheDisplayModes = %d)",
          s_mode == 1 ? "mode lists kept in memory" : "display calls measured only", s_mode);
     if (s_mode == 1)

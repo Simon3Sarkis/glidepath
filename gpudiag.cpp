@@ -19,6 +19,7 @@
 //
 // DriverCallLog: the graphics driver's kernel calls - see the section below.
 #include <windows.h>
+#include "readable.h"
 #include <d3d12.h>
 #include <stdio.h>
 #include <intrin.h>
@@ -859,7 +860,7 @@ static const short kSched[] = {
     0x41, 0x8B, 0x47, 0x78, 0x89, 0x45, -1, 0x0F, 0x28, 0x45, -1, 0x66, 0x0F, 0x7F, 0x45, -1,
     0xE8                                                                                  // call BuildAccelerationStructures(cmdlist, TArrayView)
 };
-static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
+static BYTE* FindRaw(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
 {
     BYTE* hit = NULL; *hits = 0;
     for (SIZE_T i = 0; i + len <= n; ++i)
@@ -870,6 +871,17 @@ static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
         if (k == len) { if (!hit) hit = lo + i; ++*hits; }
     }
     return hit;
+}
+// 0.7.7: only over readable pages (readable.h)
+static BYTE* Find(BYTE* lo, SIZE_T n, const short* pat, int len, int* hits)
+{
+    BYTE* first = NULL; *hits = 0;
+    GpForReadable(lo, n, [&](BYTE* p, size_t m) {
+        int h = 0; BYTE* f = FindRaw(p, m, pat, len, &h);
+        if (f && !first) first = f;
+        *hits += h;
+    });
+    return first;
 }
 
 typedef UINT64 (*PFN_Setup)(void* mgr, BYTE* req, void* params);

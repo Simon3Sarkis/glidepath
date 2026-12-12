@@ -78,7 +78,7 @@ public static class SettingCatalog
         new(GMemory, "Fix", "ToggleKey", "Key to switch the fix on and off",
             "Press this key while playing to switch the fix above on or off. A rising chime means on, " +
             "a falling chime means off. Handy for feeling the difference yourself.",
-            SettingKind.Choice, "F9", Options: Keys, LiveReload: true,
+            SettingKind.Choice, "", Options: Keys, LiveReload: true,
             Hint: "Lets you compare with and without the fix while playing."),
         new(GMemory, "Fix", "SuballocateZeroed", "Also cover memory that must start empty",
             "Some memory has to start out blank (all zeros). Normally that is left to Windows, which is slow. " +

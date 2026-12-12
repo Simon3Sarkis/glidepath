@@ -1,5 +1,5 @@
 {
-  "version": "0.7.6",
+  "version": "0.7.7",
   "games": [
     {
       "id": "star-wars-galactic-racer",
@@ -342,6 +342,30 @@
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Batches its ray tracing builds. The game pack adds optional C# fixes (GpFix and GpWarm with B1CSharpLoader) for its garbage-collection freezes and mid-play code compiles. A few short spikes remain where big areas stream in.",
       "pack": "BlackMythWukong"
+    },
+    {
+      "id": "stalker-2",
+      "name": "S.T.A.L.K.E.R. 2: Heart of Chornobyl",
+      "engine": "UE5",
+      "exeName": "Stalker2-Win64-Shipping.exe",
+      "relativeBinDir": "Stalker2\\Binaries\\Win64",
+      "folderHints": [
+        "S.T.A.L.K.E.R. 2 Heart of Chornobyl",
+        "STALKER 2 Heart of Chornobyl",
+        "S.T.A.L.K.E.R. 2"
+      ],
+      "proxyDll": "winmm.dll",
+      "defaultProfile": "Stalker2/Stalker2.ini",
+      "variants": [
+        {
+          "label": "Essentials (recommended)",
+          "file": "Stalker2/Stalker2.ini"
+        }
+      ],
+      "recipesFile": null,
+      "githubRepo": "Simon3Sarkis/glidepath",
+      "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch.",
+      "pack": "Stalker2"
     }
   ]
 }

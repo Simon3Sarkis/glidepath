@@ -325,6 +325,30 @@ static UINT_PTR ScanImage(const char* sig)
 // Element (TSetElement): FString {Data, Num, Max} @0, value @16, hash links @24: 32 bytes.
 struct RawEntry { const wchar_t* name; int nameLen; void* obj; };
 
+// 0.7.7: the list is read without the console manager's lock, so the game thread may be growing it meanwhile:
+// an entry is used only if its object's vtable (and the slots called) lie in the game's exe, never garbage
+static bool InImage(const void* p)
+{
+    static BYTE* lo = NULL; static BYTE* hi = NULL;
+    if (!lo)
+    {
+        BYTE* b = (BYTE*)GetModuleHandleA(NULL);
+        IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(b + ((IMAGE_DOS_HEADER*)b)->e_lfanew);
+        hi = b + nt->OptionalHeader.SizeOfImage; lo = b;
+    }
+    return (const BYTE*)p >= lo && (const BYTE*)p < hi;
+}
+static bool PlausibleObj(void* o)
+{
+    __try
+    {
+        void** vt = *(void***)o;
+        if (!InImage(vt)) return false;
+        for (int k = 0; k <= VT_GetFloat; ++k) if (!InImage(vt[k])) return false;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static int SafeEntries(RawEntry* out, int cap)
 {
     __try
@@ -342,7 +366,7 @@ static int SafeEntries(RawEntry* out, int cap)
             if (!(bits[i >> 5] & (1u << (i & 31)))) continue;
             BYTE* e = data + (SIZE_T)i * 32;
             const wchar_t* nm = *(const wchar_t**)e; int nl = *(int*)(e + 8); void* obj = *(void**)(e + 16);
-            if (!nm || nl <= 1 || nl > 512 || !obj) continue;
+            if (!nm || nl <= 1 || nl > 512 || !obj || !PlausibleObj(obj)) continue;
             out[k].name = nm; out[k].nameLen = nl - 1; out[k].obj = obj; ++k;
         }
         return k;
@@ -467,6 +491,40 @@ static int SafeLiveMirror(void* o, LONG* was = NULL)
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+// 0.7.7: a Set runs the variable's change callbacks on the calling thread, and those expect the game thread. When the
+// game thread's per-frame call is hooked (preload.cpp - [Preload] or [Diagnostics] Diagnose on), the set is made
+// there; otherwise from this thread as before.
+static volatile LONG s_gtSeen;
+static void* volatile s_gtObj;
+static const wchar_t* volatile s_gtVal;
+static volatile LONG s_gtResult;
+static HANDLE s_gtDone;
+void UeConGameFrame()   // preload.cpp, game thread, once a frame
+{
+    if (!s_gtSeen) InterlockedExchange(&s_gtSeen, 1);
+    void* o = InterlockedExchangePointer((void* volatile*)&s_gtObj, NULL);
+    if (!o) return;
+    s_gtResult = SafeLiveSet(o, s_gtVal);
+    SetEvent(s_gtDone);
+}
+enum { SET_LATER = -3 };
+static int LiveSetGame(void* o, const wchar_t* v, bool* onGame)
+{
+    *onGame = false;
+    if (!s_gtSeen || !s_gtDone) return SafeLiveSet(o, v);
+    s_gtVal = v;
+    ResetEvent(s_gtDone);
+    InterlockedExchangePointer((void* volatile*)&s_gtObj, o);
+    if (WaitForSingleObject(s_gtDone, 3000) != WAIT_OBJECT_0)
+    {
+        // the game thread hasn't come by (a long load): taken back and tried again on the next pass
+        if (InterlockedCompareExchangePointer((void* volatile*)&s_gtObj, NULL, o) == o) return SET_LATER;
+        WaitForSingleObject(s_gtDone, INFINITE);   // it took it just now
+    }
+    *onGame = true;
+    return s_gtResult;
+}
+
 static bool SameValue(const char* have, const char* want)
 {
     if (!_stricmp(have, want)) return true;
@@ -538,7 +596,9 @@ static DWORD WINAPI LiveThread(LPVOID)
                                      mi == 3 ? " - but the game's own variable wasn't: written now" : "");
                             L.state = 1; break;
                         }
-                        int r = SafeLiveSet(ents[k].obj, L.wvalue);
+                        bool onGame = false;
+                        int r = LiveSetGame(ents[k].obj, L.wvalue, &onGame);
+                        if (r == SET_LATER) break;   // state stays 0: next pass
                         LONG was = 0;
                         int mi = r > 0 ? SafeLiveMirror(ents[k].obj, &was) : 0;
                         char now[256]; unsigned f2 = 0; SafeValue(ents[k].obj, now, sizeof(now), &f2);
@@ -548,8 +608,8 @@ static DWORD WINAPI LiveThread(LPVOID)
                             float wf; memcpy(&wf, &was, 4);
                             _snprintf_s(refTxt, sizeof(refTxt), _TRUNCATE, " - the game's own variable written (it held %d / %g)", (int)was, wf);
                         }
-                        CLOG("UE LIVE: %s %s -> %s (was %s, set by %s; now set by %s)%s%s%s", L.name, L.sets ? "changed back by the game:" : "set:",
-                             now, have, SetByName(f), SetByName(f2), r < 0 ? " - Set CRASHED (caught)" : "",
+                        CLOG("UE LIVE: %s %s -> %s (was %s, set by %s; now set by %s)%s%s%s%s", L.name, L.sets ? "changed back by the game:" : "set:",
+                             now, have, SetByName(f), SetByName(f2), onGame ? "" : " [not on the game thread]", r < 0 ? " - Set CRASHED (caught)" : "",
                              mi == 2 ? " - render-thread-safe: the render thread keeps its old copy until the game sets it; put this one in [UE.SystemSettings]"
                              : mi < 0 ? " - copy to other threads CRASHED (caught)" : "", refTxt);
                         L.state = 1; ++L.sets;
@@ -646,6 +706,7 @@ static void LiveInit(const char* ini)
     }
     CLOG("UE LIVE: on - list written %d s in%s, %d variable(s) to set", s_liveAfter,
          s_liveEvery > 0 ? " and again every DumpEvery seconds" : "", s_nLiveSet);
+    s_gtDone = CreateEventA(NULL, FALSE, FALSE, NULL);
     HANDLE t = CreateThread(NULL, 0, LiveThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
 }
