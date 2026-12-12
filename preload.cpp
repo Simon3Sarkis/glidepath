@@ -363,23 +363,54 @@ bool PreloadNamesReady()
     return pool != NULL;
 }
 
-// ---- checks by content (exceptions caught: these read memory the pattern only guessed at) --------------------------
+// ---- checks by content: these read memory the pattern only guessed at ---------------------------------------------
+// 0.7.8: never let a guessed read fault. Some games run their own vectored exception handler, which sees every access
+// violation before our __try does and may treat it as a crash (FF7 Rebirth froze ~2 s after a burst of them from the
+// name-table scan). So each guessed pointer is checked first; __try stays only as a last guard against a race.
+static thread_local UINT64 t_rdLo = 0, t_rdHi = 0;
+static thread_local bool t_rdOk = false;
+static void CanReadReset() { t_rdLo = t_rdHi = 0; t_rdOk = false; }
+static bool CanRead(const void* p, size_t n)
+{
+    UINT64 a = (UINT64)p, e = a + n;
+    if (a < 0x10000 || e < a || e > 0x7FFFFFFF0000ull) return false;
+    for (;;)
+    {
+        if (a >= t_rdLo && a < t_rdHi)
+        {
+            if (!t_rdOk) return false;
+            if (e <= t_rdHi) return true;
+            a = t_rdHi;
+            continue;
+        }
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery((void*)a, &mbi, sizeof(mbi))) return false;
+        t_rdLo = (UINT64)mbi.BaseAddress; t_rdHi = t_rdLo + mbi.RegionSize;
+        DWORD pr = mbi.Protect & 0xFF;
+        t_rdOk = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+                 (pr == PAGE_READONLY || pr == PAGE_READWRITE || pr == PAGE_WRITECOPY || pr == PAGE_EXECUTE_READ ||
+                  pr == PAGE_EXECUTE_READWRITE || pr == PAGE_EXECUTE_WRITECOPY);
+    }
+}
 // FUObjectArray::ObjObjects: chunk table, MaxElements, NumElements, MaxChunks, NumChunks; objects 0..31 numbered 0..31
 static bool ObjectsLookRight(BYTE* o)
 {
     __try
     {
+        if (!CanRead(o, 0x20)) return false;
         BYTE** chunks = *(BYTE***)o;
         INT32 maxEl = *(INT32*)(o + 0x10), num = *(INT32*)(o + 0x14), maxCh = *(INT32*)(o + 0x18), numCh = *(INT32*)(o + 0x1C);
         if ((UINT64)chunks < 0x10000 || ((UINT64)chunks & 7) || num < 1000 || num > maxEl || maxEl > (1 << 28)) return false;
         if (numCh < 1 || numCh > maxCh || maxCh < maxEl / 65536 || maxCh > maxEl / 65536 + 1) return false;
+        if (!CanRead(chunks, 8)) return false;
         BYTE* c0 = chunks[0];
-        if ((UINT64)c0 < 0x10000) return false;
+        if ((UINT64)c0 < 0x10000 || !CanRead(c0, 24 * 32)) return false;
         int ok = 0;
         for (int i = 0; i < 32; ++i)
         {
             BYTE* obj = *(BYTE**)(c0 + 24 * i);
             if (!obj) continue;
+            if (!CanRead(obj + 0xC, 4)) return false;
             if (*(INT32*)(obj + 0xC) != i) return false;
             ++ok;
         }
@@ -484,8 +515,9 @@ static bool PoolLooksRight(BYTE* p)
 {
     __try
     {
+        if (!CanRead(p + 0x10, 8)) return false;
         BYTE* b0 = *(BYTE**)(p + 0x10);
-        if ((UINT64)b0 < 0x10000 || (UINT64)b0 > 0x7FFFFFFFFFFFull) return false;
+        if ((UINT64)b0 < 0x10000 || (UINT64)b0 > 0x7FFFFFFFFFFFull || !CanRead(b0, 20)) return false;
         UINT16 h = *(UINT16*)b0;
         if ((h & 1) || (h >> 6) != 4 || memcmp(b0 + 2, "None", 4)) return false;
         UINT16 h2 = *(UINT16*)(b0 + 6);
@@ -495,6 +527,7 @@ static bool PoolLooksRight(BYTE* p)
 }
 template <class F> static BYTE* ScanData(F looksRight)
 {
+    CanReadReset();   // the readable-region cache lives for one scan only
     for (auto& s : s_secs) if (!s.code && s.writable)
         for (SIZE_T i = 0; i + 0x20 <= s.n; i += 8)
             if (looksRight(s.lo + i)) return s.lo + i;
@@ -1069,6 +1102,7 @@ static DWORD WINAPI SetupThread(void*)
     for (int i = 0; i < 2400 && !(loader = *s_loaderGlobal); ++i) Sleep(50);
     if (!loader) { s_log("PRELOAD: the engine's loader never started - [Preload] off"); return 0; }
     // the name table must read back name 0 as "None"; else it is searched by its contents
+    CanReadReset();
     if (s_namePool && !PoolLooksRight(s_namePool)) s_namePool = NULL;
     if (!s_namePool && (s_namePool = ScanData(PoolLooksRight)) != NULL)
         s_log("PRELOAD: name table found by its contents at exe+0x%llX", (unsigned long long)(s_namePool - s_base));

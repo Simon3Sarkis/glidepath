@@ -366,6 +366,30 @@
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch.",
       "pack": "Stalker2"
+    },
+    {
+      "id": "high-on-life",
+      "name": "High on Life",
+      "engine": "UE4",
+      "exeName": "Oregon-Win64-Shipping.exe",
+      "relativeBinDir": "Oregon\\Binaries\\Win64",
+      "folderHints": [
+        "HighOnLife",
+        "High on Life",
+        "High On Life"
+      ],
+      "proxyDll": "winmm.dll",
+      "defaultProfile": "HighOnLife/HighOnLife.ini",
+      "variants": [
+        {
+          "label": "Essentials (recommended)",
+          "file": "HighOnLife/HighOnLife.ini"
+        }
+      ],
+      "recipesFile": null,
+      "githubRepo": "Simon3Sarkis/glidepath",
+      "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed.",
+      "pack": "HighOnLife"
     }
   ]
 }

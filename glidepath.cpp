@@ -1469,7 +1469,10 @@ void SCacheLogInit(const char* ini, const char* dir, void (*log)(const char*, ..
 // GLIDEPATH 0.7.7: keyprobe.cpp - [Diagnostics] CacheKeyLog: what changes the key the driver files the game's shaders under
 void KeyProbeInit(const char* ini, const char* dir, void (*log)(const char*, ...));
 void KeyProbeDevice(ID3D12Device* dev, HRESULT (STDMETHODCALLTYPE* ccps)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**));
-void KeyProbeRequest(ID3D12Device* d, const void* stream, size_t size);
+void KeyProbeRequest(ID3D12Device* d, const void* stream, size_t size, ID3D12RootSignature* rs);
+void KeyProbeStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC* desc);
+void KeyProbeStreamDone(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, HRESULT hr);
+void KeyProbeShaders(const D3D12_SHADER_BYTECODE* list, int n);
 // GLIDEPATH 0.7.7: diagnose.cpp - [Diagnostics] Diagnose: a CAUSE line for each hitch
 struct DiagFrame { double ms, endMs; LONGLONG endQpc; LONG creates; double createMs, otherWaitMs; };
 void DiagnoseInit(const char* ini, void (*log)(const char*, ...));
@@ -1781,7 +1784,8 @@ static HRESULT STDMETHODCALLTYPE h_CGPS(ID3D12Device* d, const D3D12_GRAPHICS_PI
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'G');   // 0.7.2: for the hitch reports
-    if (desc) KeyProbeRequest(d, desc, sizeof(*desc));   // [Diagnostics] CacheKeyLog
+    if (desc) KeyProbeRequest(d, desc, sizeof(*desc), desc->pRootSignature);   // [Diagnostics] CacheKeyLog
+    if (desc) { const D3D12_SHADER_BYTECODE s[5] = { desc->VS, desc->PS, desc->DS, desc->HS, desc->GS }; KeyProbeShaders(s, 5); }
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1826,7 +1830,8 @@ static HRESULT STDMETHODCALLTYPE h_CCPS(ID3D12Device* d, const D3D12_COMPUTE_PIP
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'C');   // 0.7.2: for the hitch reports
-    if (desc) KeyProbeRequest(d, desc, sizeof(*desc));   // [Diagnostics] CacheKeyLog
+    if (desc) KeyProbeRequest(d, desc, sizeof(*desc), desc->pRootSignature);   // [Diagnostics] CacheKeyLog
+    if (desc) KeyProbeShaders(&desc->CS, 1);
     HRESULT hr;
     if (desc && ClassicCalls())
     {
@@ -1854,8 +1859,9 @@ static HRESULT STDMETHODCALLTYPE h_CPS(ID3D12Device* d, const D3D12_PIPELINE_STA
 {
     LONGLONG t0 = Now();
     PsoTrack trk(t0, 'S');   // 0.7.2: for the hitch reports
-    if (desc) KeyProbeRequest(d, desc->pPipelineStateSubobjectStream, desc->SizeInBytes);   // [Diagnostics] CacheKeyLog
+    KeyProbeStream(d, desc);   // [Diagnostics] CacheKeyLog
     HRESULT hr = PsoCreateStream(d, desc, riid, pp, o_CPS);   // GLIDEPATH: recorded, or served from the preload
+    KeyProbeStreamDone(desc, hr);   // [Diagnostics] CacheKeyLog real-call test
     PsoDone(t0);
     PsoSlow(t0, "CreatePipelineState", desc ? desc->SizeInBytes : 0);
     return hr;
@@ -2963,8 +2969,14 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
             ok = SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_rtFence)));
             if (ok) g_rtEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
         }
+        // GLIDEPATH 0.7.8: always on the mod's own queue. Putting the batch on the game's queue (when it was DIRECT)
+        // and making other queues GPU-wait for it built cross-queue waits the game never had: in FF7 Rebirth the main
+        // queue already waited on DLSS Frame Generation's compute queue, and that queue was then made to wait for the
+        // batch queued behind it - each waited on the other for good (freeze 10 s in, FREEZE report 2026-12-12). The
+        // mod's own queue waits on nothing, so a wait for it always ends.
+        (void)direct;
         ID3D12CommandQueue* target = q;
-        if (ok && !direct)
+        if (ok)
         {
             if (!g_rtQ)
             {
@@ -3586,6 +3598,9 @@ static void EnqDropHeap()
     ReleaseSRWLockExclusive(&g_enqHeapLock);
 }
 
+struct FenceOwner;
+static FenceOwner* FenceSlot(void* fence, bool add);
+static void NotePaging(void* fence, UINT64 v, UINT n, HRESULT hr);
 static HRESULT STDMETHODCALLTYPE h_Enqueue(ID3D12Device* d, D3D12_RESIDENCY_FLAGS f, UINT n,
     ID3D12Pageable* const* objs, ID3D12Fence* fence, UINT64 value)
 {
@@ -3607,6 +3622,7 @@ static HRESULT STDMETHODCALLTYPE h_Enqueue(ID3D12Device* d, D3D12_RESIDENCY_FLAG
         if (fence) InterlockedIncrement(&g_enqCpuSignals);
     }
     free(keep);
+    if (fence) { FenceSlot(fence, true); NotePaging(fence, value, n, hr); }   // 0.7.8: for the freeze report (the table keeps one reference per fence)
     Finish(s, K_ENQUEUE, hr, 0, NULL, (UINT32)f, NULL, n);
     return hr;
 }
@@ -4619,13 +4635,20 @@ struct QueueInfo
     int           type, prio;
     volatile LONG submits, lists, signals, waits;
     volatile LONG waitOn[MAX_QUEUES + 1];   // waits per signalling queue (last = unknown)
+    // GLIDEPATH 0.7.8: for the freeze report - the last GPU-side wait and signal this queue was given
+    void* volatile lastWaitF; volatile LONG64 lastWaitV;
+    void* volatile lastSigF;  volatile LONG64 lastSigV;
+    struct Op { char k; void* fence; UINT64 v; DWORD tid; LONGLONG t; } ops[32];   // the last 32: E(xecute) S(ignal) W(ait)
+    volatile LONG nops;
 };
+static void QueueOp(struct QueueInfo& q, char k, void* fence, UINT64 v);
 static QueueInfo     g_queues[MAX_QUEUES];
 static volatile LONG g_nQueues = 0;
 static volatile LONG g_queueHooks = 0;
 
-// fence -> the queue that signalled it last (a small open table)
-struct FenceOwner { void* fence; volatile LONG queue; };
+// fence -> the queue that signalled it last (a small open table). 0.7.8: also the last value a queue was asked to
+// signal it to; each fence in the table is kept alive (one AddRef) so the freeze report can read its real value.
+struct FenceOwner { void* fence; volatile LONG queue; volatile LONG64 sigV; };
 static FenceOwner g_fences[256];
 
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CreateCommandQueue)(ID3D12Device*, const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**);
@@ -4654,17 +4677,40 @@ static FenceOwner* FenceSlot(void* fence, bool add)
         if (!f.fence)
         {
             if (!add) return NULL;
-            if (InterlockedCompareExchangePointer((void* volatile*)&f.fence, fence, NULL) == NULL) { f.queue = -1; return &f; }
+            if (InterlockedCompareExchangePointer((void* volatile*)&f.fence, fence, NULL) == NULL)
+            {
+                f.queue = -1; f.sigV = 0;
+                ((ID3D12Fence*)fence)->AddRef();   // 0.7.8: the freeze report calls GetCompletedValue on it
+                return &f;
+            }
             if (f.fence == fence) return &f;
         }
     }
     return NULL;
 }
 
+void QueueOp(QueueInfo& q, char k, void* fence, UINT64 v)   // GLIDEPATH 0.7.8: for the freeze report
+{
+    LONG i = InterlockedIncrement(&q.nops) - 1;
+    QueueInfo::Op& o = q.ops[i & 31];
+    o.k = k; o.fence = fence; o.v = v; o.tid = GetCurrentThreadId(); o.t = Now();
+}
+// GLIDEPATH 0.7.8: the device's paging requests (EnqueueMakeResident) with their fences, for the freeze report
+struct PagingOp { void* fence; UINT64 v; UINT n; DWORD tid; LONGLONG t; HRESULT hr; };
+static PagingOp g_paging[32];
+static volatile LONG g_nPaging;
+static void NotePaging(void* fence, UINT64 v, UINT n, HRESULT hr)
+{
+    LONG i = InterlockedIncrement(&g_nPaging) - 1;
+    PagingOp& o = g_paging[i & 31];
+    o.fence = fence; o.v = v; o.n = n; o.tid = GetCurrentThreadId(); o.t = Now(); o.hr = hr;
+}
+
 static void STDMETHODCALLTYPE h_ExecuteCommandLists(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists)
 {
     int i = QueueIndex(q);
     InterlockedIncrement(&g_submitsAll);
+    if (i >= 0) QueueOp(g_queues[i], 'E', NULL, n);
     if (i >= 0) { InterlockedIncrement(&g_queues[i].submits); InterlockedAdd(&g_queues[i].lists, (LONG)n); }
     if (OverlayWanted() && (i < 0 || g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT)) OverlayNoteQueue(q);
     if (LatencyWanted() && (i < 0 || g_queues[i].type == D3D12_COMMAND_LIST_TYPE_DIRECT)) LatencyNoteQueue(q);   // GLIDEPATH 0.6.2
@@ -4683,7 +4729,9 @@ static HRESULT STDMETHODCALLTYPE h_Signal(ID3D12CommandQueue* q, ID3D12Fence* fe
     if (i >= 0)
     {
         InterlockedIncrement(&g_queues[i].signals);
-        if (FenceOwner* f = FenceSlot(fence, true)) InterlockedExchange(&f->queue, i);
+        if (FenceOwner* f = FenceSlot(fence, true)) { InterlockedExchange(&f->queue, i); InterlockedExchange64(&f->sigV, (LONG64)v); }
+        g_queues[i].lastSigF = fence; InterlockedExchange64(&g_queues[i].lastSigV, (LONG64)v);
+        QueueOp(g_queues[i], 'S', fence, v);
     }
     return o_Signal(q, fence, v);
 }
@@ -4694,11 +4742,89 @@ static HRESULT STDMETHODCALLTYPE h_Wait(ID3D12CommandQueue* q, ID3D12Fence* fenc
     if (i >= 0)
     {
         InterlockedIncrement(&g_queues[i].waits);
-        FenceOwner* f = FenceSlot(fence, false);
+        FenceOwner* f = FenceSlot(fence, true);   // 0.7.8: added too (queue -1 = no queue signalled it yet)
         LONG from = f ? f->queue : -1;
         InterlockedIncrement(&g_queues[i].waitOn[from >= 0 && from < MAX_QUEUES ? from : MAX_QUEUES]);
+        g_queues[i].lastWaitF = fence; InterlockedExchange64(&g_queues[i].lastWaitV, (LONG64)v);
+        QueueOp(g_queues[i], 'W', fence, v);
     }
     return o_Wait(q, fence, v);
+}
+
+// GLIDEPATH 0.7.8: the freeze report. When neither a frame nor any GPU work has come for 5 s, write each queue's last
+// GPU-side wait and signal with the fences' real values now, and every known fence a queue still waits past - so a
+// freeze where a queue waits on a fence nobody will signal is named in the run it happens in.
+static const char* QueueType(int t);
+static void FreezeReport(double secs)
+{
+    Log("FREEZE: no frame and no GPU work for %.0f s - each queue's last wait and signal, with the fence values now:", secs);
+    LONG n = g_nQueues; if (n > MAX_QUEUES) n = MAX_QUEUES;
+    for (int i = 0; i < n; ++i)
+    {
+        QueueInfo& q = g_queues[i];
+        char w[200] = "no GPU-side wait", s[200] = "no signal";
+        if (void* f = q.lastWaitF)
+        {
+            FenceOwner* o = FenceSlot(f, false);
+            UINT64 want = (UINT64)q.lastWaitV, now = o ? ((ID3D12Fence*)f)->GetCompletedValue() : 0;
+            _snprintf_s(w, sizeof(w), _TRUNCATE, "waits for fence %p to reach %llu: it is at %llu%s (last signal asked: %llu, by %s%.*d)",
+                        f, want, now, !o ? " (fence not tracked)" : now >= want ? " - MET" : " - NOT MET",
+                        o ? (unsigned long long)o->sigV : 0ull, o && o->queue >= 0 ? "Q" : "no queue - the CPU or an unhooked queue", o && o->queue >= 0 ? 1 : 0, o && o->queue >= 0 ? (int)o->queue : 0);
+        }
+        if (void* f = q.lastSigF)
+        {
+            FenceOwner* o = FenceSlot(f, false);
+            UINT64 want = (UINT64)q.lastSigV, now = o ? ((ID3D12Fence*)f)->GetCompletedValue() : 0;
+            _snprintf_s(s, sizeof(s), _TRUNCATE, "last signal: fence %p to %llu, it is at %llu%s", f, want, now,
+                        now >= want ? " (done)" : " (NOT DONE - the queue hasn't got there)");
+        }
+        Log("FREEZE:   Q%d %s prio %d | %s | %s", i, QueueType(q.type), q.prio, w, s);
+    }
+    // each queue's last operations, oldest first, with every fence's value now: the first wait that is NOT MET after
+    // the last finished signal is what holds the queue
+    LONGLONG now0 = Now();
+    for (int i = 0; i < n; ++i)
+    {
+        QueueInfo& q = g_queues[i];
+        LONG c = q.nops; if (!c) continue;
+        int from = c > 32 ? c - 32 : 0;
+        for (LONG j = from; j < c; ++j)
+        {
+            const QueueInfo::Op& o = q.ops[j & 31];
+            char st[96] = "";
+            if (o.k != 'E' && o.fence)
+            {
+                FenceOwner* f = FenceSlot(o.fence, false);
+                UINT64 at = f ? ((ID3D12Fence*)o.fence)->GetCompletedValue() : 0;
+                char by[16] = ""; if (f && f->queue >= 0) _snprintf_s(by, sizeof(by), _TRUNCATE, "Q%ld", f->queue);
+                _snprintf_s(st, sizeof(st), _TRUNCATE, " -> at %llu%s%s%s", at, o.k == 'W' ? (at >= o.v ? " MET" : " NOT MET") : (at >= o.v ? " done" : " NOT DONE"),
+                            o.k == 'W' ? (f && f->queue >= 0 ? ", signalled by " : ", signalled by the CPU or an unhooked queue") : "", o.k == 'W' ? by : "");
+            }
+            Log("FREEZE:     Q%d op %ld %.1f s ago, thread %lu: %s %p %llu%s", i, j, Ms(now0 - o.t) / 1000.0, o.tid,
+                o.k == 'E' ? "ExecuteCommandLists, lists" : o.k == 'S' ? "Signal fence" : "Wait fence", o.k == 'E' ? NULL : o.fence, o.v, st);
+        }
+    }
+    LONG pc = g_nPaging;
+    for (LONG j = pc > 32 ? pc - 32 : 0; j < pc; ++j)
+    {
+        const PagingOp& o = g_paging[j & 31];
+        UINT64 at = o.fence ? ((ID3D12Fence*)o.fence)->GetCompletedValue() : 0;
+        Log("FREEZE:     paging %ld %.1f s ago, thread %lu: EnqueueMakeResident %u objects, fence %p to %llu (0x%08lX) -> at %llu%s", j,
+            Ms(now0 - o.t) / 1000.0, o.tid, o.n, o.fence, o.v, (unsigned long)o.hr, at, o.fence && at < o.v ? " NOT DONE" : "");
+    }
+    int listed = 0;
+    for (int k = 0; k < 256 && listed < 40; ++k)
+    {
+        FenceOwner& f = g_fences[k];
+        if (!f.fence) continue;
+        UINT64 now = ((ID3D12Fence*)f.fence)->GetCompletedValue(), sig = (UINT64)f.sigV;
+        if (f.queue >= 0 && now >= sig) continue;   // nothing pending on a queue-signalled fence
+        ++listed;
+        char by[16] = "";
+        if (f.queue >= 0) _snprintf_s(by, sizeof(by), _TRUNCATE, "Q%ld", f.queue);
+        Log("FREEZE:   fence %p at %llu | last signal asked by a queue: %llu%s%s", f.fence, now, sig, f.queue >= 0 ? " by " : " (none - the CPU or an unhooked queue signals it)",
+            by, f.queue >= 0 && now < sig ? " - PENDING on the GPU" : "");
+    }
 }
 
 static const char* QueueType(int t)
@@ -4840,6 +4966,11 @@ static DWORD WINAPI QueueStatsThread(LPVOID)
                     (unsigned long long)(last ? (UINT_PTR)last - base : 0));
                 warned = true;
                 if (!InterlockedExchange(&g_kmtFrames, 1)) Log("FRAMES: frames are timed at the kernel present call from here");
+            }
+            {   // GLIDEPATH 0.7.8: the freeze report - no frame and no GPU work at all for 5 s (and again at 30 s)
+                static int still = 0;
+                if (pc > 0 && pc == seenPresents && sc == seenSubmits) { ++still; if (still == 10 || still == 60) FreezeReport(still / 2.0); }
+                else still = 0;
             }
             seenPresents = pc; seenSubmits = sc;
         }

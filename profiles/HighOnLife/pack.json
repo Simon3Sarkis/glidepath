@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "high-on-life",
+  "gameName": "High on Life",
+  "exeName": "Oregon-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-12",
+  "glidepathVersion": "0.7.8",
+  "settings": "HighOnLife.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed."
+}

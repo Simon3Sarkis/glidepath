@@ -155,6 +155,7 @@ its recipe and any extra files); a `.gppack` is a zip of the same thing.
 | S.T.A.L.K.E.R. 2: Heart of Chornobyl | Unreal Engine 5 |
 | Lies of P | Unreal Engine 4 |
 | Stellar Blade | Unreal Engine 4 |
+| High on Life | Unreal Engine 4 |
 | The First Berserker: Khazan | Unreal Engine 4 |
 | FINAL FANTASY VII REBIRTH | Unreal Engine 4 |
 | RESIDENT EVIL 4 (Remake) | RE Engine |
@@ -301,6 +302,10 @@ Marked `GLIDEPATH` in the source.
 - `pso.cpp` (0.7.5): `[Shaders] AsyncEffects` gives stand-ins to 3D passes with no vertex
   layout and to blended effects drawn onto the scene's HDR image; `tools/merge_recipes.py`
   merges recipe files from different recordings.
+- `uearchive.cpp`, `pso.cpp` (0.7.8): `[Shaders] AheadLibrary` reads an Unreal Engine 4 game's
+  own engine shaders from its pak files on the player's PC and builds the compute ones at the
+  title screen; `AheadLibraryGraphics` does the same for the full-screen graphics passes, and
+  `AsyncEffects = 2` adds decals to the stand-ins. High on Life gets a tested setup with all three.
 - 0.7.6: a new `glidepath.ini` starts with only shader caching on (`[UE] Enabled`,
   `[Fix] Suballocate`, `RaiseCopyQueue` and `[FrameRate] TimerResolution` are off unless a
   setup turns them on); `[Glidepath] Enabled = 0` turns everything off. `[UE] Enabled = 0`

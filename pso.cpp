@@ -42,6 +42,7 @@
 #include <string.h>
 #include <string>
 #include <vector>
+#include "uearchive.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
@@ -114,7 +115,7 @@ static LONGLONG s_t0Pre;   // when the preload started (QPC)
 // GLIDEPATH 0.4: stand-in pipelines ([Shaders] Async; see below)
 static int  s_async = 0, s_asyncThreads = 4, s_asyncAutoThreads = 0, s_asyncMaxQueue = 256, s_asyncCompute = 0;
 // GLIDEPATH 0.7.5: [Shaders] AsyncEffects - stand-ins for two more kinds of scene pass (see CopyStream)
-static int  s_asyncEffects = 0;
+static int  s_asyncEffects = 0;                 // 2 (0.7.8): decals with the depth test off, and effects into 2+ HDR targets, too
 static volatile LONG s_aGbufNoInput = 0, s_aHdrEffect = 0, s_aPassSkipped = 0;
 static PFN_CPS s_aOrig;   // the game's CreatePipelineState (unhooked)
 static int s_asyncPlayThreads = 2;   // GLIDEPATH 0.6.8: stand-in compiles at once during play (0 = AsyncThreads)
@@ -163,6 +164,20 @@ static void ThreadLabel(char* out, size_t n)
         LocalFree(w);
     }
     if (!out[0]) _snprintf_s(out, n, _TRUNCATE, "thread %lu", GetCurrentThreadId());
+}
+// GLIDEPATH 0.7.8: Unreal Engine 4's task-graph workers ("TaskGraphThreadNP 3", "...HP 1") run below normal
+// priority, but they build the pipelines the render thread is waiting for right now (UE 4's async pipeline
+// creation): FF7 Rebirth's first-play hitches were 269 of these, made the normal way as if they were
+// background precompiles, 30-140 ms each with the frame waiting (2026-12-12). They are frame work.
+static bool FrameWorkerThread()
+{
+    static thread_local int v = -1;
+    if (v < 0)
+    {
+        char name[64]; ThreadLabel(name, sizeof(name));
+        v = !strncmp(name, "TaskGraphThreadNP", 17) || !strncmp(name, "TaskGraphThreadHP", 17) ? 1 : 0;
+    }
+    return v == 1;
 }
 static volatile LONG s_aMade, s_aShared, s_aReady, s_aFailed, s_aWaits, s_aNoRoom, s_aBusy, s_aQueued, s_aActive, s_aBoosted; static volatile LONG s_aPrivate;   // 0.4.1: private data calls passed to the real pipeline
 static volatile LONG64 s_aDrawsSkipped, s_aLatTotalUs, s_aDispatchSkipped;
@@ -478,6 +493,13 @@ static ID3D12RootSignature* RootSigFor(UINT64 h)
     return made;
 }
 
+// GLIDEPATH 0.7.8: [Diagnostics] CacheKeyLog salt test (keyprobe.cpp) - the rebuild uses this root signature
+// instead of the recorded one, falls back to the game's own shader bytes, and hands back the stream it built
+static thread_local ID3D12RootSignature* t_rsOverride = NULL;
+static thread_local std::string* t_capture = NULL;
+static thread_local const std::vector<ShaderRef>* t_gameShaders = NULL;
+static thread_local int t_fromGame = 0;
+static thread_local bool t_wentToDriver = false;
 static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, const char** why)
 {
     // pass 1: the stream's size
@@ -537,7 +559,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
         case K_ROOTSIG:
         {
             UINT64 h = *(const UINT64*)pay;
-            ID3D12RootSignature* rs = h ? RootSigFor(h) : NULL;
+            ID3D12RootSignature* rs = t_rsOverride ? t_rsOverride : h ? RootSigFor(h) : NULL;
             if (h && !rs) { *why = "root signature"; return E_FAIL; }
             *(ID3D12RootSignature**)in = rs;
             break;
@@ -563,6 +585,8 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
                     }
                     ReleaseSRWLockShared(&s_lock);
                 }
+                if ((!b.p || b.n != n) && t_gameShaders)
+                    for (auto& g : *t_gameShaders) if (g.digest == dg && g.n == n) { b = { (const BYTE*)g.p, n }; ++t_fromGame; break; }
                 if (!b.p || b.n != n) { *why = "shader"; return E_FAIL; }
                 sb.pShaderBytecode = b.p; sb.BytecodeLength = b.n;
             }
@@ -610,6 +634,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
     }
     D3D12_PIPELINE_STATE_STREAM_DESC sd = { total, w };
     *why = "driver";
+    if (t_capture) t_capture->assign((const char*)w, total);
     PsoBgBuildBegin();
     HRESULT hr = s_oCPS(s_dev, &sd, IID_PPV_ARGS(out));
     PsoBgBuildEnd();
@@ -1461,6 +1486,17 @@ static bool CopyStream(const D3D12_PIPELINE_STATE_STREAM_DESC* d, AsyncPso* a, b
             hdrEffect = true;
             for (UINT i = 0; i < numRtv && i < 8 && hdrEffect; ++i)
                 hdrEffect = rtBlended[indepBlend ? i : 0] && HdrFormat(rtFormats[i]);
+        }
+        // GLIDEPATH 0.7.8: AsyncEffects = 2. High on Life, 2026-12-12: its decals got a stand-in when the camera was
+        // outside their box (depth tested) and held the frame up when it was inside (the same shaders, test off).
+        //  - decals: blended into 2 or more targets at once with the scene's depth buffer bound
+        //  - light effects added into 2 or more HDR targets (the translucency lighting volume), every frame anew
+        // Screens, text and cached texture pages draw into one target, or into 8-bit ones with no depth buffer.
+        if (s_asyncEffects >= 2 && !gbufNoInput && !hdrEffect && !depthTested && numRtv >= 2)
+        {
+            bool blended = true, hdr = true;
+            for (UINT i = 0; i < numRtv && i < 8; ++i) { blended &= rtBlended[indepBlend ? i : 0]; hdr &= HdrFormat(rtFormats[i]); }
+            hdrEffect = blended && (hdr || dsvFormat != DXGI_FORMAT_UNKNOWN);
         }
     }
     if (!a->compute && !safe3d && !allBlended && !gbufNoInput && !hdrEffect)
@@ -3160,8 +3196,10 @@ static const char* AheadComputeNote(const std::string& key)
     return " | build-ahead: found, no layout known";
 }
 
+static void LibServed(const std::string& key);
 static void AheadServed(const std::string& key)
 {
+    LibServed(key);
     if (!s_ahead || !s_aheadCompute) return;
     AcquireSRWLockShared(&s_aheadLock);
     bool g = s_guessKeys.count(key) != 0;
@@ -3169,8 +3207,758 @@ static void AheadServed(const std::string& key)
     if (g) InterlockedIncrement(&s_guessUsed);
 }
 
+// ----------------------------------------------------------------------------
+// The engine's own compute shaders, from the game's files ([Shaders] AheadLibrary) - GLIDEPATH 0.7.8
+// ----------------------------------------------------------------------------
+//  The live build-ahead above learns a layout (root signature) from pipelines the game has made and finds the code
+//  once it is in memory. FF7 Rebirth's first world frame still built 12 of the engine's global compute shaders on the
+//  RHI thread (637 ms): their root signatures had never been made before, and the guesses wait until the game stops
+//  compiling, which at its title screen is 80 s. Here the code comes from the pak (uearchive.cpp) and the root
+//  signature from the resource counts stored next to it, by the engine's own rule: a table of 64 SRVs, the samplers,
+//  16 UAVs, one root CBV each, then one unbounded SRV table per listed space (188 of 188 kinds in a Rebirth
+//  recording, 2026-12-12). The rule is never trusted blind: building starts once it has given the exact root
+//  signature of three of the game's own pipelines, and one miss turns it off for the session.
+enum { LIB_OFF, LIB_READING, LIB_CHECKING, LIB_BUILDING };
+struct LibShader { std::string dg; UINT32 size = 0; UeCounts counts; std::string key; };
+static int s_libWant = 0;                       // [Shaders] AheadLibrary
+static wchar_t s_libPaks[MAX_PATH];
+static volatile LONG s_libState = LIB_OFF;
+static SRWLOCK s_libLock = SRWLOCK_INIT;        // everything below until building starts; read-only after
+static std::vector<LibShader> s_lib;
+static std::unordered_map<std::string, int> s_libBy;
+static std::vector<std::pair<std::string, std::string>> s_libEarly;   // digest, key: asked for while the file was being read
+static std::unordered_set<UINT64> s_libRsOk;
+static std::unordered_set<std::string> s_libKeys;
+static std::vector<int> s_libJobs;
+static int s_libMatches = 0;
+static volatile LONG s_libNext, s_libBuilt, s_libHad, s_libFailed, s_libFailRun, s_libUsed, s_libLeft;
+static LONGLONG s_libT0;
+static const int LIB_THREADS = 4;
+
+// Two rules: 0 = FF7 Rebirth's engine (only what the shader uses), 1 = the standard 4.27 on binding tier 3, read in High
+// on Life's FD3D12QuantizedBoundShaderState::InitShaderRegisterCounts: 64 SRVs, 16 samplers and 16 UAVs, used or not.
+static const int LIB_RULES = 2;
+static int s_libRules = (1 << LIB_RULES) - 1;   // the ones every pipeline so far agrees with
+static bool LibRootSig(const UeCounts& c, int rule, const D3D12_ROOT_SIGNATURE_DESC1& like, std::vector<BYTE>& blob)
+{
+    if (c.cbs > 16) return false;                // the rest goes in a table of its own: not seen yet
+    const UINT samplers = rule == 1 ? 16 : c.samplers; const bool all = rule == 1;
+    typedef HRESULT (WINAPI* PFN_SER)(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC*, ID3DBlob**, ID3DBlob**);
+    static PFN_SER ser = (PFN_SER)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12SerializeVersionedRootSignature");
+    if (!ser) return false;
+    std::vector<D3D12_ROOT_PARAMETER1> par; D3D12_DESCRIPTOR_RANGE1 rg[3 + 32]; int nr = 0;
+    par.reserve(3 + 255 + 32);
+    auto table = [&](D3D12_DESCRIPTOR_RANGE_TYPE t, UINT n, UINT space, D3D12_DESCRIPTOR_RANGE_FLAGS fl)
+    {
+        rg[nr] = { t, n, 0, space, fl, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+        D3D12_ROOT_PARAMETER1 q = {}; q.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        q.DescriptorTable = { 1, &rg[nr++] }; q.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; par.push_back(q);
+    };
+    const D3D12_DESCRIPTOR_RANGE_FLAGS SRV = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+    if (c.srvs || all) table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 64, 0, SRV);
+    if (samplers) table(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, samplers, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE);
+    if (c.uavs || all) table(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 16, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+    for (UINT i = 0; i < c.cbs; ++i)
+    {
+        D3D12_ROOT_PARAMETER1 q = {}; q.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        q.Descriptor = { i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; q.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL; par.push_back(q);
+    }
+    for (UINT i = 0; i < c.nSpaces && i < 32; ++i) table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, c.spaces[i], SRV);
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC d = {}; d.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    d.Desc_1_1 = like; d.Desc_1_1.NumParameters = (UINT)par.size(); d.Desc_1_1.pParameters = par.data();
+    ID3DBlob* b = NULL; ID3DBlob* e = NULL;
+    HRESULT hr = ser(&d, &b, &e);
+    if (e) e->Release();
+    if (FAILED(hr) || !b) { if (b) b->Release(); return false; }
+    blob.assign((const BYTE*)b->GetBufferPointer(), (const BYTE*)b->GetBufferPointer() + b->GetBufferSize());
+    b->Release();
+    return true;
+}
+
+static DWORD WINAPI LibBuildWorker(LPVOID arg)
+{
+    const int me = (int)(INT_PTR)arg;
+    // like the game's own precompile threads: at the lowest priority nothing would get built next to them
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadDescription(GetCurrentThread(), L"Glidepath engine shaders");
+    while (!s_aheadStop && s_libState == LIB_BUILDING)
+    {
+        // a compile the frame may be waiting for goes first; without the game's own background compile running
+        // (a menu, or play) two threads are enough - every build takes the driver's memory lock
+        if (s_gameCompilingFg > 0 || (me >= 2 && s_gameCompiling == 0)) { if (s_libNext >= (LONG)s_libJobs.size()) break; Sleep(5); continue; }
+        LONG i = InterlockedIncrement(&s_libNext) - 1;
+        if (i >= (LONG)s_libJobs.size()) break;
+        const std::string& key = s_lib[s_libJobs[i]].key;
+        AcquireSRWLockShared(&s_lock);
+        bool have = s_held.count(key) != 0;
+        ReleaseSRWLockShared(&s_lock);
+        if (have) InterlockedIncrement(&s_libHad);
+        else
+        {
+            ID3D12PipelineState* pso = NULL; const char* why = "";
+            HRESULT hr = BuildFromKey(key, &pso, &why);
+            if (SUCCEEDED(hr) && pso) { Hold(key, pso, false); InterlockedIncrement(&s_libBuilt); InterlockedExchange(&s_libFailRun, 0); }
+            else
+            {
+                if (InterlockedIncrement(&s_libFailed) <= 3) PLOG("AHEAD LIBRARY: a pipeline couldn't be built (%s, 0x%08lX)", why, (unsigned long)hr);
+                if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+                    InterlockedIncrement(&s_libFailRun) >= 24)
+                {
+                    if (InterlockedExchange(&s_libState, LIB_OFF) != LIB_OFF)
+                        PLOG("AHEAD LIBRARY: stopped after %ld built (0x%08lX)", s_libBuilt, (unsigned long)hr);
+                    break;
+                }
+            }
+        }
+    }
+    if (InterlockedDecrement(&s_libLeft) == 0)
+    {
+        LARGE_INTEGER n; QueryPerformanceCounter(&n);
+        PLOG("AHEAD LIBRARY: done in %.1f s - %ld of the engine's compute pipelines built ahead, the game had %ld first, %ld failed",
+             (n.QuadPart - s_libT0) / (double)s_freq, s_libBuilt, s_libHad, s_libFailed);
+    }
+    return 0;
+}
+
+// One of the game's own compute pipelines against the rule. Caller holds s_libLock exclusively.
+static void LibCheckLocked(const std::string& dg, const std::string& key)
+{
+    if (s_libState != LIB_CHECKING) return;
+    auto it = s_libBy.find(dg);
+    if (it == s_libBy.end()) return;               // not one of the engine's: a material's, or a plugin's
+    size_t rsAt = 0, csAt = 0;
+    for (size_t q = 0; q + 8 <= key.size(); )
+    {
+        UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
+        if (len > key.size() - q - 8) return;
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE && len == 8) rsAt = q + 8;
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS && len == 20) csAt = q + 8;
+        q += 8 + len;
+    }
+    if (!rsAt || !csAt) return;
+    UINT64 h = *(const UINT64*)&key[rsAt];
+    std::vector<BYTE> blob, mine;
+    AcquireSRWLockShared(&s_lock);
+    auto rt = s_liveRsBytes.find(h);
+    if (rt != s_liveRsBytes.end()) blob = rt->second;
+    ReleaseSRWLockShared(&s_lock);
+    if (blob.empty()) return;                      // made before Glidepath saw it: nothing to compare
+    typedef HRESULT (WINAPI* PFN_DES)(LPCVOID, SIZE_T, REFIID, void**);
+    static PFN_DES des = (PFN_DES)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12CreateVersionedRootSignatureDeserializer");
+    ID3D12VersionedRootSignatureDeserializer* ds = NULL;
+    if (!des || FAILED(des(blob.data(), blob.size(), IID_PPV_ARGS(&ds))) || !ds) return;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* d = ds->GetUnconvertedRootSignatureDesc();
+    int fits = 0;
+    for (int r = 0; r < LIB_RULES; ++r)
+        if (d && d->Version == D3D_ROOT_SIGNATURE_VERSION_1_1 && LibRootSig(s_lib[it->second].counts, r, d->Desc_1_1, mine) && mine == blob) fits |= 1 << r;
+    s_libRules &= fits;
+    if (!s_libRules)
+    {
+        ds->Release();
+        InterlockedExchange(&s_libState, LIB_OFF);
+        PLOG("AHEAD LIBRARY: off - this game lays out its compute shaders differently (after %d that matched)", s_libMatches);
+        return;
+    }
+    ++s_libMatches; s_libRsOk.insert(h);
+    if (s_libMatches < 3 || s_libRsOk.size() < 2 || (s_libRules & (s_libRules - 1))) { ds->Release(); return; }
+    const int rule = s_libRules == 1 ? 0 : 1;
+
+    // proven: the same request with each shader and its root signature put in
+    std::unordered_map<std::string, UINT64> known;   // counts -> root signature
+    int bad = 0;
+    for (int i = 0; i < (int)s_lib.size(); ++i)
+    {
+        LibShader& l = s_lib[i];
+        std::string ck((const char*)&l.counts, sizeof(l.counts));
+        auto k = known.find(ck);
+        if (k == known.end())
+        {
+            UINT64 rh = 0;
+            if (LibRootSig(l.counts, rule, d->Desc_1_1, mine))
+            {
+                rh = Fnv(mine.data(), mine.size()) ^ (UINT64)mine.size();
+                AcquireSRWLockExclusive(&s_lock);
+                if (!s_liveRsBytes.count(rh)) s_liveRsBytes.emplace(rh, mine);
+                ReleaseSRWLockExclusive(&s_lock);
+            }
+            k = known.emplace(ck, rh).first;
+        }
+        if (!k->second) { ++bad; continue; }
+        l.key = key;
+        memcpy(&l.key[rsAt], &k->second, 8); memcpy(&l.key[csAt], l.dg.data(), 16); memcpy(&l.key[csAt + 16], &l.size, 4);
+        s_libKeys.insert(l.key); s_libJobs.push_back(i);
+    }
+    ds->Release();
+    s_libLeft = LIB_THREADS;
+    { LARGE_INTEGER n; QueryPerformanceCounter(&n); s_libT0 = n.QuadPart; }
+    InterlockedExchange(&s_libState, LIB_BUILDING);
+    PLOG("AHEAD LIBRARY: the layout rule gave the game's own root signature %d times out of %d - building %zu of the engine's compute pipelines (rule %d, %zu shapes, %d without one)",
+         s_libMatches, s_libMatches, s_libJobs.size(), rule, known.size(), bad);
+    for (int i = 0; i < LIB_THREADS; ++i)
+    {
+        HANDLE t = CreateThread(NULL, 0, LibBuildWorker, (LPVOID)(INT_PTR)i, 0, NULL);
+        if (t) CloseHandle(t); else InterlockedDecrement(&s_libLeft);
+    }
+}
+
+// Every compute pipeline the game asks for, until the rule is decided.
+static void LibNote(const std::string& dg, const std::string& key)
+{
+    LONG st = s_libState;
+    if (st != LIB_READING && st != LIB_CHECKING) return;
+    AcquireSRWLockExclusive(&s_libLock);
+    if (s_libState == LIB_READING) { if (s_libEarly.size() < 4096) s_libEarly.emplace_back(dg, key); }
+    else LibCheckLocked(dg, key);
+    ReleaseSRWLockExclusive(&s_libLock);
+}
+
+// ----------------------------------------------------------------------------
+// The engine's own graphics passes, from the same file ([Shaders] AheadLibraryGraphics) - GLIDEPATH 0.7.8
+// ----------------------------------------------------------------------------
+//  High on Life, first launch, 2026-12-12: the game builds its list of 10,000 pipelines at the title screen, but 41 of
+//  the 55 pipelines its frames then waited for were the engine's own full-screen passes (lights, shadows, reflections,
+//  post-processing) - 444 ms on the first frame of the world, 55 and 28 ms after it. The file has their vertex and pixel
+//  shaders, not the states they are drawn with. They aren't needed: once a vertex + pixel shader pair has been built, the
+//  NVIDIA driver makes the same pair with any other formats, blending or depth state in 0.02 ms (13 ms median, 100 ms
+//  longest without; after the same pixel shader with another vertex shader: 4 ms median - so the pair has to be right).
+//  Which pairs the engine uses isn't in the file either: every vertex shader whose outputs fit the pixel shader's inputs
+//  is a candidate - the ones from the same source file, the ones the game has been seen using and plain full-screen ones
+//  first. The pipelines made here are let go at once: it is the driver's cache that keeps the work. As with the compute
+//  ones, the root signature rule (the standard 4.2x one) must give the game's own three times first.
+struct GfxSig { std::string name; UINT32 idx, type, reg; BYTE mask; };
+struct GfxShader { std::string dg; UINT32 size = 0; UeCounts counts; std::vector<int> maps; std::vector<GfxSig> in, out; int attrs = 0; };
+static int s_gfxWant = 0;                                        // [Shaders] AheadLibraryGraphics
+static volatile LONG s_gfxState = LIB_OFF;
+static std::vector<GfxShader> s_gfxVs, s_gfxPs, s_gfxGs;         // filled by the reading thread, read-only once checking starts
+static std::unordered_map<std::string, int> s_gfxVsBy, s_gfxPsBy, s_gfxGsBy;
+static std::vector<std::vector<int>> s_gfxFits;                  // pixel shader -> vertex shaders that fit
+static SRWLOCK s_gfxLock = SRWLOCK_INIT;                         // everything below
+static std::vector<std::pair<std::string, std::string>> s_gfxEarly;   // two digests and the key, asked for while the file was being read
+static std::unordered_set<int> s_gfxVsUsed;                      // vertex shaders the game has asked for, with any pixel shader
+static std::unordered_set<UINT64> s_gfxRsOk;
+static std::deque<UINT64> s_gfxJobs;                             // (geometry shader + 1) << 32 | vertex shader << 16 | pixel shader
+static std::unordered_set<UINT64> s_gfxQueued, s_gfxDone;
+static std::unordered_map<UINT32, UINT64> s_gfxRs;               // constant buffers of the GS + 1, VS and PS, 8 bits each -> root signature
+static std::string s_gfxTemplate;                                // one of the game's own requests, for the parts that don't matter
+static std::vector<BYTE> s_gfxLike;                              // and its root signature (static samplers, flags)
+static int s_gfxMatches = 0;
+static volatile LONG s_gfxBuilt, s_gfxFailed, s_gfxFailRun, s_gfxAsked, s_gfxSlow, s_gfxTotal;
+static double s_gfxMs = 0, s_gfxMax = 0;
+static LONGLONG s_gfxT0;
+static const int GFX_PER_PS = 6;                                 // candidates built for each pixel shader before the game shows more
+
+static bool GfxReadSig(const std::vector<BYTE>& c, const char* tag, std::vector<GfxSig>& out)
+{
+    const size_t lead = tag[3] == '5' ? 4 : 0, step = 24 + lead;   // OSG5 (geometry shaders): the stream number in front
+    const size_t size = c.size(); UINT32 chunks; memcpy(&chunks, &c[28], 4);
+    for (UINT32 k = 0; k < chunks && 36 + (size_t)k * 4 <= size; ++k)
+    {
+        UINT32 off; memcpy(&off, &c[32 + (size_t)k * 4], 4);
+        if ((size_t)off + 16 > size || memcmp(&c[off], tag, 4) != 0) continue;
+        UINT32 len, n; memcpy(&len, &c[off + 4], 4); memcpy(&n, &c[off + 8], 4);
+        if ((size_t)off + 8 + len > size || n > 64 || 8 + (size_t)n * step > len) return false;
+        const BYTE* p = &c[off + 8];
+        for (UINT32 i = 0; i < n; ++i)
+        {
+            UINT32 e[6]; memcpy(e, p + 8 + (size_t)i * step + lead, 24);   // name, index, system value, type, register, masks
+            if (e[0] >= len || !memchr(p + e[0], 0, len - e[0])) return false;
+            out.push_back({ (const char*)p + e[0], e[1], e[3], e[4], (BYTE)(e[5] & 255) });
+        }
+        return true;
+    }
+    return false;                                                 // shader model 6 stores them differently: not covered
+}
+
+static void GfxAdd(UeShader& u, int stage)                        // the reading thread
+{
+    GfxShader g; char dg[16]; Digest(u.code.data(), u.code.size(), dg);
+    g.dg.assign(dg, 16); g.size = (UINT32)u.code.size(); g.counts = u.counts; g.maps = u.maps;
+    auto& by = stage == 1 ? s_gfxVsBy : stage == 2 ? s_gfxGsBy : s_gfxPsBy; auto& list = stage == 1 ? s_gfxVs : stage == 2 ? s_gfxGs : s_gfxPs;
+    auto f = by.find(g.dg);
+    if (f != by.end()) { auto& m = list[f->second].maps; m.insert(m.end(), g.maps.begin(), g.maps.end()); return; }
+    if (g.counts.cbs > 16 || g.counts.nSpaces || list.size() >= 65535) return;
+    if (!GfxReadSig(u.code, "ISGN", g.in) || !GfxReadSig(u.code, stage == 2 ? "OSG5" : "OSGN", g.out)) return;
+    for (auto& s : g.in) if (_strnicmp(s.name.c_str(), "SV_", 3) != 0) ++g.attrs;
+    by.emplace(g.dg, (int)list.size());
+    AcquireSRWLockExclusive(&s_aheadLock);
+    s_aheadShader.emplace(g.dg, std::move(u.code));               // where BuildFromKey looks; kept for the session
+    ReleaseSRWLockExclusive(&s_aheadLock);
+    list.push_back(std::move(g));
+}
+
+static bool GfxFits(const GfxShader& v, const GfxShader& p)
+{
+    static const char* own[] = { "SV_IsFrontFace", "SV_SampleIndex", "SV_PrimitiveID", "SV_Coverage" };   // not from the vertex shader
+    for (auto& i : p.in)
+    {
+        bool skip = false;
+        for (auto* o : own) if (!_stricmp(i.name.c_str(), o)) skip = true;
+        if (skip) continue;
+        bool hit = false;
+        for (auto& o : v.out)
+            if (o.idx == i.idx && !_stricmp(o.name.c_str(), i.name.c_str()))
+            { hit = o.reg == i.reg && o.type == i.type && !(i.mask & ~o.mask); break; }
+        if (!hit) return false;
+    }
+    return true;
+}
+
+// The layout the engine makes for a vertex + pixel shader (FD3D12RootSignatureDesc, binding tier 3); gsCbs < 0: no geometry shader
+static bool GfxRootSig(int gsCbs, UINT vsCbs, UINT psCbs, const D3D12_ROOT_SIGNATURE_DESC1& like, std::vector<BYTE>& blob)
+{
+    typedef HRESULT (WINAPI* PFN_SER)(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC*, ID3DBlob**, ID3DBlob**);
+    static PFN_SER ser = (PFN_SER)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12SerializeVersionedRootSignature");
+    if (!ser || vsCbs > 16 || psCbs > 16 || gsCbs > 16) return false;
+    D3D12_ROOT_PARAMETER1 par[7 + 48] = {}; D3D12_DESCRIPTOR_RANGE1 rg[7] = {}; UINT n = 0;
+    auto table = [&](D3D12_DESCRIPTOR_RANGE_TYPE t, UINT count, D3D12_DESCRIPTOR_RANGE_FLAGS fl, D3D12_SHADER_VISIBILITY vis)
+    {
+        rg[n] = { t, count, 0, 0, fl, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+        par[n].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; par[n].DescriptorTable = { 1, &rg[n] }; par[n].ShaderVisibility = vis; ++n;
+    };
+    const D3D12_DESCRIPTOR_RANGE_FLAGS VOL = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE,
+                                       SRV = VOL | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+                                       UAV = VOL | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+    const D3D12_SHADER_VISIBILITY PS = D3D12_SHADER_VISIBILITY_PIXEL, VS = D3D12_SHADER_VISIBILITY_VERTEX;
+    table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 64, SRV, PS);
+    table(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, VOL, PS);
+    table(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 16, UAV, PS);
+    table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 64, SRV, VS);
+    table(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, VOL, VS);
+    if (gsCbs >= 0)
+    {
+        table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 64, SRV, D3D12_SHADER_VISIBILITY_GEOMETRY);
+        table(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, VOL, D3D12_SHADER_VISIBILITY_GEOMETRY);
+    }
+    auto cbvs = [&](UINT count, D3D12_SHADER_VISIBILITY vis)
+    {
+        for (UINT i = 0; i < count; ++i, ++n)
+        { par[n].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; par[n].Descriptor = { i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; par[n].ShaderVisibility = vis; }
+    };
+    cbvs(psCbs, PS); cbvs(vsCbs, VS);
+    if (gsCbs > 0) cbvs((UINT)gsCbs, D3D12_SHADER_VISIBILITY_GEOMETRY);
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC d = {}; d.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    d.Desc_1_1 = like; d.Desc_1_1.NumParameters = n; d.Desc_1_1.pParameters = par;
+    if (gsCbs >= 0) d.Desc_1_1.Flags &= ~D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS;
+    ID3DBlob* b = NULL; ID3DBlob* e = NULL;
+    HRESULT hr = ser(&d, &b, &e);
+    if (e) e->Release();
+    if (FAILED(hr) || !b) { if (b) b->Release(); return false; }
+    blob.assign((const BYTE*)b->GetBufferPointer(), (const BYTE*)b->GetBufferPointer() + b->GetBufferSize());
+    b->Release();
+    return true;
+}
+
+struct GfxRsDesc   // a root signature's description, alive as long as this is
+{
+    ID3D12VersionedRootSignatureDeserializer* ds = NULL; const D3D12_ROOT_SIGNATURE_DESC1* d = NULL;
+    GfxRsDesc(const std::vector<BYTE>& blob)
+    {
+        typedef HRESULT (WINAPI* PFN_DES)(LPCVOID, SIZE_T, REFIID, void**);
+        static PFN_DES des = (PFN_DES)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12CreateVersionedRootSignatureDeserializer");
+        if (!des || blob.empty() || FAILED(des(blob.data(), blob.size(), IID_PPV_ARGS(&ds))) || !ds) return;
+        const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* v = ds->GetUnconvertedRootSignatureDesc();
+        if (v && v->Version == D3D_ROOT_SIGNATURE_VERSION_1_1) d = &v->Desc_1_1;
+    }
+    ~GfxRsDesc() { if (ds) ds->Release(); }
+};
+
+// The pair as a request: the game's own one with the shaders, their root signature and plain states put in
+static bool GfxKey(UINT64 job, std::string& key)
+{
+    const GfxShader& v = s_gfxVs[(job >> 16) & 0xFFFF]; const GfxShader& p = s_gfxPs[job & 0xFFFF];
+    const GfxShader* g = job >> 32 ? &s_gfxGs[(size_t)(job >> 32) - 1] : NULL;
+    const int gsCbs = g ? (int)g->counts.cbs : -1;
+    UINT64 rs = 0; bool gsIn = false;
+    const UINT32 rk = (UINT32)(gsCbs + 1) << 16 | (UINT32)v.counts.cbs << 8 | p.counts.cbs;
+    AcquireSRWLockExclusive(&s_gfxLock);
+    auto it = s_gfxRs.find(rk);
+    if (it == s_gfxRs.end())
+    {
+        GfxRsDesc like(s_gfxLike); std::vector<BYTE> blob;
+        if (like.d && GfxRootSig(gsCbs, v.counts.cbs, p.counts.cbs, *like.d, blob))
+        {
+            rs = Fnv(blob.data(), blob.size()) ^ (UINT64)blob.size();
+            AcquireSRWLockExclusive(&s_lock);
+            if (!s_liveRsBytes.count(rs)) s_liveRsBytes.emplace(rs, blob);
+            ReleaseSRWLockExclusive(&s_lock);
+        }
+        s_gfxRs.emplace(rk, rs);
+    }
+    else rs = it->second;
+    ReleaseSRWLockExclusive(&s_gfxLock);
+    if (!rs) return false;
+    key.clear();
+    const std::string& t = s_gfxTemplate;
+    for (size_t q = 0; q + 8 <= t.size(); )
+    {
+        UINT type = *(const UINT*)&t[q]; UINT32 len = *(const UINT32*)&t[q + 4];
+        std::string pay = t.substr(q + 8, len); q += 8 + (size_t)len;
+        switch (type)
+        {
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: pay.clear(); Put64(pay, rs); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: pay = v.dg; Put32(pay, v.size); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS: pay = p.dg; Put32(pay, p.size); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: if (g) { pay = g->dg; Put32(pay, g->size); gsIn = true; } break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT:
+        {
+            pay.clear(); Put32(pay, (UINT32)v.attrs); UINT32 at = 0;
+            for (auto& e : v.in)
+            {
+                if (_strnicmp(e.name.c_str(), "SV_", 3) == 0) continue;
+                Put32(pay, (UINT32)e.name.size()); pay += e.name; Put32(pay, e.idx);
+                Put32(pay, e.type == 1 ? DXGI_FORMAT_R32G32B32A32_UINT : e.type == 2 ? DXGI_FORMAT_R32G32B32A32_SINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
+                Put32(pay, 0); Put32(pay, at); Put32(pay, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA); Put32(pay, 0); at += 16;
+            }
+            break;
+        }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND:
+        {
+            D3D12_BLEND_DESC bd; memset(&bd, 0, sizeof(bd));
+            for (auto& r : bd.RenderTarget)
+            {
+                r.SrcBlend = r.SrcBlendAlpha = D3D12_BLEND_ONE; r.DestBlend = r.DestBlendAlpha = D3D12_BLEND_ZERO;
+                r.BlendOp = r.BlendOpAlpha = D3D12_BLEND_OP_ADD; r.LogicOp = D3D12_LOGIC_OP_NOOP; r.RenderTargetWriteMask = 15;
+            }
+            pay.assign((const char*)&bd, sizeof(bd)); break;
+        }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1:
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2:
+            if (pay.size() < 16) return false;
+            memset(&pay[0], 0, 8); *(UINT*)&pay[8] = D3D12_COMPARISON_FUNC_ALWAYS; memset(&pay[12], 0, 4);   // test, write and stencil off
+            if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1 && pay.size() >= sizeof(D3D12_DEPTH_STENCIL_DESC1))
+                memset(&pay[offsetof(D3D12_DEPTH_STENCIL_DESC1, DepthBoundsTestEnable)], 0, 4);
+            if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2 && pay.size() >= sizeof(D3D12_DEPTH_STENCIL_DESC2))
+                memset(&pay[offsetof(D3D12_DEPTH_STENCIL_DESC2, DepthBoundsTestEnable)], 0, 4);
+            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: pay.assign(pay.size(), '\0'); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: { DXGI_SAMPLE_DESC sd = { 1, 0 }; pay.assign((const char*)&sd, sizeof(sd)); break; }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: { UINT tri = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; pay.assign((const char*)&tri, 4); break; }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS:
+        {
+            D3D12_RT_FORMAT_ARRAY rf; memset(&rf, 0, sizeof(rf));
+            for (auto& o : p.out)
+                if (!_stricmp(o.name.c_str(), "SV_Target") && o.idx < 8)
+                {
+                    rf.RTFormats[o.idx] = o.type == 1 ? DXGI_FORMAT_R32G32B32A32_UINT : o.type == 2 ? DXGI_FORMAT_R32G32B32A32_SINT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+                    if (o.idx + 1 > rf.NumRenderTargets) rf.NumRenderTargets = o.idx + 1;
+                }
+            pay.assign((const char*)&rf, sizeof(rf)); break;
+        }
+        }
+        Put32(key, type); Put32(key, (UINT32)pay.size()); key += pay;
+    }
+    if (g && !gsIn) { Put32(key, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS); Put32(key, 20); key += g->dg; Put32(key, g->size); }
+    return true;
+}
+
+static DWORD WINAPI GfxWorker(LPVOID arg)
+{
+    const int me = (int)(INT_PTR)arg;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadDescription(GetCurrentThread(), L"Glidepath engine shaders");
+    int idle = 0; bool told = false;
+    while (!s_aheadStop && s_gfxState == LIB_BUILDING)
+    {
+        // as for the compute ones: what a frame may be waiting for goes first, and two threads are enough next to a menu
+        if (s_gameCompilingFg > 0 || (me >= 2 && s_gameCompiling == 0)) { Sleep(5); if (me >= 2 && ++idle > 24000) break; continue; }
+        UINT64 job = 0; bool have = false;
+        AcquireSRWLockExclusive(&s_gfxLock);
+        if (!s_gfxJobs.empty()) { job = s_gfxJobs.front(); s_gfxJobs.pop_front(); have = true; }
+        ReleaseSRWLockExclusive(&s_gfxLock);
+        if (!have)
+        {
+            if (me == 0 && !told)
+            {
+                told = true;
+                LARGE_INTEGER n; QueryPerformanceCounter(&n);
+                PLOG("AHEAD GRAPHICS: list done %.1f s after it started - %ld shader pairs built ahead, %ld failed", (n.QuadPart - s_gfxT0) / (double)s_freq, s_gfxBuilt, s_gfxFailed);
+            }
+            Sleep(100); continue;                                // the game may still show a vertex shader not seen before
+        }
+        idle = 0;
+        std::string key; const char* why = "layout"; HRESULT hr = E_FAIL; ID3D12PipelineState* pso = NULL;
+        if (GfxKey(job, key)) hr = BuildFromKey(key, &pso, &why);
+        if (SUCCEEDED(hr) && pso)
+        {
+            pso->Release();
+            AcquireSRWLockExclusive(&s_gfxLock); s_gfxDone.insert(job); ReleaseSRWLockExclusive(&s_gfxLock);
+            InterlockedIncrement(&s_gfxBuilt); InterlockedExchange(&s_gfxFailRun, 0);
+        }
+        else
+        {
+            if (InterlockedIncrement(&s_gfxFailed) <= 3) PLOG("AHEAD GRAPHICS: a pair couldn't be built (%s, 0x%08lX)", why, (unsigned long)hr);
+            if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+                InterlockedIncrement(&s_gfxFailRun) >= 24)
+            {
+                if (InterlockedExchange(&s_gfxState, LIB_OFF) != LIB_OFF)
+                    PLOG("AHEAD GRAPHICS: stopped after %ld built (0x%08lX)", s_gfxBuilt, (unsigned long)hr);
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+// Every pixel shader a vertex shader fits, in front of the rest: the game has just been seen using it. Lock held.
+static void GfxQueueVs(int v)
+{
+    int n = 0;
+    for (int p = (int)s_gfxPs.size() - 1; p >= 0; --p)
+    {
+        bool fits = false;
+        for (int f : s_gfxFits[p]) if (f == v) { fits = true; break; }
+        UINT64 job = (UINT64)v << 16 | (UINT64)p;
+        if (fits && s_gfxQueued.insert(job).second) { s_gfxJobs.push_front(job); ++n; }
+    }
+    InterlockedAdd(&s_gfxTotal, n);
+}
+
+static void GfxStartLocked()
+{
+    struct Cand { int rank; UINT64 job; };
+    std::vector<Cand> all; all.reserve(s_gfxPs.size() * GFX_PER_PS);
+    int none = 0;
+    for (int p = 0; p < (int)s_gfxPs.size(); ++p)
+    {
+        const GfxShader& P = s_gfxPs[p]; std::vector<std::pair<double, int>> c;
+        for (int v : s_gfxFits[p])
+        {
+            const GfxShader& V = s_gfxVs[v]; bool same = s_gfxVsUsed.count(v) != 0;
+            for (int a : V.maps) for (int b : P.maps) same |= a == b;
+            // a full-screen pass has a position and a texture coordinate per corner, or only a position
+            c.push_back({ (same ? 0 : 1000) + 100 * fabs(V.attrs - 1.6) + 10 * (double)V.in.size() + (double)V.out.size(), v });
+        }
+        // passes drawn into a volume's slices (volumetric fog, translucency lighting): a geometry shader picks the slice.
+        // The pixel shaders no vertex shader fits, and the ones from the same source file as a geometry shader
+        std::vector<std::pair<double, UINT64>> gc;
+        for (size_t g = 0; g < s_gfxGs.size(); ++g)
+        {
+            const GfxShader& G = s_gfxGs[g]; bool same = false;
+            for (int a : G.maps) for (int b : P.maps) same |= a == b;
+            if ((!same && !c.empty()) || !GfxFits(G, P)) continue;
+            for (size_t v = 0; v < s_gfxVs.size(); ++v)
+            {
+                const GfxShader& V = s_gfxVs[v]; bool near_ = s_gfxVsUsed.count((int)v) != 0;
+                if (!GfxFits(V, G)) continue;
+                for (int a : V.maps) for (int b : G.maps) near_ |= a == b;
+                for (int a : V.maps) for (int b : P.maps) near_ |= a == b;
+                gc.push_back({ (near_ ? 0 : 1000) + (same ? 0 : 500) + 10 * fabs((double)V.out.size() - (double)G.in.size()), (UINT64)(g + 1) << 32 | (UINT64)v << 16 | (UINT64)p });
+            }
+        }
+        std::sort(gc.begin(), gc.end());
+        for (int i = 0; i < (int)gc.size() && i < GFX_PER_PS; ++i) all.push_back({ i, gc[i].second });
+        if (c.empty()) { if (gc.empty()) ++none; continue; }
+        std::sort(c.begin(), c.end());
+        for (int i = 0; i < (int)c.size() && i < GFX_PER_PS; ++i) all.push_back({ i, (UINT64)c[i].second << 16 | (UINT64)p });
+    }
+    std::stable_sort(all.begin(), all.end(), [](const Cand& a, const Cand& b) { return a.rank < b.rank; });
+    // each pixel shader's best candidate, then everything the vertex shaders already in use fit, then the rest
+    auto add = [](UINT64 job) { if (s_gfxQueued.insert(job).second) { s_gfxJobs.push_back(job); InterlockedIncrement(&s_gfxTotal); } };
+    size_t i = 0;
+    for (; i < all.size() && all[i].rank == 0; ++i) add(all[i].job);
+    for (int p = 0; p < (int)s_gfxPs.size(); ++p) for (int v : s_gfxFits[p]) if (s_gfxVsUsed.count(v)) add((UINT64)v << 16 | (UINT64)p);
+    for (; i < all.size(); ++i) add(all[i].job);
+    LARGE_INTEGER n; QueryPerformanceCounter(&n); s_gfxT0 = n.QuadPart;
+    InterlockedExchange(&s_gfxState, LIB_BUILDING);
+    PLOG("AHEAD GRAPHICS: the layout rule gave the game's own root signature %d times out of %d - building %zu pairs (%zu vertex, %zu pixel, %zu geometry shaders, %d pixel shaders without a partner, %zu vertex shaders seen in use)",
+         s_gfxMatches, s_gfxMatches, s_gfxJobs.size(), s_gfxVs.size(), s_gfxPs.size(), s_gfxGs.size(), none, s_gfxVsUsed.size());
+    for (int t = 0; t < LIB_THREADS; ++t)
+    {
+        HANDLE h = CreateThread(NULL, 0, GfxWorker, (LPVOID)(INT_PTR)t, 0, NULL);
+        if (h) CloseHandle(h);
+    }
+}
+
+// One of the game's own graphics pipelines. Lock held.
+static void GfxSeenLocked(const std::string& a, const std::string& b, const std::string& key)
+{
+    auto v = s_gfxVsBy.find(a); const std::string* other = &b;
+    if (v == s_gfxVsBy.end()) { v = s_gfxVsBy.find(b); other = &a; }
+    if (v == s_gfxVsBy.end()) return;
+    if (s_gfxVsUsed.insert(v->second).second && s_gfxState == LIB_BUILDING) GfxQueueVs(v->second);
+    if (s_gfxState != LIB_CHECKING) return;
+    auto p = s_gfxPsBy.find(*other);
+    if (p == s_gfxPsBy.end()) return;
+    UINT64 h = 0; int parts = 0;
+    for (size_t q = 0; q + 8 <= key.size(); )
+    {
+        UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
+        if (len > key.size() - q - 8) return;
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE && len == 8) h = *(const UINT64*)&key[q + 8];
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS ||
+            type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS || type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS ||
+            type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) ++parts;
+        q += 8 + (size_t)len;
+    }
+    if (!h || parts != 5) return;
+    std::vector<BYTE> blob, mine;
+    AcquireSRWLockShared(&s_lock);
+    auto rt = s_liveRsBytes.find(h);
+    if (rt != s_liveRsBytes.end()) blob = rt->second;
+    ReleaseSRWLockShared(&s_lock);
+    if (blob.empty()) return;                                    // made before Glidepath saw it: nothing to compare
+    GfxRsDesc d(blob);
+    if (!d.d || !GfxRootSig(-1, s_gfxVs[v->second].counts.cbs, s_gfxPs[p->second].counts.cbs, *d.d, mine) || mine != blob)
+    {
+        InterlockedExchange(&s_gfxState, LIB_OFF);
+        PLOG("AHEAD GRAPHICS: off - this game lays out its graphics shaders differently (after %d that matched)", s_gfxMatches);
+        return;
+    }
+    ++s_gfxMatches; s_gfxRsOk.insert(h);
+    if (s_gfxMatches < 3 || s_gfxRsOk.size() < 2) return;
+    s_gfxTemplate = key; s_gfxLike = blob;
+    GfxStartLocked();
+}
+
+// Every vertex + pixel (+ geometry) pipeline the game asks for. True when this pair has been built ahead: the driver has it ready,
+// so it is made the normal way at once instead of standing in for it.
+static bool GfxNote(const std::vector<ShaderRef>& sh, const std::string& key)
+{
+    LONG st = s_gfxState;
+    if (sh.size() == 3)
+    {
+        if (st != LIB_BUILDING) return false;
+        int v = -1, p = -1, g = -1;
+        for (auto& s : sh)
+        {
+            auto x = s_gfxVsBy.find(s.digest); if (x != s_gfxVsBy.end()) { v = x->second; continue; }
+            x = s_gfxPsBy.find(s.digest); if (x != s_gfxPsBy.end()) { p = x->second; continue; }
+            x = s_gfxGsBy.find(s.digest); if (x != s_gfxGsBy.end()) g = x->second;
+        }
+        if (v < 0 || p < 0 || g < 0) return false;
+        AcquireSRWLockExclusive(&s_gfxLock);
+        bool made = s_gfxDone.count((UINT64)(g + 1) << 32 | (UINT64)v << 16 | (UINT64)p) != 0;
+        ReleaseSRWLockExclusive(&s_gfxLock);
+        return made;
+    }
+    if (sh.size() != 2) return false;
+    const std::string &a = sh[0].digest, &b = sh[1].digest;
+    if (st == LIB_READING)
+    {
+        AcquireSRWLockExclusive(&s_gfxLock);
+        if (s_gfxState == LIB_READING) { if (s_gfxEarly.size() < 20000) s_gfxEarly.emplace_back(a + b, key); }
+        else if (s_gfxState != LIB_OFF) GfxSeenLocked(a, b, key);
+        ReleaseSRWLockExclusive(&s_gfxLock);
+        return false;
+    }
+    if (st != LIB_CHECKING && st != LIB_BUILDING) return false;
+    // these maps don't change any more: most of a game's pipelines are its materials' and stop here
+    auto v = s_gfxVsBy.find(a); auto p = s_gfxPsBy.find(b);
+    if (v == s_gfxVsBy.end()) { v = s_gfxVsBy.find(b); p = s_gfxPsBy.find(a); }
+    if (v == s_gfxVsBy.end()) return false;
+    bool done = false;
+    AcquireSRWLockExclusive(&s_gfxLock);
+    GfxSeenLocked(a, b, key);
+    if (p != s_gfxPsBy.end()) done = s_gfxDone.count((UINT64)v->second << 16 | (UINT64)p->second) != 0;
+    ReleaseSRWLockExclusive(&s_gfxLock);
+    // a driver that doesn't reuse the work (never seen on NVIDIA): back to stand-ins
+    return done && !(s_gfxSlow >= 3 && s_gfxSlow * 3 > s_gfxAsked);
+}
+
+static void GfxServed(double ms)
+{
+    AcquireSRWLockExclusive(&s_gfxLock);
+    LONG n = ++s_gfxAsked;
+    s_gfxMs += ms; if (ms > s_gfxMax) s_gfxMax = ms;
+    if (ms > 8) ++s_gfxSlow;
+    ReleaseSRWLockExclusive(&s_gfxLock);
+    if (n <= 100) PLOG("AHEAD GRAPHICS: the game asked for a pair built ahead (%ld so far), made in %.2f ms", n, ms);
+}
+
+static void GfxRead()                                            // the reading thread, once everything is in
+{
+    if (!s_gfxWant) return;
+    std::vector<std::vector<int>> fit(s_gfxPs.size()); size_t fits = 0;
+    for (size_t p = 0; p < s_gfxPs.size(); ++p)
+        for (size_t v = 0; v < s_gfxVs.size(); ++v) if (GfxFits(s_gfxVs[v], s_gfxPs[p])) { fit[p].push_back((int)v); ++fits; }
+    const bool any = fits != 0;
+    PLOG("AHEAD GRAPHICS: %zu vertex and %zu pixel shaders of the engine's own passes read, %zu pairs fit%s", s_gfxVs.size(), s_gfxPs.size(), fits, any ? "" : " - off");
+    AcquireSRWLockExclusive(&s_gfxLock);
+    s_gfxFits.swap(fit);
+    InterlockedExchange(&s_gfxState, any ? LIB_CHECKING : LIB_OFF);
+    if (any) for (auto& e : s_gfxEarly) GfxSeenLocked(e.first.substr(0, 16), e.first.substr(16), e.second);
+    s_gfxEarly.clear(); s_gfxEarly.shrink_to_fit();
+    ReleaseSRWLockExclusive(&s_gfxLock);
+}
+
+static void GfxStatus()
+{
+    if (!s_gfxBuilt) return;
+    PLOG("AHEAD GRAPHICS: %ld of %ld pairs built ahead, %ld failed | the game asked for %ld of them: %.1f ms in all, longest %.2f ms",
+         s_gfxBuilt, s_gfxTotal, s_gfxFailed, s_gfxAsked, s_gfxMs, s_gfxMax);
+}
+
+static DWORD WINAPI LibReadThread(LPVOID)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadDescription(GetCurrentThread(), L"Glidepath engine shaders");
+    LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+    std::vector<UeShader> v; std::string where, why;
+    if (!UeGlobalShaders(s_libPaks, v, where, why))
+    {
+        InterlockedExchange(&s_libState, LIB_OFF);
+        InterlockedExchange(&s_gfxState, LIB_OFF);
+        PLOG("AHEAD LIBRARY: off - %s", why.c_str());
+        return 0;
+    }
+    std::vector<LibShader> lib; std::unordered_map<std::string, int> by; size_t bytes = 0;
+    for (auto& u : v)
+    {
+        int cbs = 0;
+        if (u.counts.vendor) continue;             // built through the vendor's own library: the plain pipeline isn't the same one
+        if (u.code.size() < 32) continue;
+        const int stage = ShaderStageAndCbs(u.code.data(), u.code.size(), &cbs);
+        if ((stage != 5 && !(s_gfxWant && (stage == 0 || stage == 1 || stage == 2))) || !DxbcChecksumOk(u.code.data(), u.code.size())) continue;
+        if (stage != 5) { GfxAdd(u, stage); continue; }
+        LibShader l; char dg[16]; Digest(u.code.data(), u.code.size(), dg);
+        l.dg.assign(dg, 16); l.size = (UINT32)u.code.size(); l.counts = u.counts;
+        if (!by.emplace(l.dg, (int)lib.size()).second) continue;
+        bytes += u.code.size();
+        AcquireSRWLockExclusive(&s_aheadLock);
+        s_aheadShader.emplace(l.dg, std::move(u.code));      // where BuildFromKey looks; kept for the session
+        ReleaseSRWLockExclusive(&s_aheadLock);
+        lib.push_back(std::move(l));
+    }
+    QueryPerformanceCounter(&b);
+    PLOG("AHEAD LIBRARY: %zu of the engine's compute shaders (%.0f MB) read from %s in %.1f s", lib.size(), bytes / 1048576.0, where.c_str(), (b.QuadPart - a.QuadPart) / (double)s_freq);
+    AcquireSRWLockExclusive(&s_libLock);
+    s_lib.swap(lib); s_libBy.swap(by);
+    InterlockedExchange(&s_libState, s_lib.empty() ? LIB_OFF : LIB_CHECKING);
+    for (auto& e : s_libEarly) LibCheckLocked(e.first, e.second);
+    s_libEarly.clear(); s_libEarly.shrink_to_fit();
+    ReleaseSRWLockExclusive(&s_libLock);
+    GfxRead();
+    return 0;
+}
+
+static void LibInit(const char* ini)
+{
+    s_libWant = GetPrivateProfileIntA("Shaders", "AheadLibrary", 0, ini) ? 1 : 0;
+    if (!s_libWant || !s_cfg.hold) return;
+    s_gfxWant = GetPrivateProfileIntA("Shaders", "AheadLibraryGraphics", 0, ini) ? 1 : 0;
+    // <Project>\Binaries\Win64\game.exe -> <Project>\Content\Paks
+    DWORD n = GetModuleFileNameW(NULL, s_libPaks, MAX_PATH);
+    for (int up = 0; up < 3 && n; ++up) { wchar_t* sl = wcsrchr(s_libPaks, L'\\'); if (!sl) { n = 0; break; } *sl = 0; }
+    if (!n || n >= MAX_PATH || wcscat_s(s_libPaks, L"\\Content\\Paks") != 0 || GetFileAttributesW(s_libPaks) == INVALID_FILE_ATTRIBUTES)
+    { PLOG("AHEAD LIBRARY: off - no Content\\Paks folder next to this game"); return; }
+    InterlockedExchange(&s_libState, LIB_READING);
+    if (s_gfxWant) InterlockedExchange(&s_gfxState, LIB_READING);
+    HANDLE t = CreateThread(NULL, 0, LibReadThread, NULL, 0, NULL);
+    if (t) CloseHandle(t); else { InterlockedExchange(&s_libState, LIB_OFF); InterlockedExchange(&s_gfxState, LIB_OFF); }
+}
+
+static void LibServed(const std::string& key)
+{
+    if (s_libState != LIB_BUILDING) return;        // the key list doesn't change any more
+    if (!s_libKeys.count(key)) return;
+    LONG n = InterlockedIncrement(&s_libUsed);
+    if (n <= 100) PLOG("AHEAD LIBRARY: the game asked for one built ahead (%ld so far)", n);
+}
+
 static void AheadStatus()
 {
+    GfxStatus();
+    if (s_libBuilt) PLOG("AHEAD LIBRARY: %ld of %zu built ahead, the game had %ld first, %ld failed | the game asked for %ld", s_libBuilt, s_libJobs.size(), s_libHad, s_libFailed, s_libUsed);
     if (!s_ahead) return;
     if (s_aheadLiveOnly)
     {
@@ -3608,6 +4396,7 @@ static void AheadLearnCompute(const std::string& key, const BYTE* cs, size_t csL
 
 static void AheadInit(const char* ini, const char* dir)
 {
+    LibInit(ini);
     s_ahead = GetPrivateProfileIntA("Shaders", "Ahead", 0, ini) ? 1 : 0;
     s_aheadWant = s_ahead;
     s_aheadCompute = GetPrivateProfileIntA("Shaders", "AheadCompute", 1, ini) ? 1 : 0;
@@ -3724,6 +4513,81 @@ void PsoLiveRootSigs(std::vector<UINT64>& out)
 }
 // GLIDEPATH 0.7.4: a shader container's own checksum holds (rtpso.cpp's recipe finds code in memory)
 bool PsoDxbcOk(const BYTE* code, size_t size) { return DxbcChecksumOk(code, size); }
+// GLIDEPATH 0.7.7: keyprobe.cpp ([Diagnostics] CacheKeyLog) - the root signature a pipeline request names, and the
+// hash Glidepath tagged it with when it was made (PsoCreateRootSignature)
+ID3D12RootSignature* PsoStreamRootSig(const D3D12_PIPELINE_STATE_STREAM_DESC* d)
+{
+    if (!d || !d->pPipelineStateSubobjectStream || !d->SizeInBytes) return NULL;
+    const BYTE* p = (const BYTE*)d->pPipelineStateSubobjectStream;
+    const BYTE* end = p + d->SizeInBytes;
+    while (end - p >= (ptrdiff_t)sizeof(UINT))
+    {
+        SubInfo si;
+        if (!Info(*(const UINT*)p, si) || (size_t)(end - p) < si.off + si.innerSize) return NULL;
+        if (si.kind == K_ROOTSIG) return *(ID3D12RootSignature* const*)(p + si.off);
+        p += si.size;
+    }
+    return NULL;
+}
+void PsoShaderDigest(const void* code, size_t n, char out[16]) { Digest(code, n, out); }
+// the shaders a pipeline request names (keyprobe.cpp byte check)
+int PsoStreamShaders(const D3D12_PIPELINE_STATE_STREAM_DESC* d, D3D12_SHADER_BYTECODE* out, int max)
+{
+    if (!d || !d->pPipelineStateSubobjectStream || !d->SizeInBytes) return 0;
+    const BYTE* p = (const BYTE*)d->pPipelineStateSubobjectStream;
+    const BYTE* end = p + d->SizeInBytes;
+    int n = 0;
+    while (end - p >= (ptrdiff_t)sizeof(UINT) && n < max)
+    {
+        SubInfo si;
+        if (!Info(*(const UINT*)p, si) || (size_t)(end - p) < si.off + si.innerSize) break;
+        if (si.kind == K_SHADER) memcpy(&out[n++], p + si.off, sizeof(D3D12_SHADER_BYTECODE));
+        p += si.size;
+    }
+    return n;
+}
+// GLIDEPATH 0.7.8: [Diagnostics] CacheKeyLog salt test - Glidepath's rebuild of the game's stream from its key
+// (what the preload and the warm-up build), with the root signature swapped for `rs`
+HRESULT PsoRebuildWithRoot(const D3D12_PIPELINE_STATE_STREAM_DESC* game, ID3D12RootSignature* rs, std::string* built,
+                           int* shadersFromGame, ID3D12PipelineState** out, const char** why)
+{
+    std::string key; std::vector<ShaderRef> sh; *why = "no key";
+    if (!s_oCPS || !s_dev || !MakeKey(game, key, &sh)) return E_FAIL;
+    t_rsOverride = rs; t_capture = built; t_gameShaders = &sh; t_fromGame = 0;
+    HRESULT hr = BuildFromKey(key, out, why);
+    if (shadersFromGame) *shadersFromGame = t_fromGame;
+    t_rsOverride = NULL; t_capture = NULL; t_gameShaders = NULL;
+    return hr;
+}
+PFN_CPS PsoOrigCPS() { return s_oCPS; }
+// [Diagnostics] CacheKeyLog real-call test: did the last PsoCreateStream on this thread hand the game's own call to the
+// driver (not served from the hold or a stand-in)? Cleared by reading.
+bool PsoTakeWentToDriver() { bool v = t_wentToDriver; t_wentToDriver = false; return v; }
+ID3D12RootSignature* PsoRootSigObject(UINT64 h) { return RootSigFor(h); }
+PFN_CRS PsoOrigCRS() { return s_oCRS; }
+ID3D12Device* PsoMainDevice() { return s_dev; }
+// the subobjects of a stream in order: type, where the inner value starts, its size, 1 = root signature, 2 = shader,
+// 3 = cached blob, 0 = other; -1 if the stream can't be read
+int PsoStreamWalk(const D3D12_PIPELINE_STATE_STREAM_DESC* d, UINT* type, size_t* off, size_t* size, int* kind, int max)
+{
+    if (!d || !d->pPipelineStateSubobjectStream) return -1;
+    const BYTE* b = (const BYTE*)d->pPipelineStateSubobjectStream; size_t o = 0; int n = 0;
+    while (o + sizeof(UINT) <= d->SizeInBytes && n < max)
+    {
+        UINT t = *(const UINT*)(b + o); SubInfo si;
+        if (!Info(t, si) || o + si.off + si.innerSize > d->SizeInBytes) return -1;
+        type[n] = t; off[n] = o + si.off; size[n] = si.innerSize;
+        kind[n] = si.kind == K_ROOTSIG ? 1 : si.kind == K_SHADER ? 2 : si.kind == K_CACHED ? 3 : 0;
+        ++n; o += si.size;
+    }
+    return n;
+}
+
+bool PsoRootSigHashOf(ID3D12RootSignature* rs, UINT64* h)
+{
+    UINT sz = sizeof(*h);
+    return rs && SUCCEEDED(rs->GetPrivateData(GUID_GpRootSigHash, &sz, h)) && sz == sizeof(*h);
+}
 
 // GLIDEPATH 0.7.4: a root signature's blob by its hash, for rtpso.cpp's file
 bool PsoRootSigBytes(UINT64 h, std::vector<BYTE>& out)
@@ -3765,7 +4629,8 @@ void PsoInit(const char* ini, const char* dir)
     s_asyncPlayThreads = GetPrivateProfileIntA("Shaders", "AsyncPlayThreads", 2, ini);
     s_asyncMaxQueue = GetPrivateProfileIntA("Shaders", "AsyncMaxQueue", 256, ini);
     s_asyncCompute = GetPrivateProfileIntA("Shaders", "AsyncCompute", 0, ini) ? 1 : 0;
-    s_asyncEffects = GetPrivateProfileIntA("Shaders", "AsyncEffects", 0, ini) ? 1 : 0;   // 0.7.5
+    s_asyncEffects = GetPrivateProfileIntA("Shaders", "AsyncEffects", 0, ini);   // 0.7.5
+    if (s_asyncEffects < 0 || s_asyncEffects > 2) s_asyncEffects = s_asyncEffects < 0 ? 0 : 1;
     s_asyncGuard = GetPrivateProfileIntA("Shaders", "AsyncComputeGuard", 1, ini) ? 1 : 0;
     s_asyncBackground = GetPrivateProfileIntA("Shaders", "AsyncBackground", 0, ini) ? 1 : 0;
     s_asyncBgThreads = GetPrivateProfileIntA("Shaders", "AsyncBackgroundThreads", 0, ini);
@@ -3941,6 +4806,8 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         InterlockedIncrement(&s_notRecordable);
         return orig(d, desc, riid, pp);
     }
+    if (shaders.size() == 1) LibNote(shaders[0].digest, key);
+    const bool gfxAhead = shaders.size() > 1 && s_gfxState != LIB_OFF && GfxNote(shaders, key);   // 0.7.8
     if (shaders.size() == 1)
         AheadLearnCompute(key, (const BYTE*)shaders[0].p, shaders[0].n, shaders[0].digest);
     if (s_scout)
@@ -3976,7 +4843,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     // GLIDEPATH 0.4: a graphics pipeline not held yet - a stand-in at once, compiled in the background
     // a loading burst (the queue already long): made the normal way, as before - stand-ins are for
     // the few new pipelines mid-play, not thousands at once (their objects would stay hidden long)
-    const bool lowPrio = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL;
+    const bool lowPrio = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL && !FrameWorkerThread();
     const bool bgStand = s_async && s_asyncBackground && lowPrio;   // 0.7.7
     bool busy = s_async && (bgStand ? s_aBgBytes >= ((LONG64)s_asyncBgMaxMB << 20) : s_aQueued >= s_asyncMaxQueue);
     if (busy) InterlockedIncrement(bgStand ? &s_aBgFull : &s_aBusy);
@@ -3989,7 +4856,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     double sinceFrame = 0, sinceLoad = 0;
     bool loading = s_async && !busy && !background && !bgStand && LoadingNow(&sinceFrame, &sinceLoad);   // 0.6.8 (0.7.7: not for background ones)
     if (loading) InterlockedIncrement(&s_aLoading);
-    if (s_async && !busy && !background && !loading && s_aOrig && d == s_dev &&
+    if (s_async && !busy && !background && !loading && !gfxAhead && s_aOrig && d == s_dev &&
         (riid == __uuidof(ID3D12PipelineState) || riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Pageable) ||
          riid == __uuidof(ID3D12DeviceChild) || riid == __uuidof(ID3D12Object)))
     {
@@ -4056,7 +4923,11 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     {
         InterlockedIncrement(&s_gameCompiling);
         if (!lowPrio) InterlockedIncrement(&s_gameCompilingFg);
+        t_wentToDriver = true;   // [Diagnostics] CacheKeyLog real-call test
+        LARGE_INTEGER g0 = {}, g1;
+        if (gfxAhead) QueryPerformanceCounter(&g0);
         hr = orig(d, desc, riid, pp);
+        if (gfxAhead) { QueryPerformanceCounter(&g1); GfxServed((g1.QuadPart - g0.QuadPart) * 1000.0 / s_freq); }
         if (!lowPrio) InterlockedDecrement(&s_gameCompilingFg);
         InterlockedDecrement(&s_gameCompiling);
         InterlockedIncrement(&s_compiled);
