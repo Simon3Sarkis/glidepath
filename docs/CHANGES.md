@@ -1,0 +1,104 @@
+# Changes from Ishimura Patch
+
+[← Back to the README](../README.md)
+
+Marked `GLIDEPATH` in the source. Release notes for players are on the
+[Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
+
+## 0.7.8
+
+- `uearchive.cpp`, `pso.cpp`: `[Shaders] AheadLibrary` reads an Unreal Engine 4 game's
+  own engine shaders from its pak files on the player's PC and builds the compute ones at the
+  title screen; `AheadLibraryGraphics` does the same for the full-screen graphics passes, and
+  `AsyncEffects = 2` adds decals to the stand-ins. High on Life gets a tested setup with all three.
+- `pso.cpp`, `glidepath.cpp`: `[Shaders] PreloadSpareCores` builds the recorded pipelines on
+  the cores a Ryzen X3D game doesn't use, one processor per thread; `PreloadNeededFirst` builds the
+  ones a frame had to wait for first and the huge compute shaders last.
+- `readymsg.cpp`: `[Shaders] PreloadMessage`, "Preparing shaders 62%" and "Ready to play" in a
+  small window of its own, only while a cold start is still building.
+- `directviews.cpp`: `[Fix] DirectStreamViews`, RE Engine streaming descriptors past a
+  `d3d12.dll` mod's device (RESIDENT EVIL 4 with RE4RS).
+- Fixed: a crash at the first frame when RivaTuner draws on
+  Glidepath's hidden probe window (WILD HEARTS); a freeze with DLSS Frame Generation (FINAL FANTASY VII
+  REBIRTH); Glidepath's own hitch recorder and shader search taking time from the game's cores.
+
+## 0.7.7
+
+- S.T.A.L.K.E.R. 2 gets a tested setup. `[Fix] KeepExtraDevices` keeps the extra
+  D3D12 devices a game makes after its main one (releasing one took the shader cache it
+  shares with the main device down: a crash or black screen at launch);
+  `[Fix] PrebuildWidgets` builds named screens (Stalker 2's bag and PDA) during the loading
+  screen, so they don't stutter the first time they open. `[Diagnostics] Diagnose` writes a
+  CAUSE line for each stutter and the Manager names the cause and the fix;
+  `[Diagnostics] ShaderCacheLog` and `CacheKeyLog` (`keyprobe.cpp`) are for development.
+  Background shader builds pause while the game creates a device; exe scans read only
+  readable memory. `glidepath-precompile.exe --library` (experimental, not used by the
+  Manager) reads the game's own Unreal shader library.
+
+## 0.7.6
+
+- A new `glidepath.ini` starts with only shader caching on (`[UE] Enabled`,
+  `[Fix] Suballocate`, `RaiseCopyQueue` and `[FrameRate] TimerResolution` are off unless a
+  setup turns them on); `[Glidepath] Enabled = 0` turns everything off. `[UE] Enabled = 0`
+  now takes Glidepath's lines back out of the game's Engine.ini (they used to stay, also
+  when the game had rewritten the file without Glidepath's marker lines). Khazan's
+  essentials are the setup it ran without stutter with: building shaders ahead, holding
+  shaders and the extra memory pool kinds are off (they gave frame-rate bumps at the first
+  load); the full setup is still there as a ready-made setup.
+- `rtnowait.cpp` (off by default): `[Shaders] RayTracingBuildPriority` runs Unreal's
+  ray tracing pipeline builds at a lower task priority, so the game's own background work
+  isn't queued behind them (Phantom Blade Zero's loading freeze: `= 3`).
+
+## 0.7.5
+
+- `gcpurge.cpp`: `[Fix] GcIncrementalPurge` turns the full object purge Unreal asks for
+  (menus, map changes) into its normal gradual purge, so it is spread over frames.
+- `allocinfo.cpp`: `[Fix] CacheAllocationInfo` keeps the driver's answers to
+  ID3D12Device::GetResourceAllocationInfo, which texture streaming asks on the game thread.
+- `widgetlog.cpp`: `[Diagnostics] WidgetLog` logs the Unreal widgets a game creates
+  and puts on screen, with timings, to name menu hitches.
+- `pso.cpp`: `[Shaders] AsyncEffects` gives stand-ins to 3D passes with no vertex
+  layout and to blended effects drawn onto the scene's HDR image; `tools/merge_recipes.py`
+  merges recipe files from different recordings.
+
+## 0.7.4
+
+- Dead Space / Frostbite-only parts removed: engine settings in memory, the
+  texture pool cap, the data read throttle, the development probe and the playtest
+  mode (`glidepath_test.txt`). Reflex is left to the game.
+- `rtpso.cpp`: ray tracing pipelines (CreateStateObject, AddToStateObject) recorded,
+  built ahead at the next launch, and repaired where a game pairs them with the wrong global
+  root signature; a shipped recipe (no shader code) lets a first launch build them too.
+- `sweeplog.cpp`: `[Fix] AreaSweepFast` answers big Unreal area checks
+  (`SphereTraceMulti` at one point against exact triangles) with the simple collision shapes
+  first and exact triangles only where an object has none; `[Diagnostics] SweepLog` and
+  `SweepBench` measure them.
+
+## 0.4.1
+
+- Stand-in pipelines pass the private data mods attach to pipelines on to the
+  real pipeline (a D3D12 wrapper mod, RE4RS, crashed the game with it kept on the
+  stand-in), and turn themselves off when a `d3d12.dll` mod runs on Windows' own D3D12Core
+  (`[Shaders] AsyncWithD3D12Mod = 1` forces them on); the recorded pipelines file is moved
+  aside only by the game itself (another program that loads the DLL, such as a game's crash
+  reporter, could move it while the game was still writing it).
+- The fix binds to the game's own device on the primary GPU (Unreal Engine makes a
+  test device on every adapter first - an integrated GPU, or extra entries Windows lists for
+  the same GPU, were picked up instead); a deadlock that left stand-ins compiling forever is
+  fixed; only objects attached with `SetPrivateDataInterface` wait for the real pipeline.
+
+## 0.4.0
+
+- Stand-in pipelines (`[Shaders] Async`, `pso.cpp`); frame timing that falls back to
+  the kernel's present calls when something else takes over DXGI's Present; a controller
+  recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last
+  launch's log kept as `glidepath.last-launch.log`.
+
+## From the start
+
+- Loads as `version.dll` or `winmm.dll` (`proxy.cpp`; export list generated by
+  `tools/gen_proxy.py` from Windows' own DLLs) and passes their functions through.
+- `ue5.cpp`: writes the game's `Engine.ini` at launch from `[UE.SystemSettings]`.
+- `pso.cpp`: records the game's pipelines (CreatePipelineState, CreateRootSignature),
+  preloads them at the next launch and hands back pipelines that already exist.
+- Unreal Engine default settings (`glidepath.default.ini`) and one profile per game in `profiles/`.

@@ -22,6 +22,7 @@ files = [(pub / "GlidepathManager.exe", "GlidepathManager.exe"),
          (root / "README.md", "README.md"),
          (root / "LICENSE", "LICENSE")]
 dirs = []   # empty folders the package needs (B1CSharpLoader's Data / Plugins)
+files += [(p, p.relative_to(root).as_posix()) for p in sorted((root / "docs").glob("*.md"))]   # the README links to them
 for p in sorted((root / "profiles").rglob("*")):
     if p.is_file():
         files.append((p, p.relative_to(root).as_posix()))
