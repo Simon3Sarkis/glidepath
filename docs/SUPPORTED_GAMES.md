@@ -24,6 +24,7 @@ differently. "Last played with" is the Glidepath version of the last play test.
 | [S.T.A.L.K.E.R. 2: Heart of Chornobyl](#stalker-2-heart-of-chornobyl) | Unreal Engine 5 | 0.7.7 | Menu and loading are heavy on a first launch; play is smooth |
 | The First Berserker: Khazan | Unreal Engine 4 | 0.7.5 | Use Essentials. The "full setup" gave frame rate bumps at the first load |
 | Cronos: The New Dawn | Unreal Engine 5 | 0.7.9 | Smooth with empty shader caches too. Loading, and the first seconds after it, still have long frames |
+| [Black Myth: Wukong](#black-myth-wukong) | Unreal Engine 5 | 0.7.8 | Felt smooth in a short run with empty shader caches. Let the shader screen finish first; loading still has long frames |
 | Alan Wake 2 | Northlight | 0.6.7 | No hitches after the first 30 seconds (loading) |
 | Lies of P | Unreal Engine 4 | 0.5.0 | One hitch in a run with empty shader caches |
 | STAR WARS Galactic Racer | Unreal Engine 5 | 0.4.0 | No frame over 22 ms after the first loading, with stand-in shaders on |
@@ -33,7 +34,6 @@ differently. "Last played with" is the Glidepath version of the last play test.
 
 | Game | Engine | Last played with | What's left |
 |---|---|---|---|
-| [Black Myth: Wukong](#black-myth-wukong) | Unreal Engine 5 | 0.7.0 | 15-30 ms frames where big areas stream in |
 | Silent Hill: Townfall | Unreal Engine 5 | 0.4.0 | Small drops when a new area starts up (the game's own code) |
 | CONTROL Resonant | Northlight | 0.6.0 | Small hitches from the game's own processor work |
 
@@ -69,6 +69,13 @@ stutter fixes need DirectX 12.
 - On a first launch the frame rate can dip for a moment while shaders are built in the background.
 
 ### Black Myth: Wukong
+
+**With empty shader caches** (0.7.8, 4K, ray tracing on, about a minute and a half of play after the
+game's own shader screen, which took about 2.5 minutes):
+- Play felt smooth. The long frames left came while loading and in the first seconds after it, and
+  when opening the equipment and settings screens.
+- The test PC also had a list of the game's late shaders, made from its own game files. It isn't part
+  of the download, so on your PC an effect can hitch the first time it appears.
 
 Measured on a recorded 3-minute route through Chapter 1, played back the same way each time
 (RTX 4090, 1440p, ray tracing on, with the C# fixes below):

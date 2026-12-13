@@ -5,7 +5,7 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
-## 0.7.9 (not released yet)
+## 0.7.9
 
 - Manager, `VersionKeepService.cs`: lock a game to its Glidepath version, go back to the version before
   the last update, and choose the games in "Update games" (`UpdateGamesWindow.xaml`).
@@ -25,6 +25,7 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 - Manager: the same video memory limits are applied when Glidepath is installed in a game, when a pack is
   installed and when another ready-made setup is chosen (cards up to 16 GB). Settings the player changed
   before installing stay, and updates still change no settings.
+- Black Myth: Wukong play-tested with empty shader caches (no setting changed); notes updated.
 
 ## 0.7.8
 

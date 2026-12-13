@@ -21,14 +21,15 @@ games and sets everything up.
 
 | ✅ Smooth | 🟡 Better, some hitches left |
 |---|---|
-| RESIDENT EVIL 4 (Remake) | Black Myth: Wukong |
-| FINAL FANTASY VII REBIRTH | Silent Hill: Townfall |
-| Stellar Blade | CONTROL Resonant |
+| RESIDENT EVIL 4 (Remake) | Silent Hill: Townfall |
+| FINAL FANTASY VII REBIRTH | CONTROL Resonant |
+| Stellar Blade | |
 | High on Life | |
 | WILD HEARTS | |
 | S.T.A.L.K.E.R. 2: Heart of Chornobyl | |
 | The First Berserker: Khazan | |
 | Cronos: The New Dawn | |
+| Black Myth: Wukong | |
 | Alan Wake 2 | |
 | Lies of P | |
 | STAR WARS Galactic Racer | |
