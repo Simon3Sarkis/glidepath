@@ -212,6 +212,7 @@ public partial class MainWindow
         {
             if (!g.IsInstalled) _ini.InstallOrUpdate(g, null, overwriteIni: !File.Exists(IniService.IniPath(g)));   // settings saved before install stay
             var res = Packs.Install(g, p, ids);
+            if (!string.IsNullOrEmpty(p.Settings) && OptimizerService.FitNewSettings(_ini, g, _hw) > 0) res.Done.Add("memory limits for this graphics card");
             ShowGame(g, askToSave: false);
             RefreshLibraryHeader();
             if (res.Warnings.Count > 0)

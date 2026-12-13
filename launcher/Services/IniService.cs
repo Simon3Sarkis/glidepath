@@ -124,6 +124,29 @@ public class IniService
         File.WriteAllText(iniPath, string.Join(nl, lines) + nl, new UTF8Encoding(false));
     }
 
+    /// <summary>Changes the settings of one section line by line; comments and blank lines stay. Returns how many lines changed.</summary>
+    public int EditSection(GameEntry game, string section, Func<string, string> change)
+    {
+        string iniPath = IniPath(game);
+        string text = File.ReadAllText(iniPath);
+        string nl = text.Contains("\r\n") ? "\r\n" : "\n";
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        bool inSec = false;
+        int n = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string t = lines[i].Trim();
+            if (t.StartsWith('[') && t.EndsWith(']')) { inSec = t[1..^1].Trim().Equals(section, StringComparison.OrdinalIgnoreCase); continue; }
+            if (!inSec || t.Length == 0 || t[0] == ';' || t[0] == '#' || !t.Contains('=')) continue;
+            string now = change(t);
+            if (now == t) continue;
+            lines[i] = now;
+            n++;
+        }
+        if (n > 0) File.WriteAllText(iniPath, string.Join(nl, lines), new UTF8Encoding(false));
+        return n;
+    }
+
     public string TemplateFor(GameEntry game, string? profileFileName)
     {
         if (!string.IsNullOrEmpty(profileFileName)) return Path.Combine(_paths.ProfilesDir, profileFileName);
@@ -132,7 +155,15 @@ public class IniService
         return Path.Combine(_paths.ProfilesDir, CleanupService.EssentialsFile);   // 0.7.6: shader caching only
     }
 
-    public void InstallOrUpdate(GameEntry game, string? profileFileName, bool overwriteIni)
+    /// <summary>Whether installing would put a different Glidepath DLL over the one the game has now.</summary>
+    public bool WouldReplace(GameEntry game) =>
+        VersionKeepService.CurrentDll(game) is string now && !VersionKeepService.SameFile(now, _paths.CoreDll);
+
+    /// <summary>
+    /// GLIDEPATH 0.7.9: a locked game keeps its DLL unless evenIfLocked (the player said yes to this game), and the
+    /// version being replaced is saved first, for "Go back".
+    /// </summary>
+    public void InstallOrUpdate(GameEntry game, string? profileFileName, bool overwriteIni, bool evenIfLocked = false)
     {
         if (!File.Exists(_paths.CoreDll))
             throw new FileNotFoundException($"The Glidepath DLL wasn't found at {_paths.CoreDll}. Build it with build.bat first.");
@@ -141,7 +172,13 @@ public class IniService
         if (File.Exists(targetDll) && !IsGlidepathDll(targetDll))
             throw new IOException($"{game.ProxyDll} in this game's folder belongs to another mod. Remove or rename it first, " +
                                   "or install Glidepath under a different name.");
-        File.Copy(_paths.CoreDll, targetDll, true);
+        bool replacing = WouldReplace(game), locked = VersionKeepService.IsLocked(game);
+        if (replacing && locked && !evenIfLocked)
+            throw new InvalidOperationException("This game is locked to its Glidepath version. Unlock it first.");
+        if (replacing) VersionKeepService.Stage(game, VersionKeepService.CurrentDll(game)!);
+        try { VersionKeepService.PutDll(_paths.CoreDll, targetDll); }
+        catch { try { VersionKeepService.Drop(game); } catch { } throw; }   // the game is running: the saved version stays the last good one
+        if (replacing) VersionKeepService.Commit(game);
         // Clean up any leftover Glidepath-owned proxy DLLs under other names so only game.ProxyDll remains
         foreach (string other in new[] { "winmm.dll", "version.dll", "dinput8.dll", "dxgi.dll" })
         {
@@ -162,6 +199,7 @@ public class IniService
             string srcRec = Path.Combine(_paths.ProfilesDir, game.Spec.RecipesFile);
             if (File.Exists(srcRec)) File.Copy(srcRec, Path.Combine(game.BinDir, "glidepath_recipes.bin"), true);
         }
+        if (replacing && locked) VersionKeepService.SetLocked(game, true);   // still locked, now to this version
     }
 
     public void Uninstall(GameEntry game, bool deletePipelinesCache)
@@ -171,6 +209,7 @@ public class IniService
             string p = Path.Combine(game.BinDir, dll);
             if (File.Exists(p) && IsGlidepathDll(p)) File.Delete(p);   // never someone else's DLL
         }
+        VersionKeepService.Forget(game);
         foreach (string f in new[] { "glidepath.ini", "glidepath_recipes.bin", "glidepath_rtrecipe.bin", "glidepath.log", "glidepath.last-launch.log",
                                      "glidepath_hitches.txt", "glidepath_marks.txt", "glidepath.ini.before-optimize",
                                      "glidepath.ini.before-pack" })

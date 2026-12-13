@@ -8,3 +8,5 @@ launcher/obj/
 tools/findertest/expected.local.txt
 __pycache__/
 tools/*/out/
+tools/tunetest/bin/
+tools/tunetest/obj/

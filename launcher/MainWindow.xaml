@@ -291,6 +291,7 @@
                                             <MenuItem Header="Choose cover picture…" Click="CardMenuCover_Click" Tag="{Binding}"/>
                                             <MenuItem Header="Download cover again" Click="CardMenuRefreshCover_Click" Tag="{Binding}"/>
                                             <Separator/>
+                                            <MenuItem Header="{Binding LockMenuText, Converter={StaticResource Tr}}" Click="CardMenuLock_Click" Tag="{Binding}" IsEnabled="{Binding IsInstalled}"/>
                                             <MenuItem Header="{Binding HideMenuText, Converter={StaticResource Tr}}" Click="CardMenuHide_Click" Tag="{Binding}"/>
                                         </ContextMenu>
                                     </Button.ContextMenu>
@@ -324,6 +325,9 @@
                                                             </DataTrigger>
                                                             <DataTrigger Binding="{Binding Install}" Value="UpdateAvailable">
                                                                 <Setter Property="Background" Value="#E6B45309"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsLocked}" Value="True">
+                                                                <Setter Property="Background" Value="#E6245A9C"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
@@ -427,6 +431,18 @@
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE9D9;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
                                             <TextBlock x:Name="TxtStutterTestBtn" Text="Stutter test"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnLock" Click="Lock_Click" Margin="0,0,8,8">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="IcoLock" Text="&#xE785;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="TxtLock" Text="Keep this version"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnGoBack" Click="GoBack_Click" Margin="0,0,8,8" ToolTip="Brings back the Glidepath version this game had before its last update, with the settings it had then.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE7A7;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="TxtGoBack" Text="Go back to the previous version"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Click="OpenFolder_Click" Margin="0,0,8,8" ToolTip="Open the game's folder in File Explorer">

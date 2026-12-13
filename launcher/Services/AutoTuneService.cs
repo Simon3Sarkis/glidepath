@@ -85,10 +85,10 @@ public static class AutoTuneService
         bool fixOn = Get("Fix", "Suballocate") != "0";
         bool ue = g.Engine.StartsWith("UE", StringComparison.OrdinalIgnoreCase);
 
-        if (fixOn && vramGb >= 10 && Get("Fix", "SuballocateRenderTargets") == "0")
+        if (fixOn && hw.VramMB >= 11500 && Get("Fix", "SuballocateRenderTargets") == "0")
             Try("Pool screen buffers too", "Render targets made while you play come from the pool (with 256 MB blocks, which they need).",
                 ("Fix", "SuballocateRenderTargets", "1"), ("Fix", "BlockMB", "256"));
-        else if (fixOn && vramGb >= 12 && Get("Fix", "BlockMB") == "128")
+        else if (fixOn && hw.VramMB >= 11500 && Get("Fix", "BlockMB") == "128")
             Try("Bigger memory blocks (256 MB)", "Fewer, bigger reservations: larger requests fit the pool.", ("Fix", "BlockMB", "256"));
         else if (fixOn && vramGb > 0 && vramGb <= 8 && Get("Fix", "BlockMB") == "128")
             Try("Smaller memory blocks (64 MB)", "Less memory sits reserved but unused on cards with 8 GB or less.", ("Fix", "BlockMB", "64"));

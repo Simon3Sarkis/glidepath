@@ -199,6 +199,8 @@ public class GameDiscoveryService
             if (version.Length == 0) version = DetectDllVersion(dll);
         }
         g.InstalledVersion = version;
+        g.IsLocked = g.IsInstalled && VersionKeepService.IsLocked(g);
+        g.PreviousVersion = g.IsInstalled ? VersionKeepService.Previous(g)?.Version : null;
 
         if (File.Exists(pipePath))
         {
@@ -230,7 +232,7 @@ public class GameDiscoveryService
             g.Conflicts.Add("A dxgi.dll mod (such as ReShade or Special K) is in this folder. It usually works alongside Glidepath.");
     }
 
-    static string DetectDllVersion(string dllPath)
+    public static string DetectDllVersion(string dllPath)
     {
         try
         {

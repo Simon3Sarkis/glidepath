@@ -50,6 +50,10 @@ settings) is optional and adds community artwork. The app comes in 9 languages.
 
 ## Make it smoother
 
+- **Fits your graphics card**: the tested setups were made on a 24 GB card. On a card with 16 GB
+  or less, installing Glidepath, a pack or another ready-made setup also lowers how much video
+  memory Glidepath sets aside, so the game keeps it. Settings you changed yourself before
+  installing stay, and updating a game changes no settings.
 - **Optimize** (one click): sets the game's Glidepath settings for this PC (video memory,
   memory, processor) and for how the last session went, shows every change with its
   reason, and can undo it. Games with a tested setup keep their memory settings; those
@@ -95,7 +99,10 @@ settings) is optional and adds community artwork. The app comes in 9 languages.
   everything optional off, Glidepath stays out of it, which shows whether the crashes are
   Glidepath's at all.
 - Updates itself: when a new release is out, a bar at the top offers **Update now**, then
-  **Update games** brings each game up to the new version with its settings kept.
+  **Update games** lets you pick which games get the new version. Their settings are kept.
+- **Keep this version** (on a game's page, or right-click its cover) locks a game that runs well:
+  "Update games" lists it but leaves it unticked, and updating it by itself asks first.
+- **Go back** returns a game to the version and settings it had before its last update, and locks it.
 - **Export report**: a zip with the logs, settings and last session for a bug report,
   with your Windows user name taken out.
 

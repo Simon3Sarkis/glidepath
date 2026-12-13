@@ -117,7 +117,7 @@ public class PackService
             string ini = IniService.IniPath(g);
             if (File.Exists(ini)) File.Copy(ini, ini + ".before-pack", true);
             string text = File.ReadAllText(src);
-            if (pack.BuiltIn) File.Copy(src, ini, true);   // ships with Glidepath: installed exactly as written
+            if (pack.BuiltIn) File.Copy(src, ini, true);   // ships with Glidepath: installed as written (the caller then sizes its video memory for this card)
             else File.WriteAllText(ini, SanitizeIni(text), new UTF8Encoding(false));
             done.Add("settings");
         }

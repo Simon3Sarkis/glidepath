@@ -157,15 +157,11 @@
         {
           "label": "Essentials (recommended)",
           "file": "Cronos/Cronos.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "Cronos/Cronos-OptionB.ini"
         }
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling and remembered shaders. Unreal engine tweaks are off for this game.",
+      "notes": "Removes the waits behind the small stutters while exploring, builds new shaders in the background, pools graphics memory and remembers shaders. Unreal engine tweaks are off for this game.",
       "pack": "Cronos"
     },
     {

@@ -117,11 +117,13 @@ public static class CleanupService
         {
             if (f.Name.Equals("glidepath.ini", StringComparison.OrdinalIgnoreCase)) continue;
             if (f.Extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+            if (f.Name.Equals(VersionKeepService.LockFile, StringComparison.OrdinalIgnoreCase)) continue;   // the DLL stays, so its lock does too
             if (f.IsReadOnly) f.IsReadOnly = false;
             f.Delete(); n++;
         }
         foreach (var d in dir.EnumerateDirectories("glidepath_*"))
         {
+            if (d.Name.Equals(VersionKeepService.PreviousFolder, StringComparison.OrdinalIgnoreCase)) continue;
             try { d.Delete(true); n++; } catch (IOException) { }
         }
         File.Copy(Path.Combine(profilesDir, EverythingOffFile), IniService.IniPath(g), true);

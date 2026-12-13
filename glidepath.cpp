@@ -1645,6 +1645,10 @@ void DeviceIoInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(v
 void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // functimer.cpp (0.7.2)
 void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
 void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
+void SkyLightInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skylight.cpp (0.7.9)
+void RtKeepInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));      // rtkeep.cpp (0.7.9)
+extern __declspec(thread) int t_skyCapture;                                                                  // skylight.cpp: this thread reads a sky light capture back
+void SkyLightBuffer(const D3D12_HEAP_PROPERTIES* hp, void* obj);                                          // skylight.cpp
 void WidgetLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // widgetlog.cpp (0.7.5)
 void RtNoWaitInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // rtnowait.cpp (0.7.6)
 void W3RtInit(const char* ini, const char* dir, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // w3rt.cpp (0.7.2)
@@ -3649,16 +3653,16 @@ static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERT
     if (sub)
     {
         if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) RtInitQueue(*pp, st, rd);
-        Finish(s, K_SUB, hr, bytes, hp, hf, rd, 0); return hr;
+        Finish(s, K_SUB, hr, bytes, hp, hf, rd, 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
     }
     if (o_CPR && BigUpTry(d, hp, hf, rd, pp, hr, [&](ID3D12Heap* h) { return o_CPR(d, h, 0, rd, st, cv, riid, pp); }))
-    { Finish(s, K_SUB, hr, rd->Width, hp, hf, rd, 0); return hr; }
+    { Finish(s, K_SUB, hr, rd->Width, hp, hf, rd, 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr; }
     UINT64 want = ResourceBytes(d, rd);
     GpuDiagExpectBytes(want);   // GLIDEPATH 0.6.9: DriverCallLog sizing samples
     hr = o_CCR(d, hp, hf, rd, st, cv, riid, pp);
     GpuDiagExpectBytes(0);
     Finish(s, K_COMMITTED, hr, want, hp, hf, rd, 0);
-    return hr;
+    if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CCR1(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
     const D3D12_RESOURCE_DESC* rd, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv,
@@ -3670,10 +3674,10 @@ static HRESULT STDMETHODCALLTYPE h_CCR1(ID3D12Device* d, const D3D12_HEAP_PROPER
     UINT64 bytes = 0; HRESULT hr;
     if (!ps && o_CPR && SubTry(d, hp, hf, rd, cv, pp, bytes, hr,
             [&](ID3D12Heap* h, UINT64 off) { return o_CPR(d, h, off, rd, st, NULL, riid, pp); }))
-    { Finish(s, K_SUB1, hr, bytes, hp, hf, rd, 0); return hr; }
+    { Finish(s, K_SUB1, hr, bytes, hp, hf, rd, 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr; }
     hr = o_CCR1(d, hp, hf, rd, st, cv, ps, riid, pp);
     Finish(s, K_COMMITTED1, hr, ResourceBytes(d, rd), hp, hf, rd, 0);
-    return hr;
+    if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CCR2(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
     const D3D12_RESOURCE_DESC1* rd, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv,
@@ -3684,10 +3688,10 @@ static HRESULT STDMETHODCALLTYPE h_CCR2(ID3D12Device* d, const D3D12_HEAP_PROPER
     UINT64 bytes = 0; HRESULT hr;
     if (!ps && o_CPR1 && SubTry(d, hp, hf, DESC(rd), cv, pp, bytes, hr,
             [&](ID3D12Heap* h, UINT64 off) { return o_CPR1(d, h, off, rd, st, NULL, riid, pp); }))
-    { Finish(s, K_SUB2, hr, bytes, hp, hf, DESC(rd), 0); return hr; }
+    { Finish(s, K_SUB2, hr, bytes, hp, hf, DESC(rd), 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr; }
     hr = o_CCR2(d, hp, hf, rd, st, cv, ps, riid, pp);
     Finish(s, K_COMMITTED2, hr, ResourceBytes(d, DESC(rd)), hp, hf, DESC(rd), 0);
-    return hr;
+    if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CCR3(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
     const D3D12_RESOURCE_DESC1* rd, D3D12_BARRIER_LAYOUT lay, const D3D12_CLEAR_VALUE* cv,
@@ -3698,10 +3702,10 @@ static HRESULT STDMETHODCALLTYPE h_CCR3(ID3D12Device* d, const D3D12_HEAP_PROPER
     UINT64 bytes = 0; HRESULT hr;
     if (!ps && o_CPR2 && SubTry(d, hp, hf, DESC(rd), cv, pp, bytes, hr,
             [&](ID3D12Heap* h, UINT64 off) { return o_CPR2(d, h, off, rd, lay, NULL, nf, fmts, riid, pp); }))
-    { Finish(s, K_SUB3, hr, bytes, hp, hf, DESC(rd), 0); return hr; }
+    { Finish(s, K_SUB3, hr, bytes, hp, hf, DESC(rd), 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr; }
     hr = o_CCR3(d, hp, hf, rd, lay, cv, ps, nf, fmts, riid, pp);
     Finish(s, K_COMMITTED3, hr, ResourceBytes(d, DESC(rd)), hp, hf, DESC(rd), 0);
-    return hr;
+    if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
 }
 static HRESULT STDMETHODCALLTYPE h_CH(ID3D12Device* d, const D3D12_HEAP_DESC* hd, REFIID riid, void** pp)
 {
@@ -7321,6 +7325,8 @@ static DWORD WINAPI InitThread(LPVOID)
         LevelStreamInit(g_files.iniPath, Log, GpHookCode);           // GLIDEPATH 0.6.9: [Streaming] TimeSliceBlockingLevels
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
         SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
+        SkyLightInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.9: [Fix] SkyLightNoWait
+        RtKeepInit(g_files.iniPath, Log, GpHookCode);      // GLIDEPATH 0.7.9: [Shaders] RayTracingKeepPipeline
         WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge (0.7.8: after the widgets, it asks them if they need it)
         if (!g_cfg.reflex)

@@ -5,6 +5,27 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
+## 0.7.9 (not released yet)
+
+- Manager, `VersionKeepService.cs`: lock a game to its Glidepath version, go back to the version before
+  the last update, and choose the games in "Update games" (`UpdateGamesWindow.xaml`).
+- `skylight.cpp`, `[Fix] SkyLightNoWait` (off by default, on in the Cronos profile): sky light captures
+  don't wait for the GPU any more (27-39 ms frames in Cronos). Offline test: `tools/skytest`.
+- `rtkeep.cpp`, `[Shaders] RayTracingKeepPipeline` (off by default, on in the Cronos profile): frames don't
+  wait for a new ray tracing pipeline when a light function material is loaded or unloaded (20-40 ms frames
+  in Cronos, each one a pipeline made from scratch). Offline test: `tools/rtkeeptest`.
+- Cronos profile: the setup play-tested on 2026-12-13 after emptying every shader cache (stand-ins on,
+  256 MB memory blocks, files loaded ahead, both fixes above).
+- Manager, "Tune for my PC": memory settings sized for every card from 4 to 16 GB (before, 8 GB cards
+  kept 256 MB blocks and 10-16 GB cards got no limits at all). Below 12 GB a game's own engine settings
+  lose their bigger memory pools, and below 16 GB Wukong's texture pool takes at most a quarter of the card.
+  A pool that filled the card in the last session shrinks in games with a tested setup too. Settings a
+  tested setup has off (engine settings, `Hold`, `RaiseCopyQueue`, `Record`, `Preload`) stay off. Test:
+  `tools/tunetest`, every profile with every card size.
+- Manager: the same video memory limits are applied when Glidepath is installed in a game, when a pack is
+  installed and when another ready-made setup is chosen (cards up to 16 GB). Settings the player changed
+  before installing stay, and updates still change no settings.
+
 ## 0.7.8
 
 - `uearchive.cpp`, `pso.cpp`: `[Shaders] AheadLibrary` reads an Unreal Engine 4 game's

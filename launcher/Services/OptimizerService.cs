@@ -5,13 +5,15 @@ namespace GlidepathManager.Services;
 public class OptimizePlan
 {
     public List<SettingChange> Changes { get; } = new();
-    /// <summary>Unreal Engine games: engine settings to use (null = leave the card as it is).</summary>
-    public EnginePreset? EnginePreset { get; set; }
+    /// <summary>Unreal Engine games: engine settings to use (null = leave them as they are).</summary>
+    public IReadOnlyList<string>? EngineLines { get; set; }
+    /// <summary>What those settings are, for the list of changes.</summary>
+    public string EngineLabel { get; set; } = "";
     public string EngineReason { get; set; } = "";
     /// <summary>Things the player can do in the game or Windows (not settings Glidepath can change).</summary>
     public List<string> Tips { get; } = new();
     public bool UsedSession { get; set; }
-    public int Count => Changes.Count + (EnginePreset != null ? 1 : 0);
+    public int Count => Changes.Count + (EngineLines != null ? 1 : 0);
 }
 
 /// <summary>
@@ -39,7 +41,81 @@ public static class OptimizerService
     static bool IsExperimental(string section, string key) =>
         Experimental.Any(e => e.Section.Equals(section, StringComparison.OrdinalIgnoreCase) && e.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
 
-    public static OptimizePlan Plan(GameEntry g, HardwareInfo hw, Dictionary<string, string> ini, StutterReport? report, LogSummary? log)
+    /// <summary>The setting is at or below this already. 0 counts as automatic, i.e. higher; for the blocks made at startup it is simply none.</summary>
+    static bool WithinLimit(Dictionary<string, string> ini, string section, string key, int value) =>
+        int.TryParse(Get(ini, section, key), out int cur) && cur <= value && (cur > 0 || key == "PrewarmBlocks");
+
+    /// <summary>
+    /// Glidepath's own share of the video memory. The profiles were tuned on a 24 GB card (256 MB blocks, up to
+    /// 2 GB of them made at startup), so every smaller card gets limits that leave the game its memory. Only what
+    /// has to go down is listed; nothing for a card of 20 GB or more, or one whose memory isn't known.
+    /// </summary>
+    public static List<SettingChange> VramLimits(HardwareInfo hw, Dictionary<string, string> ini)
+    {
+        var list = new List<SettingChange>();
+        if (hw.VramMB == 0) return list;
+        double vramGb = hw.VramMB / 1024.0;
+        string startReason = $"{vramGb:F0} GB of video memory: fewer blocks made at startup, the game needs the memory to load";
+        void AtMost(string key, int value, string reason)
+        {
+            if (!WithinLimit(ini, "Fix", key, value)) list.Add(new("Fix", key, value.ToString(), reason));
+        }
+        void Fit(int blockMB, int startBlocks, int poolMB)
+        {
+            AtMost("BlockMB", blockMB, $"{vramGb:F0} GB of video memory: smaller blocks, so less sits unused");
+            AtMost("PrewarmBlocks", startBlocks, startReason);
+            AtMost("MaxPoolMB", poolMB, "keeps Glidepath's spare video memory small on this card");
+        }
+        if (hw.VramMB < 5000) Fit(128, 1, 768);             // 4 GB cards
+        else if (hw.VramMB < 7000) Fit(128, 1, 1024);       // 6 GB
+        else if (hw.VramMB < 9000) Fit(128, 2, 1536);       // 8 GB
+        else if (hw.VramMB < 11500) Fit(128, 2, 2048);      // 10-11 GB
+        else if (hw.VramMB < 15000) Fit(256, 3, 3072);      // 12 GB
+        else if (hw.VramMB < 20000)                         // 16 GB: only a startup reserve above 1 GB is too much
+        {
+            if (int.TryParse(Get(ini, "Fix", "BlockMB"), out int block) && block > 0) AtMost("PrewarmBlocks", Math.Max(1, 1024 / block), startReason);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// GLIDEPATH 0.7.9: settings just put in a game (install, pack, ready-made setup) come from the 24 GB card they
+    /// were tuned on. This sizes their video memory for the card in this PC, right there in glidepath.ini: the limits
+    /// above, and the engine settings' memory pools when the setup uses engine settings. Nothing else changes.
+    /// With template, what the player set differently from it before installing is left alone.
+    /// Returns how many settings changed.
+    /// </summary>
+    public static int FitNewSettings(IniService files, GameEntry g, HardwareInfo hw, string? template = null)
+    {
+        string path = IniService.IniPath(g);
+        if (hw.VramMB == 0 || !System.IO.File.Exists(path)) return 0;
+        var ini = IniService.Read(path);
+        if (ini.TryGetValue("Glidepath:Enabled", out var all) && all.Trim() == "0") return 0;   // everything off
+        var tpl = template != null ? IniService.Read(template) : ini;
+        int n = 0;
+        if (Get(ini, "Fix", "Suballocate") != "0")   // shader caching only or everything off: no memory to limit
+        {
+            var changes = VramLimits(hw, ini).Where(c => Get(ini, c.Section, c.Key) == Get(tpl, c.Section, c.Key)).ToList();
+            if (changes.Count > 0) files.Write(g, changes.Select(c => (c.Section, c.Key, c.Value)));
+            n += changes.Count;
+        }
+        if (ini.TryGetValue("UE:Enabled", out var en) && en.Trim() != "0")
+        {
+            var now = EngineTweaksService.ReadSection(path, EngineTweaksService.Section);
+            if (template == null || EngineTweaksService.SameSettings(now, EngineTweaksService.ReadSection(template, EngineTweaksService.Section)))
+                n += files.EditSection(g, EngineTweaksService.Section, line =>
+                {
+                    var fit = EngineTweaksService.FitToCard(new[] { line }, hw);
+                    if (fit.Count == 0) return $"; left out, this card has {hw.VramMB / 1024.0:F0} GB of video memory: {line}";
+                    return fit[0] == EngineTweaksService.NormalizeLine(line) ? line : fit[0];
+                });
+        }
+        return n;
+    }
+
+    /// <param name="gameLines">The engine settings of the game's tested setup (empty = it has none).</param>
+    public static OptimizePlan Plan(GameEntry g, HardwareInfo hw, Dictionary<string, string> ini, StutterReport? report, LogSummary? log,
+                                    IReadOnlyList<string>? gameLines = null)
     {
         var plan = new OptimizePlan();
         void Want(string section, string key, string value, string reason)
@@ -49,42 +125,30 @@ public static class OptimizerService
             plan.Changes.Add(new(section, key, value, reason));
         }
 
-        // ---- the base every game gets
+        // ---- the base every game gets. What a tested setup turned off stays off (Stellar Blade runs without Hold).
+        void WantBase(string section, string key, string reason)
+        {
+            if (g.HasProfile && ini.TryGetValue($"{section}:{key}", out var v) && v.Trim() == "0") return;
+            Want(section, key, "1", reason);
+        }
         Want("Fix", "Suballocate", "1", "the traversal stutter fix itself");
-        Want("Fix", "RaiseCopyQueue", "1", "textures reach the graphics card sooner");
-        Want("Shaders", "Record", "1", "remembers every shader the game builds");
-        Want("Shaders", "Preload", "1", "builds remembered shaders at startup");
-        Want("Shaders", "Hold", "1", "keeps them ready, so the game gets them at once");
+        WantBase("Fix", "RaiseCopyQueue", "textures reach the graphics card sooner");
+        WantBase("Shaders", "Record", "remembers every shader the game builds");
+        WantBase("Shaders", "Preload", "builds remembered shaders at startup");
+        WantBase("Shaders", "Hold", "keeps them ready, so the game gets them at once");
         Want("FrameRate", "TimerResolution", "1", "steadier frame pacing");
         Want("Advanced", "FrameTimes", "1", "needed for the graph and for optimizing again later");
         if (int.TryParse(Get(ini, "Advanced", "Logging"), out int logging) && logging < 2)
             Want("Advanced", "Logging", "2", "lists each stutter and its cause, so the next optimize can use it");
         if (g.HasRecipesInstalled) Want("Shaders", "Ahead", "1", "this game has a recipe file: its shaders are built while levels load");
 
-        // ---- this PC: never raise a limit that's already lower (0 counts as automatic, i.e. higher)
+        // ---- this PC: never raise a limit that's already lower
         void WantAtMost(string section, string key, int value, string reason)
         {
-            if (int.TryParse(Get(ini, section, key), out int cur) && cur > 0 && cur <= value) return;
-            Want(section, key, value.ToString(), reason);
+            if (!WithinLimit(ini, section, key, value)) Want(section, key, value.ToString(), reason);
         }
         double vramGb = hw.VramMB / 1024.0, ramGb = hw.RamMB / 1024.0;
-        if (hw.VramMB > 0 && hw.VramMB < 5000)          // 4 GB cards
-        {
-            WantAtMost("Fix", "BlockMB", 128, $"{vramGb:F0} GB of video memory: smaller blocks, so less sits unused");
-            WantAtMost("Fix", "PrewarmBlocks", 1, "only one block made at startup, the game needs the memory to load");
-            WantAtMost("Fix", "MaxPoolMB", 768, "keeps Glidepath's spare video memory small on this card");
-        }
-        else if (hw.VramMB > 0 && hw.VramMB < 7000)     // 6 GB cards
-        {
-            WantAtMost("Fix", "BlockMB", 128, $"{vramGb:F0} GB of video memory: smaller blocks, so less sits unused");
-            WantAtMost("Fix", "PrewarmBlocks", 1, "only one block made at startup, the game needs the memory to load");
-            WantAtMost("Fix", "MaxPoolMB", 1024, "keeps Glidepath's spare video memory small on this card");
-        }
-        else if (hw.VramMB > 0 && hw.VramMB < 9000)     // 8 GB cards
-        {
-            WantAtMost("Fix", "PrewarmBlocks", 2, $"{vramGb:F0} GB of video memory: fewer blocks made ahead of time");
-            WantAtMost("Fix", "MaxPoolMB", 1536, "keeps Glidepath's spare video memory small on this card");
-        }
+        foreach (var c in VramLimits(hw, ini)) Want(c.Section, c.Key, c.Value, c.Reason);
         if (hw.RamMB > 0 && hw.RamMB < 15000)           // 8-12 GB of RAM
         {
             WantAtMost("Fix", "MaxHostPoolMB", 256, $"{ramGb:F0} GB of memory: a smaller upload pool");
@@ -125,6 +189,13 @@ public static class OptimizerService
                 if (c.Section.Equals("Diagnostics", StringComparison.OrdinalIgnoreCase)) continue;
                 if (c.Value != "0" && IsExperimental(c.Section, c.Key))
                     experimental.Add(c);
+                // a card that ran out of memory needs a smaller pool, tested setup or not (20 GB and up: a suggestion)
+                else if (c.Key.Equals("MaxPoolMB", StringComparison.OrdinalIgnoreCase) && hw.VramMB > 0 && hw.VramMB < 20000)
+                {
+                    var limit = plan.Changes.FirstOrDefault(x => x.Key == "MaxPoolMB");   // the card's own limit, set above
+                    if (limit != null && int.Parse(limit.Value) > int.Parse(c.Value)) plan.Changes.Remove(limit);
+                    Want(c.Section, c.Key, c.Value, c.Reason);
+                }
                 else if (g.HasProfile && c.Section.Equals("Fix", StringComparison.OrdinalIgnoreCase) && !c.Key.Equals("Suballocate", StringComparison.OrdinalIgnoreCase))
                     held.Add(c);
                 else Want(c.Section, c.Key, c.Value, c.Reason);
@@ -148,25 +219,48 @@ public static class OptimizerService
             var (folder, _, found) = EngineTweaksService.FindConfigFolder(g);
             if (found && string.IsNullOrWhiteSpace(Get(ini, "UE", "ConfigFolder")))
                 Want("UE", "ConfigFolder", folder, $"found this game's Unreal Engine config folder ({folder})");
-            bool enabled = !ini.TryGetValue("UE:Enabled", out var en) || en.Trim() != "0";
+            bool set = ini.TryGetValue("UE:Enabled", out var en);
+            bool enabled = set && en!.Trim() != "0";   // 0.7.6: off unless the ini turns it on
             var current = EngineTweaksService.ReadSection(IniService.IniPath(g), EngineTweaksService.Section);
-            var want = EngineTweaksService.RecommendedFor(hw);
-            if (!enabled || current.Count == 0)
+            bool highEnd = EngineTweaksService.IsHighEndPc(hw);
+            if (g.HasProfile && set && !enabled)
             {
-                plan.EnginePreset = want;
-                plan.EngineReason = EngineTweaksService.IsHighEndPc(hw)
-                    ? $"{hw.VramMB / 1024.0:F0} GB of video memory and {hw.RamMB / 1024.0:F0} GB of memory: the High-end set with bigger memory pools"
-                    : "the Any PC set: smoother streaming without using extra memory";
+                // off in this game's tested setup (or by the player): some games break with engine settings, so they stay off
+            }
+            else if (!enabled || current.Count == 0)
+            {
+                if (gameLines is { Count: > 0 }) UseGameLines(gameLines);
+                else
+                {
+                    var want = EngineTweaksService.RecommendedFor(hw);
+                    plan.EngineLines = want.Lines;
+                    plan.EngineLabel = want.Label;
+                    plan.EngineReason = highEnd
+                        ? $"{hw.VramMB / 1024.0:F0} GB of video memory and {hw.RamMB / 1024.0:F0} GB of memory: the High-end set with bigger memory pools"
+                        : "the Any PC set: smoother streaming without using extra memory";
+                }
+            }
+            else if (EngineTweaksService.SameSettings(current, EngineTweaksService.HighEnd.Lines) && !highEnd)
+            {
+                plan.EngineLines = EngineTweaksService.AnyPc.Lines;
+                plan.EngineLabel = EngineTweaksService.AnyPc.Label;
+                plan.EngineReason = "the High-end set needs 12 GB of video memory and 32 GB of memory; Any PC suits this PC";
             }
             else if (!EngineTweaksService.SameSettings(current, EngineTweaksService.AnyPc.Lines) &&
                      !EngineTweaksService.SameSettings(current, EngineTweaksService.HighEnd.Lines))
             {
-                plan.Tips.Add("This game already has its own engine settings (from its setup or edited by you), so the optimizer leaves them alone.");
+                if (!EngineTweaksService.SameSettings(current, EngineTweaksService.FitToCard(current, hw))) UseGameLines(current);
+                else plan.Tips.Add("This game already has its own engine settings (from its setup or edited by you), so the optimizer leaves them alone.");
             }
-            else if (EngineTweaksService.SameSettings(current, EngineTweaksService.HighEnd.Lines) && !EngineTweaksService.IsHighEndPc(hw))
+
+            void UseGameLines(IReadOnlyList<string> lines)
             {
-                plan.EnginePreset = EngineTweaksService.AnyPc;
-                plan.EngineReason = "the High-end set needs 12 GB of video memory and 32 GB of memory; Any PC suits this PC";
+                var fit = EngineTweaksService.FitToCard(lines, hw);
+                plan.EngineLines = fit;
+                plan.EngineLabel = "this game's own engine settings";
+                plan.EngineReason = EngineTweaksService.SameSettings(lines, fit) ? "tested with this game"
+                    : fit.Count < lines.Count ? $"{vramGb:F0} GB of video memory: without the bigger memory pools, so the game keeps that memory"
+                    : $"{vramGb:F0} GB of video memory: a smaller texture pool, so it fits this card";
             }
         }
 

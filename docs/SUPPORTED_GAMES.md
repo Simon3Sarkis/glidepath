@@ -23,7 +23,7 @@ differently. "Last played with" is the Glidepath version of the last play test.
 | WILD HEARTS | Katana Engine | 0.7.8 | Fixes a crash at the first frame with RivaTuner running. Loading still has long frames |
 | [S.T.A.L.K.E.R. 2: Heart of Chornobyl](#stalker-2-heart-of-chornobyl) | Unreal Engine 5 | 0.7.7 | Menu and loading are heavy on a first launch; play is smooth |
 | The First Berserker: Khazan | Unreal Engine 4 | 0.7.5 | Use Essentials. The "full setup" gave frame rate bumps at the first load |
-| Cronos: The New Dawn | Unreal Engine 5 | 0.7.4 | Ray tracing shaders are built in the menu on the first launch |
+| Cronos: The New Dawn | Unreal Engine 5 | 0.7.9 | Smooth with empty shader caches too. Loading, and the first seconds after it, still have long frames |
 | Alan Wake 2 | Northlight | 0.6.7 | No hitches after the first 30 seconds (loading) |
 | Lies of P | Unreal Engine 4 | 0.5.0 | One hitch in a run with empty shader caches |
 | STAR WARS Galactic Racer | Unreal Engine 5 | 0.4.0 | No frame over 22 ms after the first loading, with stand-in shaders on |

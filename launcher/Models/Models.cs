@@ -179,6 +179,15 @@ public class GameEntry : Observable
         }
     }
 
+    // GLIDEPATH 0.7.9: "Update games" leaves a locked game alone (VersionKeepService)
+    bool _isLocked;
+    public bool IsLocked { get => _isLocked; set { if (Set(ref _isLocked, value)) { Status(); OnChanged(nameof(LockMenuText)); } } }
+    public string LockMenuText => IsLocked ? "Allow updates" : "Keep this version";
+    /// <summary>The version "Go back" would bring back; null = nothing to go back to.</summary>
+    public string? PreviousVersion { get; set; }
+    /// <summary>An older version that isn't locked: what "Update games" offers to update.</summary>
+    public bool WantsUpdate => Install == InstallState.UpdateAvailable && !IsLocked;
+
     public InstallState Install => !IsInstalled ? InstallState.NotInstalled
         : string.IsNullOrEmpty(InstalledVersion) || VersionCompare(InstalledVersion, LatestVersion) >= 0 ? InstallState.UpToDate
         : InstallState.UpdateAvailable;
@@ -186,6 +195,7 @@ public class GameEntry : Observable
     public string StatusText => Install switch
     {
         InstallState.NotInstalled => !CanUseGlidepath ? $"{ApiText} only" : "Not installed",
+        _ when IsLocked => string.IsNullOrEmpty(InstalledVersion) ? "Locked" : $"Locked · v{InstalledVersion}",
         InstallState.UpdateAvailable => $"Update available",
         _ => string.IsNullOrEmpty(InstalledVersion) ? "Installed" : $"Installed · v{InstalledVersion}",
     };
@@ -193,6 +203,8 @@ public class GameEntry : Observable
     public string StatusLong => Install switch
     {
         InstallState.NotInstalled => "Glidepath is not installed in this game.",
+        InstallState.UpdateAvailable when IsLocked => $"Glidepath v{InstalledVersion} is installed and locked. v{LatestVersion} is available.",
+        _ when IsLocked => $"Glidepath v{InstalledVersion} is installed and locked.",
         InstallState.UpdateAvailable => $"Glidepath v{InstalledVersion} is installed. v{LatestVersion} is available.",
         _ => string.IsNullOrEmpty(InstalledVersion) ? "Glidepath is installed." : $"Glidepath v{InstalledVersion} is installed and up to date.",
     };

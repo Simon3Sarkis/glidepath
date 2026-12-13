@@ -46,8 +46,8 @@ STOP |= {'Segoe UI', 'ddd d MMM', 'Epic Games', 'GOG Games', '(presents frames)'
          '--- Glidepath v', 'graphics memory:', 'SHADERS: game asked', 'SHADERS: preload done', 'SHADERS: stand-ins ',
          'SUB left with the game', 'SUB: heap flags 0x', "RT: the game's first render target", 'SUB fix ', 'STATS 30 s:',
          '| fix off |', 'steam-{0}', 'EA Desktop', 'Electronic Arts', 'EA Games', '_CommonRedist', '_Data', 're_chunk_000.pak*',
-         'Easy Anti-Cheat', 'nProtect GameGuard'}
-STOP_RE = re.compile(r'\\[dsS(]|\[0-9')  # regexes the log parsers use
+         'Easy Anti-Cheat', 'nProtect GameGuard', 'v{0} → v{1}'}
+STOP_RE = re.compile(r'\\[dsS(]|\[0-9|MD5 = ')  # regexes the log parsers use
 
 LOWER_OK = {'on', 'off', 'empty', 'blocks', 'shaders', 'unknown', 'none', 'driver', 'applies while playing', 'applies at next launch'}
 

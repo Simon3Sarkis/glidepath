@@ -80,7 +80,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         int u = Array.IndexOf(args, "--updated-from");
         if (u >= 0)
         {
-            int older = _games.Count(g => g.Install == InstallState.UpdateAvailable);
+            int older = _games.Count(g => g.WantsUpdate);   // locked games are meant to stay
             if (older == 0) ShowToast($"Updated to Glidepath {UpdateService.CurrentVersion}.");
             else
             {
@@ -142,7 +142,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void RefreshLibraryHeader()
     {
         int installed = _games.Count(g => g.IsInstalled);
-        int updates = _games.Count(g => g.Install == InstallState.UpdateAvailable);
+        int updates = _games.Count(g => g.WantsUpdate);
         int totalDx12 = _games.Count(IsDx12Visible);
         int dx12 = _games.Count(g => !g.IsHidden && IsDx12Visible(g));
         TxtLibrarySub.Text = Loc.T(totalDx12 == 0 ? "No DirectX 12 games found."
@@ -328,6 +328,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             InstallState.UpdateAvailable => "Replaces the Glidepath DLL with the newest one. Your settings are kept.",
             _ => "Copies the Glidepath DLL again. Your settings are kept.",
         });
+        RefreshVersionButtons();
         MenuUninstall.IsEnabled = g.IsInstalled;
         MenuRemoveGame.Header = Loc.T(g.IsCustom ? "Remove from library" : g.HideMenuText);
         ConflictList.ItemsSource = Warnings(g);
@@ -480,7 +481,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // a game with its own tested block keeps it as a choice
         string tpl = _ini.TemplateFor(g, SelectedVariant?.File);
         var gameLines = g.HasProfile ? EngineTweaksService.ReadSection(tpl, EngineTweaksService.Section) : new List<string>();
-        if (gameLines.Count > 0) items.Add(new("game", $"{g.Name}'s own settings (from its setup)", gameLines));
+        if (gameLines.Count > 0)
+        {
+            items.Add(new("game", $"{g.Name}'s own settings (from its setup)", gameLines));
+            // a card with less memory than the setup was made for: the same settings without the bigger pools
+            var fit = EngineTweaksService.FitToCard(gameLines, _hw);
+            if (!EngineTweaksService.SameSettings(fit, gameLines)) items.Add(new("gamefit", $"{g.Name}'s own settings, sized for this PC", fit));
+        }
         items.Add(new(rec.Id, Mark(rec), rec.Lines));
         var other = rec == EngineTweaksService.HighEnd ? EngineTweaksService.AnyPc : EngineTweaksService.HighEnd;
         items.Add(new(other.Id, Mark(other), other.Lines));
@@ -511,6 +518,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             "off" => "Glidepath leaves the game's Engine.ini as it is.",
             "game" => "The engine settings tested for this game.",
+            "gamefit" => "The engine settings tested for this game, without the bigger memory pools: this graphics card has less memory than they need.",
             "custom" => "Your own list of engine settings (below).",
             "highend" => EngineTweaksService.HighEnd.Summary,
             _ => EngineTweaksService.AnyPc.Summary,
@@ -556,6 +564,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CmbEnginePreset.ItemsSource = items;
             CmbEnginePreset.SelectedItem = custom;
         }
+        _engineLoading = false;
+        ShowEnginePresetInfo();
+        UpdateSaveBar();
+    }
+
+    /// <summary>Puts these engine settings in the card: as the choice they belong to, or as a custom set.</summary>
+    void SelectEngineLines(IReadOnlyList<string> lines)
+    {
+        if (CmbEnginePreset.ItemsSource is not List<EnginePresetItem> items) return;
+        _engineLoading = true;
+        var pick = items.FirstOrDefault(i => i.Lines != null && EngineTweaksService.SameSettings(i.Lines, lines)) ?? AddCustom(items);
+        CmbEnginePreset.ItemsSource = null;
+        CmbEnginePreset.ItemsSource = items;
+        CmbEnginePreset.SelectedItem = pick;
+        TxtEngineLines.Text = string.Join(Environment.NewLine, lines);
+        TxtEngineBad.Visibility = Visibility.Collapsed;
         _engineLoading = false;
         ShowEnginePresetInfo();
         UpdateSaveBar();
@@ -694,9 +718,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (off) CleanupService.RemoveEngineLines(_game);   // before the ini that names the lines is replaced
             if (File.Exists(ini)) File.Copy(ini, ini + ".before-pack", true);
             File.Copy(src, ini, true);
+            bool sized = OptimizerService.FitNewSettings(_ini, _game, _hw) > 0;
             LoadSettings();
             ShowSetupDetails();
-            ShowToast(off ? Loc.F("Everything is off in {0}.", _game.Name) : Loc.F("Now using “{0}”.", Loc.T(v.Label)));
+            ShowToast(off ? Loc.F("Everything is off in {0}.", _game.Name)
+                    : sized ? Loc.F("Now using “{0}”, with its memory use sized for your graphics card ({1} GB).", Loc.T(v.Label), $"{_hw.VramMB / 1024.0:F0}")
+                    : Loc.F("Now using “{0}”.", Loc.T(v.Label)));
         }
         catch (Exception ex) { ShowError("Couldn't change the setup: " + ex.Message); }
     }
@@ -737,12 +764,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             bool wasInstalled = _game.IsInstalled;
+            if (_game.IsLocked && _ini.WouldReplace(_game) &&
+                Loc.Box(this, Loc.F("{0} is locked to the Glidepath version it has now, because it runs well.\n\nReplace it with v{1} anyway? The version it has now is saved, so you can go back.", _game.Name, _game.LatestVersion),
+                        "Keep this version", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             string? setup = SelectedVariant?.File;
-            _ini.InstallOrUpdate(_game, setup, overwriteIni: !File.Exists(IniService.IniPath(_game)));
+            _ini.InstallOrUpdate(_game, setup, overwriteIni: !File.Exists(IniService.IniPath(_game)), evenIfLocked: true);
+            // a first install: the setup's memory use sized for this card; what the player set before installing stays
+            bool sized = !wasInstalled && OptimizerService.FitNewSettings(_ini, _game, _hw, _ini.TemplateFor(_game, setup)) > 0;
             ShowGame(_game, askToSave: false);
             RefreshLibraryHeader();
             ShowToast(wasInstalled ? $"Glidepath updated in {_game.Name}. Your settings were kept."
-                                   : $"Glidepath installed in {_game.Name}. Start the game to use it.");
+                    : sized ? Loc.F("Glidepath installed in {0}, with its memory use sized for your graphics card ({1} GB). Start the game to use it.", _game.Name, $"{_hw.VramMB / 1024.0:F0}")
+                    : $"Glidepath installed in {_game.Name}. Start the game to use it.");
         }
         catch (UnauthorizedAccessException)
         {
@@ -757,16 +790,78 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     async void UpdateAll_Click(object sender, RoutedEventArgs e)
     {
-        var list = _games.Where(g => g.Install == InstallState.UpdateAvailable).ToList();
+        // GLIDEPATH 0.7.9: the player picks the games; locked ones start unticked
+        var w = new UpdateGamesWindow(_games.Where(g => g.Install == InstallState.UpdateAvailable)) { Owner = this };
+        if (w.ShowDialog() != true) return;
+        var list = w.Chosen;
         var errors = new List<string>();
         foreach (var g in list)
         {
-            try { _ini.InstallOrUpdate(g, null, overwriteIni: false); }
-            catch (Exception ex) { errors.Add($"{g.Name}: {ex.Message}"); }
+            try { _ini.InstallOrUpdate(g, null, overwriteIni: false, evenIfLocked: true); }   // ticked by hand when locked
+            catch (Exception ex) { errors.Add($"{g.Name}: {Loc.T(ex.Message)}"); }
         }
         await RescanAsync();
         if (errors.Count == 0) ShowToast(list.Count == 1 ? "1 game updated. Settings were kept." : $"{list.Count} games updated. Settings were kept.");
         else ShowError("Some games couldn't be updated:\n\n" + string.Join("\n", errors));
+    }
+
+    // ------------------------------------------------------------------ keep a version, go back (0.7.9)
+
+    void RefreshVersionButtons()
+    {
+        if (_game == null) return;
+        BtnLock.Visibility = _game.IsInstalled ? Visibility.Visible : Visibility.Collapsed;
+        IcoLock.Text = _game.IsLocked ? "\uE72E" : "\uE785";
+        TxtLock.Text = Loc.T(_game.IsLocked ? "Locked" : "Keep this version");
+        BtnLock.ToolTip = Loc.T(_game.IsLocked
+            ? "“Update games” leaves this game alone. Click to allow updates again."
+            : "Locks the Glidepath version this game has now, so “Update games” leaves it alone. Use it when the game runs well.");
+        BtnGoBack.Visibility = _game.PreviousVersion != null ? Visibility.Visible : Visibility.Collapsed;
+        TxtGoBack.Text = Loc.T(string.IsNullOrEmpty(_game.PreviousVersion) || _game.PreviousVersion == _game.InstalledVersion
+            ? "Go back to the previous version" : $"Go back to v{_game.PreviousVersion}");
+    }
+
+    void Lock_Click(object sender, RoutedEventArgs e) { if (_game != null) ToggleLock(_game); }
+    void CardMenuLock_Click(object sender, RoutedEventArgs e) { if (Tagged(sender) is { } g) ToggleLock(g); }
+
+    void ToggleLock(GameEntry g)
+    {
+        try
+        {
+            VersionKeepService.SetLocked(g, !g.IsLocked);
+            g.IsLocked = !g.IsLocked;
+        }
+        catch (Exception ex) { ShowError(ex.Message); return; }
+        if (_game == g)
+        {
+            RefreshVersionButtons();
+            TxtGameSub.Text = $"{Loc.T(g.CardSubText)}   ·   {Loc.T(g.StatusLong)}";
+        }
+        RefreshLibraryHeader();
+        ShowToast(g.IsLocked ? Loc.F("{0} keeps its Glidepath version.", g.Name) : Loc.F("{0} can be updated again.", g.Name));
+    }
+
+    void GoBack_Click(object sender, RoutedEventArgs e)
+    {
+        if (_game == null) return;
+        if (VersionKeepService.Previous(_game) is not { } p) { ShowGame(_game, askToSave: true); return; }
+        if (!ConfirmLeave()) return;
+        if (Loc.Box(this, Loc.F("Bring back the Glidepath version {0} had before its last update?\n\nVersion: v{1}, saved {2}. The settings it had then come back too; today's are kept as glidepath.ini.before-go-back. The game is then locked, so “Update games” leaves it alone.",
+                                _game.Name, p.Version, Loc.Date(p.Saved)),
+                    "Go back to the previous version", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        try
+        {
+            VersionKeepService.GoBack(_game);
+            foreach (var r in _rows) r.Value = r.Original;
+            ShowGame(_game, askToSave: false);
+            RefreshLibraryHeader();
+            ShowToast(Loc.F("{0} is back on its earlier Glidepath version, and locked.", _game.Name));
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
+        {
+            ShowError("The game is running, so its files are in use. Close the game and try again.");
+        }
+        catch (Exception ex) { ShowError(ex.Message); }
     }
 
     void Uninstall_Click(object sender, RoutedEventArgs e)
@@ -1062,32 +1157,28 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SessionData? frames = null;
         try { var newestSession = SessionService.List(g).FirstOrDefault(); if (newestSession != null) frames = LoadSession(newestSession); } catch { }
         var report = StutterAnalysisService.Analyze(g, log, ini, _hw, frames);
-        var plan = OptimizerService.Plan(g, _hw, ini, report, log);
+        // Memory of the card not read: the budget Windows gave the game in its last session says about as much
+        if (_hw.VramMB == 0 && log.VramBudgetMB > 0) _hw.VramMB = (ulong)(log.VramBudgetMB * 1.04);
+        var gameLines = g.HasProfile ? EngineTweaksService.ReadSection(_ini.TemplateFor(g, SelectedVariant?.File), EngineTweaksService.Section) : new List<string>();
+        var plan = OptimizerService.Plan(g, _hw, ini, report, log, gameLines);
 
         string iniPath = IniService.IniPath(g);
         _optimizeBackup = (iniPath, File.Exists(iniPath) ? File.ReadAllText(iniPath) : null);
         string? beforeText = _optimizeBackup.Value.Text;
 
         var lines = plan.Changes.Select(c => c.Line).ToList();
-        if (plan.EnginePreset != null && EngineCard.Visibility != Visibility.Visible)
+        if (plan.EngineLines != null)
         {
-            // Detected as Unreal Engine from its session log even if its folder layout wasn't recognized earlier
-            var (folder, _, _) = EngineTweaksService.FindConfigFolder(g);
-            string useFolder = ini.TryGetValue("UE:ConfigFolder", out var cf) && !string.IsNullOrWhiteSpace(cf) ? cf.Trim() : folder;
-            _ini.Write(g, new[] { ("UE", "Enabled", "1"), ("UE", "ConfigFolder", useFolder) });
-            _ini.ReplaceSection(g, EngineTweaksService.Section, plan.EnginePreset.Lines);
-            lines.Add($"• {Loc.T("Streaming and memory clean-up")}: {Loc.T(plan.EnginePreset.Label)} ({Loc.T(plan.EngineReason)})");
-        }
-        else if (plan.EnginePreset != null && EngineCard.Visibility == Visibility.Visible && CmbEnginePreset.ItemsSource is List<EnginePresetItem> items)
-        {
-            // a game with its own tested engine settings gets those; others the set for this PC
-            var pick = items.FirstOrDefault(i => i.Id == "game") ?? items.FirstOrDefault(i => i.Id == plan.EnginePreset.Id);
-            if (pick != null)
+            if (EngineCard.Visibility != Visibility.Visible)
             {
-                CmbEnginePreset.SelectedItem = pick;
-                lines.Add($"• {Loc.T("Streaming and memory clean-up")}: " + (pick.Id == "game" ? Loc.T("this game's own tested settings")
-                                            : $"{Loc.T(plan.EnginePreset.Label)} ({Loc.T(plan.EngineReason)})"));
+                // Detected as Unreal Engine from its session log even if its folder layout wasn't recognized earlier
+                var (folder, _, _) = EngineTweaksService.FindConfigFolder(g);
+                string useFolder = ini.TryGetValue("UE:ConfigFolder", out var cf) && !string.IsNullOrWhiteSpace(cf) ? cf.Trim() : folder;
+                _ini.Write(g, new[] { ("UE", "Enabled", "1"), ("UE", "ConfigFolder", useFolder) });
+                _ini.ReplaceSection(g, EngineTweaksService.Section, plan.EngineLines);
             }
+            else SelectEngineLines(plan.EngineLines);
+            lines.Add($"• {Loc.T("Streaming and memory clean-up")}: {Loc.T(plan.EngineLabel)} ({Loc.T(plan.EngineReason)})");
         }
         int n = plan.Changes.Count == 0 && !EngineDirty ? 0 : ApplyChanges(plan.Changes);
         if (n < 0) { _optimizeBackup = null; return; }

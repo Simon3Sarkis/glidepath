@@ -83,6 +83,47 @@ public static class EngineTweaksService
     /// <summary>12 GB of video memory and 32 GB of RAM: the High-end preset's extra pools fit.</summary>
     public static bool IsHighEndPc(HardwareInfo hw) => hw.VramMB >= 11500 && hw.RamMB >= 30000;
 
+    /// <summary>
+    /// Engine settings that keep extra video memory around for reuse. Right on a 12 GB card or more;
+    /// on a smaller one the game needs that memory itself, so they go and the engine's own (smaller)
+    /// values apply.
+    /// </summary>
+    static readonly HashSet<string> BigPoolKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "r.RenderTargetPoolMin",
+        "RHI.TransientAllocator.TextureCacheSize",
+        "RHI.TransientAllocator.BufferCacheSize",
+        "RHI.TransientAllocator.GarbageCollectLatency",
+        "RHI.TransientResource.GarbageCollectLatency",
+        "RHI.TransientAllocator.MinimumHeapSize",
+        "r.Nanite.Streaming.NumInitialRootPages",
+    };
+
+    /// <summary>
+    /// The same engine settings, sized for this card: below 12 GB the bigger memory pools are left out,
+    /// and below 16 GB a texture pool set in MB takes at most a quarter of the card. Everything else
+    /// stays. A card of 16 GB or more, or one whose memory isn't known, gets the lines as they are.
+    /// </summary>
+    public static List<string> FitToCard(IEnumerable<string> lines, HardwareInfo hw)
+    {
+        var fit = new List<string>();
+        foreach (string raw in lines)
+        {
+            string line = NormalizeLine(raw);
+            int eq = line.IndexOf('=');
+            string key = eq > 0 ? line[..eq] : line, value = eq > 0 ? line[(eq + 1)..] : "";
+            if (hw.VramMB > 0 && hw.VramMB < 11500 && BigPoolKeys.Contains(key)) continue;
+            if (hw.VramMB > 0 && hw.VramMB < 15000 && key.Equals("r.Streaming.PoolSize", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(value, out int poolMB))
+            {
+                int most = Math.Max(1000, (int)hw.VramMB / 4 / 100 * 100);
+                if (poolMB > most) line = $"{key}={most}";
+            }
+            fit.Add(line);
+        }
+        return fit;
+    }
+
     public static EnginePreset RecommendedFor(HardwareInfo hw) => IsHighEndPc(hw) ? HighEnd : AnyPc;
 
     /// <summary>The key=value lines of an ini section, as written (comments and blanks left out).</summary>
