@@ -5,6 +5,11 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
+## Next version
+
+- FINAL FANTASY VII REBIRTH profile: `[Shaders] AsyncEffects = 1`, so a new object no longer holds a frame
+  up while its shader is built (a 52 ms frame). Play-tested on 2026-12-13 with 0.7.8 and empty shader caches.
+
 ## 0.7.9
 
 - Manager, `VersionKeepService.cs`: lock a game to its Glidepath version, go back to the version before
