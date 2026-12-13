@@ -659,6 +659,7 @@ static void Hold(const std::string& key, ID3D12PipelineState* pso, bool addRef)
 // ----------------------------------------------------------------------------
 // The file
 // ----------------------------------------------------------------------------
+static int s_neededFirst = 0;   // 0.7.8: [Shaders] PreloadNeededFirst (further down)
 static void LoadFile()
 {
     FILE* f = NULL;
@@ -732,7 +733,7 @@ static void LoadFile()
         PLOG("SHADERS: %llu bytes at the end of the file were cut off and dropped", (unsigned long long)(size - good));
     }
     // scene changes first (seen after the first minute), then the rest; within each, in the order seen
-    std::stable_sort(work.begin(), work.end(), [](const std::pair<UINT32, size_t>& a, const std::pair<UINT32, size_t>& c) {
+    if (!s_neededFirst) std::stable_sort(work.begin(), work.end(), [](const std::pair<UINT32, size_t>& a, const std::pair<UINT32, size_t>& c) {
         return (a.first >= 60) > (c.first >= 60);
     });
     for (auto& wk : work) s_work.push_back({ wk.first, &keys[wk.second] });
@@ -761,6 +762,84 @@ static void Flush()
 
 static double Secs(LONGLONG t) { return t / (double)s_freq; }
 
+// GLIDEPATH 0.7.8: [Shaders] PreloadNeededFirst. With every cache empty the whole recording takes most of a minute,
+// and RE4's first minute of play stuttered on pipelines that were in it, near the end (2026-12-13). The ones a frame
+// can wait for (asked by a thread of normal priority, not a background precompile) are noted with the time they were
+// first asked for, and the next launch builds them first. glidepath_needed.bin: magic, then { key hash, ms } pairs.
+static char s_neededPath[MAX_PATH] = "";
+static const char NEEDED_MAGIC[9] = "GPNEED01";
+struct Needed { UINT64 h; UINT32 ms, zero; };
+static SRWLOCK s_needLock = SRWLOCK_INIT;
+static std::unordered_map<UINT64, UINT32> s_needed;   // key hash -> ms after the device was made
+static std::vector<Needed> s_needNew;                 // not in the file yet
+static UINT64 NeedHash(const std::string& key) { return Fnv(key.data(), key.size()); }
+
+static void NeedLoad()
+{
+    FILE* f = NULL;
+    if (fopen_s(&f, s_neededPath, "r+b") || !f) return;
+    char m[8] = {}; Needed e;
+    // the game closed mid-write: cut the part record off, or everything appended after it would be read askew
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    if (size >= 8 && (size - 8) % sizeof(Needed)) _chsize_s(_fileno(f), size - (size - 8) % (long)sizeof(Needed));
+    fseek(f, 0, SEEK_SET);
+    if (fread(m, 1, 8, f) == 8 && !memcmp(m, NEEDED_MAGIC, 8))
+        while (fread(&e, sizeof(e), 1, f) == 1 && s_needed.size() < 200000)
+        {
+            auto in = s_needed.emplace(e.h, e.ms);
+            if (!in.second && e.ms < in.first->second) in.first->second = e.ms;
+        }
+    fclose(f);
+}
+
+static void NeedNote(const std::string& key)
+{
+    if (!s_t0) return;
+    UINT64 h = NeedHash(key);
+    AcquireSRWLockShared(&s_needLock);
+    bool known = s_needed.count(h) != 0;
+    ReleaseSRWLockShared(&s_needLock);
+    if (known) return;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    Needed e = { h, (UINT32)(Secs(now.QuadPart - s_t0) * 1000.0), 0 };
+    AcquireSRWLockExclusive(&s_needLock);
+    if (s_needed.size() < 200000 && s_needed.emplace(h, e.ms).second) s_needNew.push_back(e);
+    ReleaseSRWLockExclusive(&s_needLock);
+}
+
+static void NeedFlush()
+{
+    std::vector<Needed> out;
+    AcquireSRWLockExclusive(&s_needLock);
+    out.swap(s_needNew);
+    ReleaseSRWLockExclusive(&s_needLock);
+    if (out.empty()) return;
+    bool fresh = GetFileAttributesA(s_neededPath) == INVALID_FILE_ATTRIBUTES;
+    FILE* f = NULL;
+    if (fopen_s(&f, s_neededPath, "ab") || !f) return;
+    if (fresh) fwrite(NEEDED_MAGIC, 1, 8, f);
+    fwrite(out.data(), sizeof(Needed), out.size(), f);
+    fclose(f);
+}
+
+// The size of a pipeline's compute shader (0: a graphics one). The huge ones take the driver 0.4-0.6 s each with an empty
+// cache, and frames hardly ever wait for them: RE4, cold (2026-12-13): 380 of the first 1,850 recorded pipelines are
+// compute shaders over 60 KB; frames waited for 2 of those, and for hundreds of the others - the game's drawing thread
+// built 58 ms of shaders in one frame 39 s into the session while the preload was still busy with the huge ones.
+static const UINT32 BIG_COMPUTE = 60 * 1024;
+static UINT32 ComputeSize(const std::string& key)
+{
+    for (size_t q = 0; q + 8 <= key.size(); )
+    {
+        UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
+        if (len > key.size() - q - 8) break;
+        if (type == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS && len >= 20) return *(const UINT32*)&key[q + 8 + 16];
+        q += 8 + len;
+    }
+    return 0;
+}
+
 static DWORD WINAPI WriterThread(LPVOID)
 {
     LONGLONG lastStat = 0;
@@ -768,6 +847,7 @@ static DWORD WINAPI WriterThread(LPVOID)
     {
         Sleep(2000);
         Flush();
+        if (s_neededFirst) NeedFlush();
         LARGE_INTEGER now; QueryPerformanceCounter(&now);
         if (s_t0 && Secs(now.QuadPart - lastStat) >= 30)
         {
@@ -802,9 +882,19 @@ static DWORD WINAPI WriterThread(LPVOID)
 // ----------------------------------------------------------------------------
 static volatile LONG s_next;
 
-static DWORD WINAPI PreloadWorker(LPVOID)
+int  GpPreloadSpareCores();   // glidepath.cpp: [Shaders] PreloadSpareCores - processors the game doesn't use, 0 = none
+bool GpRunOnSpareCores(int n);
+static bool s_preSpare = false;
+static int  s_preSparePause = 0;   // testing: [Shaders] TestSparePause = 1 pauses the preload for the game's compiles all the same
+
+static DWORD WINAPI PreloadWorker(LPVOID param)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    if (s_preSpare && !GpRunOnSpareCores((int)(INT_PTR)param))
+    {
+        static volatile LONG said;
+        if (!InterlockedExchange(&said, 1)) PLOG("SHADERS: a preload thread couldn't move to the cores the game doesn't use (error %lu)", GetLastError());
+    }
     SetThreadDescription(GetCurrentThread(), L"Glidepath pipeline preload");
     for (;;)
     {
@@ -816,14 +906,16 @@ static DWORD WINAPI PreloadWorker(LPVOID)
         // when loaded in early (run 8). Run 10 (this way): play after a cold launch was smooth.
         const bool own = true;
         volatile LONG& gameBusy = s_gameCompilingFg;
-        while (gameBusy > 0 && !s_preStop) Sleep(5);
+        // 0.7.8: not on cores of its own (PreloadSpareCores): nothing of the game's waits for those
+        const bool pause = !s_preSpare || s_preSparePause;
+        while (pause && gameBusy > 0 && !s_preStop) Sleep(5);
         // When the driver shader cache is cold (e.g. after a driver update or cache clear):
         // cap to 1 thread on sustained cold compiles (>=10 ms each) so the game stays playable,
         // or 2 threads during mild cold compiles once gameplay is underway.
         bool deepCold = !own && s_preColdRun >= 10;
         if (deepCold && s_asked >= 10 && !InterlockedExchange(&s_preColdWarned, 1))
             PLOG("SHADERS: graphics driver cache is cold - throttling preload to 1 thread (run 'Prepare shaders now' in Glidepath Manager for instant startups)");
-        while (!s_preStop && (gameBusy > 0 ||
+        while (!s_preStop && ((pause && gameBusy > 0) ||
                (deepCold && s_asked >= 10 && s_preActive >= 1) ||
                (!own && s_preCold && s_asked >= 50 && s_preActive >= 2)))
             Sleep(5);
@@ -932,22 +1024,64 @@ void PsoWaitPreloadTime(const char* who)
     }
 }
 
+// For readymsg.cpp, read only: 0 not started, 1 busy, 2 done, 3 stopped; the share done and the seconds since it started.
+// A huge compute shader (they come last) takes about 20 times as long as another pipeline: counted alike, the number
+// would stand at 98% for the last 15 s.
+static volatile LONG s_preBig;
+int PsoPreloadProgress(double* share, double* secs)
+{
+    *share = 0; *secs = 0;
+    if (!s_preStarted || !s_t0Pre) return 0;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    *secs = Secs(now.QuadPart - s_t0Pre);
+    if (s_preStop) return 3;
+    if (!s_preRunning) { *share = 1; return 2; }
+    double total = s_preTotal, big = s_preBig, done = s_preDone, quick = total - big;
+    double units = done <= quick ? done : quick + (done - quick) * 20.0;
+    *share = total > 0 ? units / (quick + big * 20.0) : 0;
+    return 1;
+}
+
 static DWORD WINAPI PreloadStart(LPVOID)
 {
     WaitForSingleObject(s_loaded, INFINITE);
     if (!s_cfg.preload || s_work.empty()) return 0;
     PsoWaitPreloadTime("SHADERS: preload");
     int n = s_cfg.threads > 0 ? s_cfg.threads : AutoThreads(4, 4, 4);   // 16+ threads: 4, 8: 2, 4-6: 1
+    int spare = GpPreloadSpareCores();   // 0.7.8
+    s_preSpare = spare > 0;
+    if (s_cfg.threads <= 0 && spare - 2 > n) n = spare - 2;
     s_preTotal = (LONG)s_work.size();
     s_preRunning = n;
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
     s_preStarted = 1;
     s_t0Pre = now.QuadPart;
-    PLOG("SHADERS: the game has made %ld pipelines itself - preloading %ld recorded ones on %d threads (scene-change ones first)",
-         s_asked, s_preTotal, n);
+    int needed = 0, big = 0;
+    if (s_neededFirst)
+    {
+        // the ones a frame has waited for, in the order it asked; then the rest as recorded - the earliest sessions'
+        // first, which is where play starts (a later one is mostly the game's own background list); the huge compute
+        // shaders no frame has waited for at the very end
+        std::vector<std::pair<UINT32, std::pair<UINT32, const std::string*>>> order;
+        for (auto& wk : s_work)
+        {
+            auto it = s_needed.find(NeedHash(*wk.second));
+            bool late = it == s_needed.end() && ComputeSize(*wk.second) > BIG_COMPUTE;
+            order.push_back({ it != s_needed.end() ? it->second : late ? ~0u : ~0u - 1, wk });
+            if (it != s_needed.end()) ++needed;
+            if (late) ++big;
+        }
+        std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+        for (size_t i = 0; i < order.size(); ++i) s_work[i] = order[i].second;
+        s_preBig = big;
+    }
+    char ord[140] = "scene-change ones first";
+    if (s_neededFirst) _snprintf_s(ord, sizeof(ord), _TRUNCATE, "the %d a frame has waited for first, then as recorded, %d huge compute shaders last", needed, big);
+    PLOG("SHADERS: the game has made %ld pipelines itself - preloading %ld recorded ones on %d threads%s (%s)",
+         s_asked, s_preTotal, n, s_preSpare ? ", on the cores the game doesn't use" : "", ord);
     for (int i = 0; i < n; ++i)
     {
-        HANDLE t = CreateThread(NULL, 0, PreloadWorker, NULL, 0, NULL);
+        HANDLE t = CreateThread(NULL, 0, PreloadWorker, (LPVOID)(INT_PTR)i, 0, NULL);
         if (t) CloseHandle(t); else InterlockedDecrement(&s_preRunning);
     }
     return 0;
@@ -975,6 +1109,8 @@ extern const int VT_CreateCommandList, VT_L_Close, VT_L_Reset, VT_L_ClearState, 
 }
 bool GpPatchSlot(void** vt, int idx, void* detour, void** orig);   // glidepath.cpp
 bool GpHookCode(void* target, void* detour, void** orig);          // glidepath.cpp
+LONGLONG GpQpc0();                                                 // glidepath.cpp: the hitch log's clock
+bool GpUseSpareCores();                                            // glidepath.cpp: the calling thread off the game's big-cache cores; false = it can't leave them
 
 
 struct AsyncPso;
@@ -2167,7 +2303,7 @@ static void ScoutInit(const char* ini, const char* dir)
 //  compute pipelines too, with nothing skipped. The scan stops once every
 //  shader the recipes name has been found.
 struct Recipe { std::string key; LONG missing; UINT32 seconds; bool compute; bool guess; };
-static int s_ahead = 0, s_aheadThreads = 0, s_aheadScanThreads = 8;
+static int s_ahead = 0, s_aheadThreads = 0, s_aheadScanThreads = 8, s_aheadStopAt = 0;
 static std::vector<Recipe> s_recipes;
 static std::unordered_map<std::string, std::vector<int>> s_aheadWants;      // digest -> recipes waiting for it (s_aheadLock)
 static std::unordered_map<std::string, UINT32> s_aheadSize;                 // digest -> the size the recipe names
@@ -2966,6 +3102,7 @@ static volatile LONG64 s_scanRead;
 // committed page grew the game from 5 to 12.8 GB and took 43-60 s a pass; asking Windows
 // about each of 3.5 million pages (QueryWorkingSetEx) took 12 s a pass on one thread and
 // still 8.4 s on eight - the question itself is serialized inside Windows.
+static volatile bool s_scanConfined = false;   // 0.7.8: this pass reads with one thread on the game's own cores
 static DWORD WINAPI AheadScanWorker(LPVOID)
 {
     const SIZE_T SLICE = 4u << 20, OVERLAP = 1u << 20;
@@ -2973,6 +3110,12 @@ static DWORD WINAPI AheadScanWorker(LPVOID)
     BYTE* scratch = (BYTE*)VirtualAlloc(NULL, SLICE + OVERLAP, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     HANDLE me = GetCurrentProcess();
     SetThreadPriority(GetCurrentThread(), s_scanGentle ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
+    // 0.7.8: these threads are new each pass and live 0.1-0.5 s, so the half-second loop that moves Glidepath's threads
+    // off the game's cores ([Advanced] CacheCores = split) never got to them in time. Eight of them read gigabytes
+    // through the V-Cache die's cache and the same frame work took 3.4x as long (tools/scantest); in Stellar Blade both
+    // bursts of 20-28 ms frames after loading were exactly the two reads (run 14, 2026-12-12).
+    SetThreadDescription(GetCurrentThread(), L"Glidepath shader scan");
+    if (!GpUseSpareCores() && s_scanConfined) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     for (;;)
     {
         LONG i = InterlockedIncrement(&s_scanNext) - 1;
@@ -3005,6 +3148,7 @@ static DWORD WINAPI AheadScanWorker(LPVOID)
 static DWORD WINAPI AheadScanThread(LPVOID)
 {
     SetThreadDescription(GetCurrentThread(), L"Glidepath shader scan");
+    GpUseSpareCores();   // 0.7.8
     if (s_loaded) WaitForSingleObject(s_loaded, INFINITE);   // wait so s_fileBuf's address range is settled before scanning
     const SIZE_T CHUNK = 16u << 20, OVERLAP = 2u << 20;   // a shader across a slice's end is caught by the overlap
     LONG lastFound = -1; int idle = 0;
@@ -3033,6 +3177,14 @@ static DWORD WINAPI AheadScanThread(LPVOID)
             if (!s_aheadCompute) break;
         }
         bool mostlyDone = total > 0 && (size_t)s_aheadFound * 100 >= total * 98;
+        // 0.7.8: [Shaders] AheadStopAt = percent - with that share of the shaders found, the rest isn't worth reading
+        // gigabytes for while the game is played
+        if (s_aheadStopAt && total > 0 && (size_t)s_aheadFound * 100 >= total * s_aheadStopAt)
+        {
+            PLOG("AHEAD: %ld of %zu shaders found (%d%% or more) at %.1f s - the scan stops for this session ([Shaders] AheadStopAt) | %ld pipelines built ahead so far",
+                 s_aheadFound, total, s_aheadStopAt, AheadSecs(), s_aheadBuilt);
+            break;
+        }
         // Gentle once nearly all recipes' shaders are found or nothing new turned up for a few passes.
         bool quiet = (s_aheadLiveOnly ? (idle >= 2) : (complete || mostlyDone || idle >= 6)) && AheadSecs() > activeUntil;
         if (quiet)
@@ -3111,6 +3263,11 @@ static DWORD WINAPI AheadScanThread(LPVOID)
         InterlockedExchange64(&s_scanRead, 0);
         bool gentle = quiet;
         int nThreads = gentle && s_aheadScanThreads > 2 ? 2 : s_aheadScanThreads;
+        // 0.7.8: where the threads can't leave the game's cores, one at the lowest priority: the same frame work takes 1.3x
+        // as long meanwhile, with four it took 1.7x (tools/scantest, rounds). Not while a recipe file's shaders are still
+        // coming in: there being early is what saves the shader hitches.
+        s_scanConfined = !GpUseSpareCores() && (s_aheadLiveOnly || mostlyDone || quiet);
+        if (s_scanConfined) nThreads = 1;
         InterlockedExchange(&s_scanGentle, gentle ? 1 : 0);
         InterlockedExchange(&s_scanBusy, nThreads);
         for (int i = 0; i < nThreads; ++i)
@@ -3132,13 +3289,18 @@ static DWORD WINAPI AheadScanThread(LPVOID)
         else if (pass <= 3 || s_aheadFound != lastFound || pass % 40 == 0)
             PLOG("AHEAD: scan %ld at %.1f s - %.0f MB private memory in use (of %.0f MB in use in all) read in %.0f ms (%.0f ms listing it) | shaders found %ld of %zu | recipes ready %ld of %zu, built %ld, the game had first %ld, unpacked %ld, bad copies %ld",
                  pass, AheadSecs(), s_scanRead / 1048576.0, inUse / 1048576.0, ms, listMs, s_aheadFound, total, s_aheadReady, s_recipes.size(), s_aheadBuilt, s_aheadHad, s_aheadUnpacked, s_aheadBad);
+        else if (gentle)   // 0.7.8: say when it ran, to set against the HITCH lines
+            PLOG("AHEAD: quiet scan from %.1f to %.1f ms (%d threads, %.0f MB, %.0f ms listing) - nothing new",
+                 (a.QuadPart - GpQpc0()) * 1000.0 / s_freq, (b.QuadPart - GpQpc0()) * 1000.0 / s_freq, nThreads, s_scanRead / 1048576.0, listMs);
         LONG deltaFound = s_aheadLiveOnly ? (lastGuess >= 0 ? (s_guessShaders - lastGuess) : 0)
                                           : (lastFound >= 0 ? (s_aheadFound - lastFound) : 0);
         idle = (s_aheadLiveOnly ? (deltaFound < 8) : (deltaFound == 0)) ? idle + 1 : 0;
         lastFound = s_aheadFound;
         LONG64 mb = (LONG64)(s_scanRead >> 20);
         // Only extend fast scanning when a meaningful batch (>=10 shaders) is still loading in
-        if ((!s_aheadLiveOnly && s_guessShaders != lastGuess && !mostlyDone) || lastMB < 0 || deltaFound >= 10) activeUntil = AheadSecs() + 3;
+        // (0.7.8: never once nearly all of them are found - 24 late ones out of 25387 put Stellar Blade's load-in back
+        // under eight scanning threads)
+        if ((!s_aheadLiveOnly && s_guessShaders != lastGuess && !mostlyDone) || lastMB < 0 || (deltaFound >= 10 && !mostlyDone)) activeUntil = AheadSecs() + 3;
         lastGuess = s_guessShaders; lastMB = mb;
         if (s_aheadLiveOnly && pass >= 6)
         {
@@ -4414,6 +4576,8 @@ static void AheadInit(const char* ini, const char* dir)
     if (!s_ahead) return;
     s_aheadThreads = GetPrivateProfileIntA("Shaders", "AheadThreads", 0, ini);
     s_aheadDump = GetPrivateProfileIntA("Shaders", "AheadDump", 0, ini) ? 1 : 0;
+    s_aheadStopAt = GetPrivateProfileIntA("Shaders", "AheadStopAt", 0, ini);   // 0.7.8: percent, 0 = never
+    if (s_aheadStopAt < 50 || s_aheadStopAt > 100) s_aheadStopAt = 0;
     _snprintf_s(s_aheadDumpPath, sizeof(s_aheadDumpPath), _TRUNCATE, "%sglidepath_badcopies.bin", dir);
     if (s_aheadDump) DeleteFileA(s_aheadDumpPath);
     if (s_aheadThreads <= 0 || s_aheadThreads > 64)
@@ -4615,6 +4779,9 @@ void PsoInit(const char* ini, const char* dir)
     if (s_cfg.maxHeld < 0) s_cfg.maxHeld = 60000;
     s_cfg.after   = GetPrivateProfileIntA("Shaders", "PreloadAfter", PRELOAD_AFTER_GAME_PSOS, ini);
     if (s_cfg.after < 0) s_cfg.after = PRELOAD_AFTER_GAME_PSOS;
+    s_neededFirst = GetPrivateProfileIntA("Shaders", "PreloadNeededFirst", 0, ini) == 1 && s_cfg.preload;
+    if (s_neededFirst) { _snprintf_s(s_neededPath, sizeof(s_neededPath), _TRUNCATE, "%sglidepath_needed.bin", dir); NeedLoad(); }
+    s_preSparePause = GetPrivateProfileIntA("Shaders", "TestSparePause", 0, ini);
     s_testIgnoreExe = GetPrivateProfileIntA("Shaders", "TestIgnoreExe", 0, ini);
     { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); s_freq = fq.QuadPart; }
     s_async = GetPrivateProfileIntA("Shaders", "Async", 0, ini) ? 1 : 0;
@@ -4801,11 +4968,13 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     InterlockedIncrement(&s_asked);
     std::string key;
     std::vector<ShaderRef> shaders;
+    const bool lowPrio = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL && !FrameWorkerThread();
     if (!pp || !MakeKey(desc, key, &shaders))
     {
         InterlockedIncrement(&s_notRecordable);
         return orig(d, desc, riid, pp);
     }
+    if (s_neededFirst && !lowPrio) NeedNote(key);   // 0.7.8
     if (shaders.size() == 1) LibNote(shaders[0].digest, key);
     const bool gfxAhead = shaders.size() > 1 && s_gfxState != LIB_OFF && GfxNote(shaders, key);   // 0.7.8
     if (shaders.size() == 1)
@@ -4843,7 +5012,6 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     // GLIDEPATH 0.4: a graphics pipeline not held yet - a stand-in at once, compiled in the background
     // a loading burst (the queue already long): made the normal way, as before - stand-ins are for
     // the few new pipelines mid-play, not thousands at once (their objects would stay hidden long)
-    const bool lowPrio = GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_NORMAL && !FrameWorkerThread();
     const bool bgStand = s_async && s_asyncBackground && lowPrio;   // 0.7.7
     bool busy = s_async && (bgStand ? s_aBgBytes >= ((LONG64)s_asyncBgMaxMB << 20) : s_aQueued >= s_asyncMaxQueue);
     if (busy) InterlockedIncrement(bgStand ? &s_aBgFull : &s_aBusy);

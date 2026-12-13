@@ -306,6 +306,13 @@ Marked `GLIDEPATH` in the source.
   own engine shaders from its pak files on the player's PC and builds the compute ones at the
   title screen; `AheadLibraryGraphics` does the same for the full-screen graphics passes, and
   `AsyncEffects = 2` adds decals to the stand-ins. High on Life gets a tested setup with all three.
+- `pso.cpp`, `glidepath.cpp` (0.7.8): `[Shaders] PreloadSpareCores` builds the recorded pipelines on
+  the cores a Ryzen X3D game doesn't use, one processor per thread; `PreloadNeededFirst` builds the
+  ones a frame had to wait for first and the huge compute shaders last.
+- `readymsg.cpp` (0.7.8): `[Shaders] PreloadMessage`, "Preparing shaders 62%" and "Ready to play" in a
+  small window of its own, only while a cold start is still building.
+- `directviews.cpp` (0.7.8): `[Fix] DirectStreamViews`, RE Engine streaming descriptors past a
+  `d3d12.dll` mod's device (RESIDENT EVIL 4 with RE4RS).
 - 0.7.6: a new `glidepath.ini` starts with only shader caching on (`[UE] Enabled`,
   `[Fix] Suballocate`, `RaiseCopyQueue` and `[FrameRate] TimerResolution` are off unless a
   setup turns them on); `[Glidepath] Enabled = 0` turns everything off. `[UE] Enabled = 0`

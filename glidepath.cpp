@@ -88,7 +88,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <tlhelp32.h>
+#include "ownthreads.h"
+#include "directviews.h"
 #include <intrin.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -181,6 +182,7 @@ struct Config
     int  hostBlockMB = 32;
     int  subSysBuffers = 0;   // GLIDEPATH 0.6.9: SuballocateSystemBuffers
     int  maxHostPoolMB = 512;
+    int  bigUploadMB = 0;     // GLIDEPATH 0.7.8: [Fix] BigUploadMB (read at launch) - one large upload buffer's memory kept ready
     int  reflex = 1;   // GLIDEPATH: 1 = leave NVIDIA Reflex to the game (DLSS frame generation needs it)
     int  maxFps = 0;
     int  autoCap = 0;      // GLIDEPATH 0.6: [FrameRate] AutoCap - cap just under the screen's refresh rate when MaxFps = 0
@@ -189,6 +191,7 @@ struct Config
     int  raiseDirectQueue = 0;
     int  subGpuTextures   = 0;
     int  subZeroedUavTex  = 0;   // GLIDEPATH: [Fix] ZeroedGpuWrittenTextures - zero-filled GPU-written textures into the ZEROED pool
+    int  subFreshUavTex   = 0;   // GLIDEPATH 0.7.8: [Fix] FreshGpuWrittenTextures - not zero-filled ones too (RE4: 15-31 in one job, 4-7 ms of a frame)
     int  subZeroed        = 0;   // GLIDEPATH: [Fix] SuballocateZeroed (read at launch) - zero-filled requests get their own pool
     int  subNotResident   = 0;   // GLIDEPATH: [Fix] SuballocateNotResident (read at launch) - also pool CREATE_NOT_RESIDENT (0x800) requests into resident blocks
     int  deferVirtualFree = 0;   // GLIDEPATH: [Fix] DeferVirtualFree (read at launch) - offload VirtualFree(MEM_RELEASE) to a background thread
@@ -322,6 +325,19 @@ static const char* DEFAULT_INI =
 "; low priority. 0 = 4 (default). It starts once the game has made its own\n"
 "; first pipelines, and stops by itself if the driver refuses any.\n"
 "PreloadThreads = 0\n"
+"; (read at launch) For a Ryzen with two sizes of L3 cache (X3D) and CacheCores\n"
+"; on: build them on the cores the game doesn't use, with all of those but two\n"
+"; (PreloadThreads = 0). 1 = on, 0 = off (default)\n"
+"PreloadSpareCores = 0\n"
+"; (read at launch) Remember which pipelines the game's own threads had to wait\n"
+"; for, and when (glidepath_needed.bin), and build those first. 1 = on, 0 = off\n"
+"PreloadNeededFirst = 0\n"
+"\n"
+"; (read at launch) A small message over the game while the recorded pipelines\n"
+"; are still being built, with how far it is, then \"Ready to play\". Only after\n"
+"; 3 s of building (empty caches); drawn outside the game's picture.\n"
+"; 1 = on, 0 = off\n"
+"PreloadMessage = 0\n"
 "\n"
 "; (read at launch) The most pipelines kept (each takes a little memory).\n"
 "MaxHeld = 60000\n"
@@ -376,6 +392,11 @@ static const char* DEFAULT_INI =
 "; GPU writes itself. Safe there: their pages have never been used, so they\n"
 "; hold no earlier resource's leftovers. 1 = on, 0 = off (default)\n"
 "ZeroedGpuWrittenTextures = 0\n"
+"\n"
+"; (read at launch) With SuballocateZeroed, the same for textures the GPU writes\n"
+"; itself that the game did not ask to be zero-filled: they get never-used pages\n"
+"; too. 1 = on, 0 = off (default)\n"
+"FreshGpuWrittenTextures = 0\n"
 "\n"
 "; (read at launch) Also pool resources created with the not-resident flag\n"
 "; (D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT, 0x800 - used heavily by Northlight\n"
@@ -566,6 +587,8 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.hostBlockMB   = GetPrivateProfileIntA(fix, "HostBlockMB", fb.hostBlockMB, ini);
     c.subSysBuffers = GetPrivateProfileIntA(fix, "SuballocateSystemBuffers", fb.subSysBuffers, ini) != 0;
     c.maxHostPoolMB = GetPrivateProfileIntA(fix, "MaxHostPoolMB", fb.maxHostPoolMB, ini);
+    c.bigUploadMB   = GetPrivateProfileIntA(fix, "BigUploadMB", fb.bigUploadMB, ini);
+    if (c.bigUploadMB < 0) c.bigUploadMB = 0; else if (c.bigUploadMB > 2048) c.bigUploadMB = 2048;
     c.logging = GetPrivateProfileIntA(adv, "Logging", fb.logging, ini);
     c.hitchMs = GetPrivateProfileIntA(adv, "HitchMs", fb.hitchMs, ini);
     GetPrivateProfileStringA(adv, "CaptureKey", fb.captureKey, c.captureKey, sizeof(c.captureKey), ini);
@@ -573,6 +596,7 @@ static void ReadKeys(Config& c, const Config& fb, const char* ini, const char* f
     c.subGpuTextures   = GetPrivateProfileIntA(adv, "SuballocateGpuWrittenTextures", fb.subGpuTextures, ini) ? 1 : 0;
     c.subZeroed        = GetPrivateProfileIntA(fix, "SuballocateZeroed", fb.subZeroed, ini) ? 1 : 0;
     c.subZeroedUavTex  = GetPrivateProfileIntA(fix, "ZeroedGpuWrittenTextures", fb.subZeroedUavTex, ini) ? 1 : 0;
+    c.subFreshUavTex   = GetPrivateProfileIntA(fix, "FreshGpuWrittenTextures", fb.subFreshUavTex, ini) ? 1 : 0;
     c.subNotResident   = GetPrivateProfileIntA(fix, "SuballocateNotResident", fb.subNotResident, ini) ? 1 : 0;
     c.deferVirtualFree = GetPrivateProfileIntA(fix, "DeferVirtualFree", fb.deferVirtualFree, ini) ? 1 : 0;
     c.adjustVramReport = GetPrivateProfileIntA(fix, "AdjustVramReport", fb.adjustVramReport, ini) ? 1 : 0;
@@ -807,29 +831,106 @@ static DWORD_PTR g_splitVCacheMask = 0;
 static DWORD_PTR g_splitOtherMask  = 0;
 static DWORD_PTR g_cacheDieMask    = 0;   // GLIDEPATH 0.6.9: the larger-L3 cores (HITCH lines' cpu part), 0 = one kind of core
 static DWORD     g_splitMainTid    = 0;
+// GLIDEPATH 0.7.8: the cores without the largest L3 cache, where Glidepath's own searching threads belong whatever
+// [Advanced] CacheCores says; 0 = all cores have the same cache, or more than one processor group
+static DWORD_PTR SmallCacheCores()
+{
+    DWORD len = 0; DWORD_PTR procMask = 0, sysMask = 0;
+    GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
+    if (!len || GetActiveProcessorGroupCount() > 1 || !GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask)) return 0;
+    BYTE* buf = (BYTE*)malloc(len);
+    if (!buf) return 0;
+    DWORD_PTR big = 0; DWORD bigSize = 0, smallSize = 0xFFFFFFFF;
+    if (GetLogicalProcessorInformationEx(RelationCache, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len))
+        for (DWORD off = 0; off < len; )
+        {
+            auto* e = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + off);
+            if (e->Relationship == RelationCache && e->Cache.Level == 3)
+            {
+                if (e->Cache.CacheSize > bigSize) { bigSize = e->Cache.CacheSize; big = 0; }
+                if (e->Cache.CacheSize == bigSize) big |= (DWORD_PTR)e->Cache.GroupMask.Mask;
+                if (e->Cache.CacheSize < smallSize) smallSize = e->Cache.CacheSize;
+            }
+            off += e->Size;
+        }
+    free(buf);
+    return big && smallSize < bigSize ? sysMask & ~big : 0;
+}
+// Moves the calling thread there. False = the whole game is kept on its big-cache cores (CacheCores = 1/auto, or a tool
+// like Process Lasso) and the thread can't leave them. SetThreadGroupAffinity could, but Windows then lifts the limit for
+// every thread the game starts afterwards (checked on Windows 11, 2026-12-12) - so it isn't used.
+bool GpUseSpareCores()
+{
+    static const DWORD_PTR spare = SmallCacheCores();
+    DWORD_PTR proc = 0, sys = 0;
+    if (!spare) return true;   // all cores are the same: nothing to move away from
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) || !(proc & spare)) return false;
+    return SetThreadAffinityMask(GetCurrentThread(), proc & spare) != 0;
+}
+// GLIDEPATH 0.7.8: [Shaders] PreloadSpareCores. CacheCores = 1/auto keeps the whole process on the big-cache cores,
+// Glidepath's shader preload with it: RE4 after a driver change (2026-12-12) had those cores 60-100% busy and the
+// others idle, and the preload took 60 s. SetThreadGroupAffinity puts a preload thread on the idle ones; Windows then
+// starts new threads on every core, so DllMain puts each new thread of the game back where CacheCores had it.
+static int               g_preloadSpare = 0;       // the setting, read in DllMain (thread notifications depend on it)
+static DWORD_PTR         g_confinedTo = 0;         // the mask CacheCores gave the process; 0 = not confined by it
+static volatile LONG     g_spareLent = 0;          // 1 once a thread of ours was put outside that mask
+
+// How many processors the preload may use besides the game's; 0 = none (setting off, or all cores are the same)
+int GpPreloadSpareCores()
+{
+    if (!g_preloadSpare) return 0;
+    DWORD_PTR spare = SmallCacheCores(), proc = 0, sys = 0;
+    if (!spare || !GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) return 0;
+    if (!(proc & spare) && proc != g_confinedTo) return 0;   // a tool like Process Lasso did that: left alone
+    int n = 0; for (DWORD_PTR m = spare; m; m &= m - 1) ++n;
+    return n;
+}
+// Each thread gets one processor of its own (n = 0, 1, ...), from the top down. In Windows' Game Mode the cores the
+// game doesn't use are parked: threads allowed on all of them were packed onto the one core left awake, and 14 preload
+// threads did a seventh of the work (2026-12-13: that half 13% busy; RE4's cold launch, 4,324 pipelines in 34 s).
+// A thread that may only run on one processor runs there, parked or not (88% busy, Game Mode on).
+bool GpRunOnSpareCores(int n)
+{
+    int have = GpPreloadSpareCores();
+    if (!have) return false;
+    DWORD_PTR spare = SmallCacheCores(), one = 0;
+    for (int skip = n % have, b = (int)sizeof(DWORD_PTR) * 8 - 1; b >= 0; --b)
+        if ((spare >> b & 1) && !skip--) { one = (DWORD_PTR)1 << b; break; }
+    DWORD_PTR proc = 0, sys = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && (proc & one))
+        return SetThreadAffinityMask(GetCurrentThread(), one) != 0;
+    InterlockedExchange(&g_spareLent, 1);   // first: a game thread starting right after must already be put back
+    GROUP_AFFINITY a = {}; a.Mask = one;
+    return SetThreadGroupAffinity(GetCurrentThread(), &a, NULL) != 0;
+}
+// DllMain, on each new thread, before its own code runs. A mask the game chose itself is kept.
+static void PutNewThreadBack()
+{
+    if (!g_spareLent || !g_confinedTo) return;
+    GROUP_AFFINITY now = {};
+    if (!GetThreadGroupAffinity(GetCurrentThread(), &now) || !(now.Mask & ~(KAFFINITY)g_confinedTo)) return;
+    KAFFINITY keep = now.Mask & g_confinedTo;
+    GROUP_AFFINITY a = {}; a.Mask = keep ? keep : g_confinedTo;
+    SetThreadGroupAffinity(GetCurrentThread(), &a, NULL);
+}
 // the process's main thread = its oldest thread (this code runs on Glidepath's own init thread, not the main one)
 static DWORD OldestThreadId()
 {
-    DWORD best = 0; ULONGLONG bestT = ~0ull, pid = GetCurrentProcessId();
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-    THREADENTRY32 te = { sizeof(te) };
-    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    DWORD best = 0; ULONGLONG bestT = ~0ull;
+    EachOwnThread(THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE h, DWORD tid)
     {
-        if (te.th32OwnerProcessID != pid) continue;
-        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-        if (!h) continue;
         FILETIME c, e, k, u;
         if (GetThreadTimes(h, &c, &e, &k, &u))
         {
             ULONGLONG t = ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime;
-            if (t < bestT) { bestT = t; best = te.th32ThreadID; }
+            if (t < bestT) { bestT = t; best = tid; }
         }
-        CloseHandle(h);
-    }
-    CloseHandle(snap);
+        return false;
+    });
     return best;
 }
+
+DWORD GpMainThreadId() { static DWORD tid = OldestThreadId(); return tid; }   // sampler.cpp (0.7.8)
 
 static bool StartsWithI(const char* s, const char* prefix)
 {
@@ -837,32 +938,62 @@ static bool StartsWithI(const char* s, const char* prefix)
     return true;
 }
 
+// GLIDEPATH 0.7.8: how busy the cores in a mask were since the last call, in % (-1: not known yet)
+static int CoresBusy(DWORD_PTR mask)
+{
+    struct CpuTimes { LARGE_INTEGER idle, kernel, user, dpc, irq; ULONG irqs; };   // SystemProcessorPerformanceInformation
+    typedef LONG (NTAPI* PFN_NtQSI)(int, void*, ULONG, ULONG*);
+    static const PFN_NtQSI qsi = (PFN_NtQSI)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQuerySystemInformation");
+    static LONGLONG lastIdle = 0, lastAll = 0;
+    CpuTimes t[64] = {}; ULONG got = 0;
+    if (!qsi || qsi(8, t, sizeof(t), &got) < 0) return -1;
+    LONGLONG idle = 0, all = 0;
+    for (ULONG i = 0; i < got / sizeof(t[0]) && i < 64; ++i)
+        if (mask >> i & 1) { idle += t[i].idle.QuadPart; all += t[i].kernel.QuadPart + t[i].user.QuadPart; }   // kernel time includes idle
+    LONGLONG dIdle = idle - lastIdle, dAll = all - lastAll;
+    bool first = !lastAll;
+    lastIdle = idle; lastAll = all;
+    return first || dAll <= 0 ? -1 : (int)(100 - 100 * dIdle / dAll);
+}
+
 static DWORD WINAPI SplitAffinityThread(LPVOID)
 {
     typedef HRESULT (WINAPI* PFN_GTD)(HANDLE, PWSTR*);
     PFN_GTD pGtd = (PFN_GTD)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
-    DWORD myPid = GetCurrentProcessId();
     DWORD myTid = GetCurrentThreadId();
     SetThreadAffinityMask(GetCurrentThread(), g_splitOtherMask);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
     struct Seen { DWORD tid; int role; };
-    Seen seen[512];
+    static Seen seen[2048];
     int nSeen = 0;
     int lastFrame = -1, lastBg = -1, logs = 0;
+    // GLIDEPATH 0.7.8: the engine's frame helpers (they record the render thread's draws and it waits for them) run
+    // below normal priority, so they shared the second die with the shader compilers. With a cold driver cache that
+    // die was 90-100% busy while the V-Cache one sat at 0-10%, and the frames waited for the helpers (Stellar
+    // Blade's title screen, 2026-12-12). While the second die is full they may use every core.
+    bool wide = false; int quiet = 0, wideLogs = 0;
 
-    for (int pass = 0; ; ++pass)
+    for (;;)
     {
-        Sleep(pass < 40 ? 500 : 2500);
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if (snap == INVALID_HANDLE_VALUE) continue;
-        THREADENTRY32 te = {}; te.dwSize = sizeof(te);
-        int frameCount = 0, bgCount = 0;
-        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        Sleep(500);
+        int busy = CoresBusy(g_splitOtherMask);
+        if (busy >= 70) quiet = 0; else if (busy >= 0 && busy <= 45) ++quiet;
+        bool nowWide = wide ? quiet < 4 : busy >= 70;
+        if (nowWide != wide)
         {
-            if (te.th32OwnerProcessID != myPid || te.th32ThreadID == myTid) continue;
-            HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-            if (!h) continue;
+            wide = nowWide;
+            if (wideLogs < 8)
+            {
+                ++wideLogs;
+                Log(wide ? "CPU: the other die is %d%% busy - the frame's helper threads may use every core meanwhile"
+                         : "CPU: the other die is quiet again (%d%% busy) - the frame's helper threads are back on it", busy);
+            }
+        }
+        int frameCount = 0, bgCount = 0;
+        EachOwnThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE h, DWORD tid)
+        {
+            if (tid == myTid) return false;
             int prio = GetThreadPriority(h);
             char name[96] = "";
             if (pGtd)
@@ -875,7 +1006,7 @@ static DWORD WINAPI SplitAffinityThread(LPVOID)
                 }
             }
             int role = 0;
-            if (te.th32ThreadID == g_splitMainTid ||
+            if (tid == g_splitMainTid ||
                 StartsWithI(name, "GameThread") ||
                 StartsWithI(name, "RenderThread") ||
                 StartsWithI(name, "RHIThread") ||
@@ -885,6 +1016,12 @@ static DWORD WINAPI SplitAffinityThread(LPVOID)
             {
                 role = 1; // CCD0: 3D V-Cache die
                 ++frameCount;
+            }
+            else if (prio < THREAD_PRIORITY_NORMAL &&
+                     (StartsWithI(name, "TaskGraphThreadNP") || StartsWithI(name, "TaskGraphThreadHP") || StartsWithI(name, "Foreground Worker")))
+            {
+                role = wide ? 3 : 2;
+                ++bgCount;
             }
             else if (prio < THREAD_PRIORITY_NORMAL ||
                      StartsWithI(name, "Background Worker") ||
@@ -904,18 +1041,16 @@ static DWORD WINAPI SplitAffinityThread(LPVOID)
             if (role != 0)
             {
                 int idx = -1;
-                for (int i = 0; i < nSeen; ++i) if (seen[i].tid == te.th32ThreadID) { idx = i; break; }
-                bool needSet = (idx < 0) || (seen[idx].role != role);
-                if (needSet)
+                for (int i = 0; i < nSeen; ++i) if (seen[i].tid == tid) { idx = i; break; }
+                if (idx < 0 || seen[idx].role != role)
                 {
-                    SetThreadAffinityMask(h, role == 1 ? g_splitVCacheMask : g_splitOtherMask);
+                    SetThreadAffinityMask(h, role == 1 ? g_splitVCacheMask : role == 3 ? g_splitVCacheMask | g_splitOtherMask : g_splitOtherMask);
                     if (idx >= 0) seen[idx].role = role;
-                    else if (nSeen < 512) seen[nSeen++] = { te.th32ThreadID, role };
+                    else if (nSeen < 2048) seen[nSeen++] = { tid, role };
                 }
             }
-            CloseHandle(h);
-        }
-        CloseHandle(snap);
+            return false;
+        });
         if ((frameCount != lastFrame || bgCount != lastBg) && logs < 12)
         {
             lastFrame = frameCount; lastBg = bgCount; ++logs;
@@ -976,6 +1111,7 @@ static void KeepOnCacheCores(const char* ini)
         return;
     }
     if (!SetProcessAffinityMask(GetCurrentProcess(), want)) { Log("CPU: CacheCores - setting the cores failed (error %lu)", GetLastError()); return; }
+    g_confinedTo = want;
     int n = 0; for (DWORD_PTR m = want; m; m &= m - 1) ++n;
     Log("CPU: game kept on the cores with the larger L3 cache (%lu MB against %lu MB): %d logical processors, mask 0x%llX ([Advanced] CacheCores)",
         bigSize >> 20, smallSize >> 20, n, (unsigned long long)want);
@@ -1482,6 +1618,7 @@ void SamplerNoteFrameThread();
 // GLIDEPATH 0.6: timer resolution, AutoCap's refresh rate, the session recorder (pacing.cpp)
 void OverlaySetLog(void (*fn)(const char*, ...));   // overlay.cpp: the in-game stats panel ([Overlay])
 void OverlayInit(const char* ini);
+void ReadyMsgInit(const char* ini, void (*log)(const char*, ...));   // readymsg.cpp: "Preparing shaders 62%" / "Ready to play"
 bool OverlayWanted();
 void OverlayOnFrame(double ms, int hitchCause);      // -1 = not a hitch
 void OverlayOnPresent(IDXGISwapChain* sc);
@@ -2588,8 +2725,10 @@ static void SubFree(const SubSlot& s, UINT prio = 0)
 // blocks still holding pooled resources are kept, retired, until their last
 // one goes. Heaps are released outside the lock (the last one may take the
 // device with it).
+static void BigUpRetire();   // below, by h_CCR
 static void SubRetire(const char* why)
 {
+    BigUpRetire();
     ID3D12Heap* heaps[POOL_COUNT * SUB_MAX_BLOCKS];   // 6 KB on the stack
     int count = 0, kept = 0;
     AcquireSRWLockExclusive(&g_sub.lock);
@@ -2806,12 +2945,14 @@ static void SubPrioSync()
     InterlockedAdd(&g_sub.prioChanged, n);
 }
 
+static void BigUpMake();   // below, by h_CCR
 static DWORD WINAPI SubGrowThread(LPVOID)
 {
     for (;;)
     {
         WaitForSingleObject(g_sub.growEvent, 1000);
         OpenAdapter();
+        if (g_cfg.bigUploadMB) BigUpMake();
         if (SubBudgetRoom(g_sub.pools[POOL_DEFAULT])) g_sub.heldLogged = false;   // room again: say so next time
         for (int i = 0; i < POOL_COUNT; ++i) SubGiveBack(g_sub.pools[i]);
         SubPrioSync();
@@ -3069,6 +3210,13 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
               !(rd->Flags & ~(RTDS | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) &&
               (hf == D3D12_HEAP_FLAG_NONE || hf == D3D12_HEAP_FLAG_CREATE_NOT_ZEROED);
     if (rt) hf = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;   // the DEFAULT pool: its content is discarded before use anyway
+    // GLIDEPATH 0.7.8: [Fix] FreshGpuWrittenTextures - GPU-written textures asked for without the zero-fill. In reused
+    // memory their compression data can be an earlier resource's leftovers, so they go to the ZEROED pool, whose pages
+    // are handed out once: there they start out as a committed one does, only without the wait for the memory.
+    bool freshUav = !rt && g_cfg.subFreshUavTex && g_cfg.subZeroed && hf == D3D12_HEAP_FLAG_CREATE_NOT_ZEROED &&
+                    hp->Type == D3D12_HEAP_TYPE_DEFAULT && rd->Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS &&
+                    rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
+    if (freshUav) hf = D3D12_HEAP_FLAG_NONE;
     if (cv && !rt) SKIP(SK_CLEAR);
     if (hp->CreationNodeMask > 1 || hp->VisibleNodeMask > 1) SKIP(SK_NODE);
     // GLIDEPATH: a zero-filled request (no CREATE_NOT_ZEROED) goes to a ZEROED pool - fresh pages only
@@ -3124,7 +3272,7 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
             SKIP(SK_RTDS);
         }
         if (!rt && (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
-            !g_cfg.subGpuTextures && !(wantZero && g_cfg.subZeroedUavTex))   // GLIDEPATH: fresh zero pages hold no leftovers
+            !g_cfg.subGpuTextures && !(wantZero && (g_cfg.subZeroedUavTex || freshUav)))   // GLIDEPATH: fresh zero pages hold no leftovers
             SKIP(SK_UAVTEX);
         p = &g_sub.pools[wantZero ? POOL_ZEROED : POOL_DEFAULT];
         break;
@@ -3351,6 +3499,142 @@ static D3D12_HEAP_FLAGS RtNoZero(ID3D12Device* d, D3D12_HEAP_FLAGS hf, const D3D
     return hf | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
 }
 
+// ----------------------------------------------------------------------------
+// GLIDEPATH 0.7.8: [Fix] BigUploadMB - the memory of one large upload buffer, kept ready
+// ----------------------------------------------------------------------------
+//  Unreal Engine 4 fills its distance field atlas (512 x 512 x 1024) through one upload buffer as big as the atlas,
+//  made for that one copy and thrown away after it. Windows needs ~0.1-0.2 s to hand out 512 MB of system memory, and
+//  the render thread waits for it. Stellar Blade does it twice in the first seconds after Continue (625 and 231 ms
+//  frames, 2026-12-12). Here the memory is made in the background at launch, the buffer is placed in it, and it is
+//  ready again when the game lets the buffer go. Memory that is used again holds the last buffer's bytes rather than
+//  zeros, as any reused upload memory does.
+static const GUID BIGUP_GUID = { 0x1f4c9a27, 0x83de, 0x4b16, { 0xa5, 0x70, 0x2e, 0x91, 0xc4, 0x3b, 0x66, 0xd8 } };
+static const UINT64 BIGUP_MIN = 48ull << 20;   // smaller ones are left to the game
+static struct { SRWLOCK lock; ID3D12Heap* heap; ID3D12Device* dev; UINT64 size; bool used, failed; LONG serial, served, busy, other; } g_bigUp = { SRWLOCK_INIT };
+
+struct BigUpTracker final : IUnknown   // private data of the buffer: released when D3D12 destroys it
+{
+    volatile LONG ref = 1; LONG serial = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** pp) override
+    {
+        if (riid == __uuidof(IUnknown)) { *pp = this; AddRef(); return S_OK; }
+        *pp = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        LONG r = InterlockedDecrement(&ref);
+        if (r == 0)
+        {
+            AcquireSRWLockExclusive(&g_bigUp.lock);
+            if (g_bigUp.heap && g_bigUp.serial == serial) g_bigUp.used = false;
+            ReleaseSRWLockExclusive(&g_bigUp.lock);
+            delete this;
+        }
+        return (ULONG)r;
+    }
+};
+
+// The grow thread: makes the memory once the pools are on the game's device.
+static void BigUpMake()
+{
+    if (g_bigUp.heap || g_bigUp.failed || !o_CH) return;
+    AcquireSRWLockExclusive(&g_sub.lock);
+    ID3D12Device* dev = g_sub.dev;
+    if (dev) dev->AddRef();
+    ReleaseSRWLockExclusive(&g_sub.lock);
+    if (!dev) return;
+    UINT64 size = ((UINT64)g_cfg.bigUploadMB << 20) + (1 << 20);   // a little more: the engine may add alignment
+    MEMORYSTATUSEX ms = { sizeof(ms) };
+    ID3D12Heap* heap = NULL;
+    HRESULT hr = E_OUTOFMEMORY;
+    LONGLONG t0 = Now();
+    if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPhys > size * 4)
+    {
+        D3D12_HEAP_DESC hd = {};
+        hd.SizeInBytes = size; hd.Properties.Type = D3D12_HEAP_TYPE_UPLOAD; hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        hr = o_CH(dev, &hd, IID_PPV_ARGS(&heap));
+    }
+    if (FAILED(hr) || !heap)
+    {
+        g_bigUp.failed = true;
+        Log("BIGUP: no memory kept ready for large upload buffers (%d MB asked, %.1f GB of RAM free, 0x%08lX)",
+            g_cfg.bigUploadMB, ms.ullAvailPhys / 1073741824.0, (unsigned long)hr);
+        dev->Release();
+        return;
+    }
+    heap->SetName(L"Glidepath large upload memory");
+    AcquireSRWLockExclusive(&g_sub.lock);
+    bool same = g_sub.dev == dev;
+    ReleaseSRWLockExclusive(&g_sub.lock);
+    if (same)
+    {
+        AcquireSRWLockExclusive(&g_bigUp.lock);
+        g_bigUp.heap = heap; g_bigUp.dev = dev; g_bigUp.size = size; g_bigUp.used = false; ++g_bigUp.serial;
+        ReleaseSRWLockExclusive(&g_bigUp.lock);
+        Log("BIGUP: %d MB of upload memory ready after %.1f ms (in the background) - [Fix] BigUploadMB", g_cfg.bigUploadMB, Ms(Now() - t0));
+    }
+    else heap->Release();
+    dev->Release();   // the heap holds the device
+}
+
+static void BigUpRetire()
+{
+    AcquireSRWLockExclusive(&g_bigUp.lock);
+    ID3D12Heap* h = g_bigUp.heap;
+    g_bigUp.heap = NULL; g_bigUp.dev = NULL; g_bigUp.used = false; ++g_bigUp.serial;
+    ReleaseSRWLockExclusive(&g_bigUp.lock);
+    if (h) h->Release();   // a buffer still in it holds it until it goes
+}
+
+// The kept memory for this request, or false: the request goes on as it came.
+template<class PLACE> static bool BigUpTry(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
+    const D3D12_RESOURCE_DESC* rd, void** pp, HRESULT& hr, PLACE place)
+{
+    if (!g_cfg.bigUploadMB || !hp || !rd || !pp || rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || rd->Width < BIGUP_MIN ||
+        hp->Type == D3D12_HEAP_TYPE_DEFAULT) return false;
+    if (hp->Type != D3D12_HEAP_TYPE_UPLOAD || rd->Flags != D3D12_RESOURCE_FLAG_NONE || hp->CreationNodeMask > 1 || hp->VisibleNodeMask > 1 ||
+        (hf & ~(D3D12_HEAP_FLAG_CREATE_NOT_ZEROED | D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)))
+    {
+        if (InterlockedIncrement(&g_bigUp.other) <= 6)
+            Log2("BIGUP: a %.0f MB buffer is not a plain upload buffer - left with the game (heap type %d, CPU page %d, pool %d, heap flags 0x%X, flags 0x%X)",
+                 rd->Width / 1048576.0, (int)hp->Type, (int)hp->CPUPageProperty, (int)hp->MemoryPoolPreference, (unsigned)hf, (unsigned)rd->Flags);
+        return false;
+    }
+    ID3D12Heap* heap = NULL; LONG serial = 0; bool busy = false;
+    AcquireSRWLockExclusive(&g_bigUp.lock);
+    if (g_bigUp.heap && g_bigUp.dev == d && rd->Width <= g_bigUp.size)
+    {
+        if (g_bigUp.used) busy = true;
+        else { heap = g_bigUp.heap; heap->AddRef(); g_bigUp.used = true; serial = ++g_bigUp.serial; }
+    }
+    ReleaseSRWLockExclusive(&g_bigUp.lock);
+    if (!heap)
+    {
+        if (InterlockedIncrement(&g_bigUp.busy) <= 6)
+            Log2("BIGUP: a %.1f MB upload buffer made the normal way (%s)", rd->Width / 1048576.0,
+                 busy ? "the kept memory is in use" : g_bigUp.heap ? "larger than the kept memory, or another device" : "the kept memory isn't ready");
+        return false;
+    }
+    LONGLONG t0 = Now();
+    hr = place(heap);
+    heap->Release();
+    BigUpTracker* t = new BigUpTracker; t->serial = serial;
+    bool ok = SUCCEEDED(hr) && *pp;
+    if (ok)
+    {
+        ID3D12Object* o = NULL;
+        ok = SUCCEEDED(((IUnknown*)*pp)->QueryInterface(IID_PPV_ARGS(&o))) && SUCCEEDED(o->SetPrivateDataInterface(BIGUP_GUID, t));
+        if (o) o->Release();
+        if (!ok) { ((IUnknown*)*pp)->Release(); *pp = NULL; }
+    }
+    t->Release();   // the buffer holds the only reference now; without one the memory is free again
+    if (!ok) return false;
+    LONG n = InterlockedIncrement(&g_bigUp.served);
+    if (n <= 20) Log2("BIGUP: a %.1f MB upload buffer placed in the kept memory in %.2f ms (%ld so far)", rd->Width / 1048576.0, Ms(Now() - t0), n);
+    return true;
+}
+
 static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
     const D3D12_RESOURCE_DESC* rd, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
 {
@@ -3367,6 +3651,8 @@ static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERT
         if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) RtInitQueue(*pp, st, rd);
         Finish(s, K_SUB, hr, bytes, hp, hf, rd, 0); return hr;
     }
+    if (o_CPR && BigUpTry(d, hp, hf, rd, pp, hr, [&](ID3D12Heap* h) { return o_CPR(d, h, 0, rd, st, cv, riid, pp); }))
+    { Finish(s, K_SUB, hr, rd->Width, hp, hf, rd, 0); return hr; }
     UINT64 want = ResourceBytes(d, rd);
     GpuDiagExpectBytes(want);   // GLIDEPATH 0.6.9: DriverCallLog sizing samples
     hr = o_CCR(d, hp, hf, rd, st, cv, riid, pp);
@@ -3493,7 +3779,8 @@ static HRESULT STDMETHODCALLTYPE h_CRR2(ID3D12Device* d, const D3D12_RESOURCE_DE
 static bool PtPooled(ID3D12Pageable* o)
 {
     UINT size = 0;
-    return o && SUCCEEDED(o->GetPrivateData(SUB_TRACKER_GUID, &size, NULL));
+    return o && (SUCCEEDED(o->GetPrivateData(SUB_TRACKER_GUID, &size, NULL)) ||
+                 (g_bigUp.served && SUCCEEDED(o->GetPrivateData(BIGUP_GUID, &size, NULL))));   // 0.7.8: placed too
 }
 static ID3D12Pageable* const* PtResidency(UINT& n, ID3D12Pageable* const* objs, ID3D12Pageable**& keep)
 {
@@ -3677,7 +3964,8 @@ static HRESULT SrpBody(ID3D12Device* d, UINT n, ID3D12Pageable* const* objs, con
             continue;
         }
         IUnknown* u = NULL;
-        UINT size = sizeof(u);
+        UINT size = sizeof(u), bsize = 0;
+        if (g_bigUp.served && objs[i] && SUCCEEDED(objs[i]->GetPrivateData(BIGUP_GUID, &bsize, NULL))) continue;   // placed: takes none
         if (!objs[i] || FAILED(objs[i]->GetPrivateData(SUB_TRACKER_GUID, &size, &u)) || !u)
         {
             keep[k] = objs[i]; keepPr[k++] = pr[i];
@@ -4027,7 +4315,15 @@ static void OnFrame()
         OverlayOnFrame(ms, cause);
     }
     SamplerNoteFrameThread();
-    if (hitch) SamplerOnHitch(now, ft, Ms(now - g_qpc0));   // GLIDEPATH: what the game's threads were doing
+    // GLIDEPATH 0.7.8: [Diagnostics] SpikeMs = N - the recorder also reports a frame of N ms or more that took 1.5 times
+    // the recent frames: a small hitch at a high frame rate, which HitchMs (a fixed length) misses. 0 = off
+    static const int spikeMs = GetPrivateProfileIntA("Diagnostics", "SpikeMs", 0, g_files.iniPath);
+    static double recent = 0;
+    bool spike = spikeMs > 0 && ms >= spikeMs && recent > 0 && ms >= 1.5 * recent;
+    recent = recent > 0 ? recent + ((ms < 3 * recent ? ms : 3 * recent) - recent) * 0.05 : ms;
+    LONG copies = DirectViewsFrame();
+    if (spike && !hitch) Log2("SPIKE %.1f ms (recent frames %.1f ms) | creates %ld, %.1f ms of thread time (residency wait %.1f) | streaming copies %ld | ends at %.1f ms", ms, recent, creates, Ms(ct), Ms(wt), copies, Ms(now - g_qpc0));
+    if (hitch || spike) SamplerOnHitch(now, ft, Ms(now - g_qpc0));   // GLIDEPATH: what the game's threads were doing
 
     if (g_cfg.logging >= 3 && g_ring)
     {
@@ -4314,9 +4610,10 @@ static LONG NTAPI h_NtClose(HANDLE h)
 // GLIDEPATH 0.6.2: how the game ends (its exit code) decides whether the launch counts as a crash (safemode.cpp)
 typedef LONG (NTAPI* PFN_NtTerminateProcess)(HANDLE, LONG);
 static PFN_NtTerminateProcess o_NtTerminateProcess = NULL;
+void HitchRecorderExit();   // sampler.cpp
 static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
-    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); SafeModeNoteExit((DWORD)status); }
+    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { HitchRecorderExit(); VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); DirectViewsEnd(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
 }
 
@@ -4444,6 +4741,39 @@ static void HookPresentFrom(IDXGISwapChain1* sc, const char* api)
     }
 }
 
+// GLIDEPATH 0.7.8: the swap chain Present's code is read from. Made without a window (for composition): the same DXGI
+// class and the same Present code as a game's, but other overlays don't watch that call. Made for a window, RivaTuner
+// took it for the game's: for a swap chain made before it joined (it joins 15 s late next to EA's, Steam's, Epic's or
+// Discord's overlay) it draws on the queue of the last CreateSwapChain* call it saw - Glidepath's probe queue, which
+// doesn't own the game's back buffers (device removed, 0x887A002B) or was released already (an access violation in
+// Present). WILD HEARTS, 2026-12-12. The window way stays for a system that refuses the other.
+static IDXGISwapChain1* ProbeSwapChain(IDXGIFactory2* fac, IUnknown* queueOrDevice, HWND* hwnd, const char* wndClass)
+{
+    DXGI_SWAP_CHAIN_DESC1 sd = {};
+    sd.Width = 8; sd.Height = 8; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    IDXGISwapChain1* sc = NULL;
+    HRESULT hr = fac->CreateSwapChainForComposition(queueOrDevice, &sd, NULL, &sc);
+    if (SUCCEEDED(hr) && sc) return sc;
+    Log("setup: no probe swap chain without a window (0x%08lX) - made for a hidden window; an overlay that joins the game late may take it for the game's", (unsigned long)hr);
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = g_files.module;
+    wc.lpszClassName = wndClass;
+    RegisterClassA(&wc);
+    *hwnd = CreateWindowExA(0, wndClass, "", WS_POPUP, 0, 0, 8, 8, NULL, NULL, g_files.module, NULL);
+    sc = NULL;
+    if (!*hwnd || FAILED(fac->CreateSwapChainForHwnd(queueOrDevice, *hwnd, &sd, NULL, NULL, &sc))) return NULL;
+    return sc;
+}
+static void ProbeWindowDone(HWND hwnd, const char* wndClass)
+{
+    if (!hwnd) return;
+    DestroyWindow(hwnd);
+    UnregisterClassA(wndClass, g_files.module);
+}
+
 static DWORD WINAPI PresentHookThread(LPVOID param)
 {
     ID3D12Device* dev = (ID3D12Device*)param;
@@ -4466,12 +4796,7 @@ static DWORD WINAPI PresentHookThread(LPVOID param)
         Log("setup: frame timing set up after the game started rendering (%ld command lists submitted, %.1f s)",
             g_submitsAll, waited / 1000.0);
     }
-    WNDCLASSA wc = {};
-    wc.lpfnWndProc = DefWindowProcA;
-    wc.hInstance = g_files.module;
-    wc.lpszClassName = "glidepath_probe";
-    RegisterClassA(&wc);
-    HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "", WS_POPUP, 0, 0, 8, 8, NULL, NULL, g_files.module, NULL);
+    HWND hwnd = NULL;   // only if a swap chain can't be made without one
     ID3D12CommandQueue* q = NULL;
     IDXGIFactory2* fac = NULL;
     IDXGISwapChain1* sc = NULL;
@@ -4479,19 +4804,11 @@ static DWORD WINAPI PresentHookThread(LPVOID param)
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     PFN_CreateDXGIFactory2 pCreate = (PFN_CreateDXGIFactory2)GetProcAddress(LoadLibraryA("dxgi.dll"), "CreateDXGIFactory2");
     t_probeQueue = true;   // goes through the queue hook, but isn't one of the game's
-    HRESULT madeQueue = hwnd ? dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&q)) : E_FAIL;
+    HRESULT madeQueue = dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&q));
     t_probeQueue = false;
-    if (!hwnd) fail = "probe window";
-    else if (FAILED(madeQueue)) fail = "probe command queue";
+    if (FAILED(madeQueue)) fail = "probe command queue";
     else if (!pCreate || FAILED(pCreate(0, IID_PPV_ARGS(&fac)))) fail = "DXGI factory";
-    else
-    {
-        DXGI_SWAP_CHAIN_DESC1 sd = {};
-        sd.Width = 8; sd.Height = 8; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        if (FAILED(fac->CreateSwapChainForHwnd(q, hwnd, &sd, NULL, NULL, &sc))) fail = "probe swap chain";
-    }
+    else if (!(sc = ProbeSwapChain(fac, q, &hwnd, "glidepath_probe"))) fail = "probe swap chain";
     if (!fail) HookPresentFrom(sc, "Direct3D 12");
     else Log("setup: Present hook NOT INSTALLED (%s failed) - no frame timing; PresentMon still lines up by QPC", fail);
     FillVram(dev);
@@ -4499,8 +4816,7 @@ static DWORD WINAPI PresentHookThread(LPVOID param)
     if (sc) sc->Release();
     if (fac) fac->Release();
     if (q) q->Release();
-    if (hwnd) DestroyWindow(hwnd);
-    UnregisterClassA(wc.lpszClassName, g_files.module);
+    ProbeWindowDone(hwnd, "glidepath_probe");
     dev->Release();
     return 0;
 }
@@ -4527,12 +4843,17 @@ static volatile LONG g_d3d11Started = 0;
 static thread_local int t_ownD3D11 = 0;
 volatile LONG g_gpApi = 0;   // 11 or 12 once the game's renderer is known (the overlay's info line, the session report)
 
+static volatile LONG g_d3d12Before = 0;        // D3D12Core.dll was loaded before the D3D12CreateDevice hook went in
+static bool AdoptEarlyDevice(const char* how);  // below, with the Direct3D 12 hooks
+
 static DWORD WINAPI D3D11SetupThread(LPVOID param)
 {
     D3D_FEATURE_LEVEL fl = (D3D_FEATURE_LEVEL)(UINT_PTR)param;
     // a Direct3D 12 game can make a Direct3D 11 device too (video playback, a launcher screen): give
     // its Direct3D 12 device time to show up first
     for (int waited = 0; waited < 3000 && !g_devicePatched; waited += 50) Sleep(50);
+    // GLIDEPATH 0.7.8: "no Direct3D 12 device" may only mean it was made before the hook went in
+    if (!g_devicePatched) AdoptEarlyDevice("a check (the game's device existed before the hook)");
     if (g_devicePatched)
     {
         Log("setup: the game made a Direct3D 11 device too; it draws with Direct3D 12, so that's the one Glidepath follows");
@@ -4542,12 +4863,7 @@ static DWORD WINAPI D3D11SetupThread(LPVOID param)
     Log("setup: DIRECT3D 11 - the game made a Direct3D 11 device (feature level %d_%d) and no Direct3D 12 one. "
         "The frame rate cap, frame times, benchmarks, the stats panel and LowLatency work here; the shader and "
         "memory fixes are for DirectX 12 games and stay idle", (fl >> 12) & 0xF, (fl >> 8) & 0xF);
-    WNDCLASSA wc = {};
-    wc.lpfnWndProc = DefWindowProcA;
-    wc.hInstance = g_files.module;
-    wc.lpszClassName = "glidepath_probe11";
-    RegisterClassA(&wc);
-    HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "", WS_POPUP, 0, 0, 8, 8, NULL, NULL, g_files.module, NULL);
+    HWND hwnd = NULL;   // only if a swap chain can't be made without one
     const char* fail = NULL;
     ID3D11Device* dev = NULL;
     IDXGIFactory2* fac = NULL;
@@ -4561,24 +4877,15 @@ static DWORD WINAPI D3D11SetupThread(LPVOID param)
     }
     t_ownD3D11 = 0;
     PFN_CreateDXGIFactory2 pCreate = (PFN_CreateDXGIFactory2)GetProcAddress(LoadLibraryA("dxgi.dll"), "CreateDXGIFactory2");
-    if (!hwnd) fail = "probe window";
-    else if (FAILED(hr) || !dev) fail = "probe device";
+    if (FAILED(hr) || !dev) fail = "probe device";
     else if (!pCreate || FAILED(pCreate(0, IID_PPV_ARGS(&fac)))) fail = "DXGI factory";
-    else
-    {
-        DXGI_SWAP_CHAIN_DESC1 sd = {};
-        sd.Width = 8; sd.Height = 8; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        if (FAILED(fac->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &sc))) fail = "probe swap chain";
-    }
+    else if (!(sc = ProbeSwapChain(fac, dev, &hwnd, "glidepath_probe11"))) fail = "probe swap chain";
     if (!fail) HookPresentFrom(sc, "Direct3D 11");
     else Log("setup: Present hook NOT INSTALLED for Direct3D 11 (%s failed) - no frame timing", fail);
     if (sc) sc->Release();
     if (fac) fac->Release();
     if (dev) dev->Release();
-    if (hwnd) DestroyWindow(hwnd);
-    UnregisterClassA(wc.lpszClassName, g_files.module);
+    ProbeWindowDone(hwnd, "glidepath_probe11");
     return 0;
 }
 
@@ -5677,6 +5984,7 @@ static HRESULT CreateDeviceBody(PFN_D3D12CreateDevice orig, const char* how, IUn
     PsoDeviceCreateBegin();
     HRESULT hr = orig(adapter, fl, riid, pp);
     PsoDeviceCreateEnd();
+    if (SUCCEEDED(hr) && pp && *pp) DirectViewsReal((ID3D12Device*)*pp);   // GLIDEPATH 0.7.8: [Fix] DirectStreamViews
     // GLIDEPATH 0.7.7: [Fix] KeepExtraDevices. S.T.A.L.K.E.R. 2 (2026-12-10, [Diagnostics] ShaderCacheLog): 8.8 s and
     // 8.95 s into a launch, while 24 threads compile pipelines on its main device, the game makes two more D3D12 devices
     // (the PC lists the RTX 4090 several times, each its own adapter) and releases the second 4.5 ms later. Releasing
@@ -5732,9 +6040,30 @@ static HRESULT WINAPI h_D3D12CreateDeviceSys(IUnknown* adapter, D3D_FEATURE_LEVE
 
 // If the game made its device before the hook went in, take the same
 // device ourselves after a grace period (D3D12 hands back the existing one).
+//
+// GLIDEPATH 0.7.8: D3D12 has one device per adapter, so a device "made" here that is still referenced after its
+// release was there before: the game's. Checked once, and only when D3D12Core.dll was loaded before the hook.
+static bool AdoptEarlyDevice(const char* how)
+{
+    static volatile LONG tried = 0;
+    PFN_D3D12CreateDevice make = o_D3D12CreateDeviceSys ? o_D3D12CreateDeviceSys : o_D3D12CreateDevice;
+    if (!g_d3d12Before || g_devicePatched || !make || InterlockedExchange(&tried, 1)) return false;
+    ID3D12Device* dev = NULL;
+    if (FAILED(make(NULL, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev))) || !dev) return false;
+    dev->AddRef();
+    ULONG others = dev->Release() - 1;   // beyond the one just taken
+    bool game = others > 0 && !SkipIntegratedDevice(dev);
+    if (game) PatchDevice(dev, how);
+    else Log("setup: checked for a Direct3D 12 device made before the hook - none");
+    dev->Release();
+    return game;
+}
+
 static DWORD WINAPI FallbackThread(LPVOID)
 {
-    for (int i = 0; i < 600 && !g_devicePatched; ++i) Sleep(100);
+    for (int i = 0; i < 100 && !g_devicePatched; ++i) Sleep(100);
+    if (AdoptEarlyDevice("a check (the game's device existed before the hook)")) return 0;
+    for (int i = 0; i < 500 && !g_devicePatched; ++i) Sleep(100);
     if (g_devicePatched || !(o_D3D12CreateDevice || o_D3D12CreateDeviceSys) || !GetModuleHandleA("D3D12Core.dll")) return 0;
     ID3D12Device* dev = NULL;
     if (SUCCEEDED((o_D3D12CreateDeviceSys ? o_D3D12CreateDeviceSys : o_D3D12CreateDevice)(NULL, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev))) && dev)
@@ -6339,6 +6668,7 @@ static void LoadConfigLive()
         wait(c.maxResourceKB != g_cfg.maxResourceKB, "MaxResourceKB");
         wait(c.hostBlockMB != g_cfg.hostBlockMB, "HostBlockMB");
         wait(c.maxHostPoolMB != g_cfg.maxHostPoolMB, "MaxHostPoolMB");
+        wait(c.bigUploadMB != g_cfg.bigUploadMB, "BigUploadMB");
         wait(c.subSysBuffers != g_cfg.subSysBuffers, "SuballocateSystemBuffers");
         if (later[0]) Log2("config: %s changed - read at launch, so it takes effect next launch", later);
     }
@@ -6731,12 +7061,32 @@ static void HookSysD3D12(BYTE* base)
     if (g_d3d12HookedEvent) SetEvent(g_d3d12HookedEvent);
 }
 
+// GLIDEPATH 0.7.8: [Fix] DirectStreamViews - a mod's own d3d12.dll: what it gives the game is its stand-in device
+static PFN_D3D12CreateDevice o_ModCreateDevice = NULL;
+static volatile LONG g_modD3D12Hooked = 0, g_modD3D12Status = -2;
+static HRESULT WINAPI h_ModCreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL fl, REFIID riid, void** pp)
+{
+    HRESULT hr = o_ModCreateDevice(adapter, fl, riid, pp);
+    if (SUCCEEDED(hr) && pp && *pp) DirectViewsOuter(*pp);
+    return hr;
+}
+static void HookModD3D12(BYTE* base)
+{
+    if (InterlockedExchange(&g_modD3D12Hooked, 1)) return;
+    void* target = ExportOf(base, "D3D12CreateDevice");
+    MH_STATUS s = target ? MH_CreateHook(target, (void*)h_ModCreateDevice, (void**)&o_ModCreateDevice) : MH_ERROR_FUNCTION_NOT_FOUND;
+    if (s == MH_OK) s = MH_EnableHook(target);
+    InterlockedExchange(&g_modD3D12Status, s);   // logged by D3D12HookLogThread: not from inside a DLL load
+}
+
 static VOID CALLBACK OnDllNotify(ULONG reason, const GpDllNotifyData* d, PVOID)
 {
     if (reason != 1 || !d || !d->FullDllName || !d->FullDllName->Buffer) return;   // 1: loaded
     size_t n = d->FullDllName->Length / sizeof(wchar_t);
     if (n == wcslen(g_sysD3D12) && _wcsnicmp(d->FullDllName->Buffer, g_sysD3D12, n) == 0)
         HookSysD3D12((BYTE*)d->DllBase);
+    else if (DirectViewsOn() && n > 10 && _wcsnicmp(d->FullDllName->Buffer + n - 10, L"\\d3d12.dll", 10) == 0)
+        HookModD3D12((BYTE*)d->DllBase);
 }
 
 static DWORD WINAPI D3D12HookLogThread(LPVOID)
@@ -6745,6 +7095,9 @@ static DWORD WINAPI D3D12HookLogThread(LPVOID)
     LONG st = g_d3d12HookStatus;
     Log("D3D12CreateDevice (Windows' own) %s - hooked as it loaded (LoadD3D12Early = 0)",
         st == -2 ? "NOT FOUND" : MH_StatusToString((MH_STATUS)st));
+    if (DirectViewsOn())
+        Log("STREAM VIEWS: a mod's d3d12.dll %s", !g_modD3D12Hooked ? "isn't loaded - not needed unless one loads later"
+            : g_modD3D12Status == MH_OK ? "found, its D3D12CreateDevice hooked" : "found, but it couldn't be hooked - off");
     return 0;
 }
 
@@ -6757,6 +7110,8 @@ static void WaitForD3D12()
     HANDLE t = CreateThread(NULL, 0, D3D12HookLogThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
     HMODULE already = GetModuleHandleW(g_sysD3D12);
+    HMODULE mod = DirectViewsOn() ? GetModuleHandleW(L"d3d12.dll") : NULL;   // the first one loaded under that name
+    if (mod && mod != already) HookModD3D12((BYTE*)mod);
     if (already) { HookSysD3D12((BYTE*)already); return; }
     PFN_LdrRegisterDllNotification reg = (PFN_LdrRegisterDllNotification)GetProcAddress(GetModuleHandleA("ntdll.dll"), "LdrRegisterDllNotification");
     PVOID cookie = NULL;
@@ -6790,8 +7145,8 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("config: AutoCap = %d | TimerResolution = %d | FrameTimes = %d", g_cfg.autoCap, g_cfg.timerRes, g_cfg.frameTimes);
     Log("config: RaiseCopyQueue = %d | SuballocateGpuWrittenTextures = %d | SuballocateZeroed = %d", g_cfg.raiseCopyQueue,
         g_cfg.subGpuTextures, g_cfg.subZeroed);
-    Log("config: ZeroedGpuWrittenTextures = %d | SuballocateNotResident = %d | DeferVirtualFree = %d",
-        g_cfg.subZeroedUavTex, g_cfg.subNotResident, g_cfg.deferVirtualFree);
+    Log("config: ZeroedGpuWrittenTextures = %d | FreshGpuWrittenTextures = %d | SuballocateNotResident = %d | DeferVirtualFree = %d",
+        g_cfg.subZeroedUavTex, g_cfg.subFreshUavTex, g_cfg.subNotResident, g_cfg.deferVirtualFree);
     Log("config: CrashInfo = %d", g_cfg.crashInfo);
     if (g_cfg.fakeVramMB || g_cfg.debugLayer)
         Log("config: TESTING - FakeVramMB = %d | DebugLayer = %d", g_cfg.fakeVramMB, g_cfg.debugLayer);
@@ -6846,6 +7201,7 @@ static DWORD WINAPI InitThread(LPVOID)
         DiagnoseInit(g_files.iniPath, Log);       // GLIDEPATH 0.7.7: [Diagnostics] Diagnose
         OverlaySetLog(Log);        // GLIDEPATH 0.6.1: the in-game stats panel
         OverlayInit(g_files.iniPath);
+        ReadyMsgInit(g_files.iniPath, Log);   // GLIDEPATH 0.7.8: [Shaders] PreloadMessage
         PacingSetLog(Log);          // GLIDEPATH 0.6: timer resolution, session recorder
         PacingInit(g_files.iniPath, dir, g_cfg.timerRes, g_cfg.frameTimes);
         PacingBenchInit(g_files.iniPath, dir, GetPrivateProfileIntA("Benchmark", "Seconds", 60, g_files.iniPath));
@@ -6886,7 +7242,6 @@ static DWORD WINAPI InitThread(LPVOID)
                         "process exit (NtTerminateProcess, for safe mode)"))
             SafeModeNoExitWatch();
         MonoGcInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.9: [Mono] GCParams - first: Mono starts early
-        LevelStreamInit(g_files.iniPath, Log, GpHookCode);           // GLIDEPATH 0.6.9: [Streaming] TimeSliceBlockingLevels
         GpuDiagInit(g_files.iniPath, Log, GpHookCode);               // GLIDEPATH 0.6.9: [Diagnostics] GpuTimer, RtBuildLog
         BenchInit(g_files.iniPath, Log);                             // GLIDEPATH 0.6.9: [Benchmark] Summary, FrameDumpSeconds
         HookExport("gdi32.dll", "D3DKMTWaitForSynchronizationObjectFromCpu", (void*)h_KmtWait,
@@ -6894,10 +7249,6 @@ static DWORD WINAPI InitThread(LPVOID)
         DisplayCacheInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.8: [Fix] CacheDisplayModes
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
-        FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
-        SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
-        GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge
-        WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
         {   // GLIDEPATH 0.7.7: [Diagnostics] ShaderCacheLog (Windows' shader cache, D3DSCache.dll)
             char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
@@ -6935,7 +7286,8 @@ static DWORD WINAPI InitThread(LPVOID)
             }
             Log("frame timing fallback: kernel present calls hooked (%s)", got[0] ? got : "none");
         }
-        if (GetModuleHandleA("D3D12Core.dll"))
+        g_d3d12Before = GetModuleHandleA("D3D12Core.dll") != NULL;
+        if (g_d3d12Before)
             Log("note: D3D12Core.dll already loaded at init - the device may predate the hook (fallback armed)");
         // GLIDEPATH: [Advanced] LoadD3D12Early = 0 - don't load d3d12.dll ourselves. A mod
         // that IS d3d12.dll (RE4RS in RE4) has to be the first to load DirectX 12, to
@@ -6954,7 +7306,7 @@ static DWORD WINAPI InitThread(LPVOID)
                                (void**)&o_D3D12CreateDeviceSys, "D3D12CreateDevice (Windows' own)");
             }
         }
-        else WaitForD3D12();
+        else { DirectViewsInit(g_files.iniPath, Log); WaitForD3D12(); }
         // GLIDEPATH 0.6.2: Direct3D 11 games - frame timing, the cap, the stats panel (not the memory or shader fixes)
         if (GetPrivateProfileIntA(INI_ADV, "Direct3D11", 1, g_files.iniPath))
         {
@@ -6962,6 +7314,15 @@ static DWORD WINAPI InitThread(LPVOID)
             HookExport("d3d11.dll", "D3D11CreateDeviceAndSwapChain", (void*)h_D3D11CreateDeviceAndSwapChain,
                        (void**)&o_D3D11CreateDeviceAndSwapChain, "D3D11CreateDeviceAndSwapChain");
         }
+        Log("setup: the device hooks were in %.0f ms after Glidepath started", (Now() - g_qpc0) * 1000.0 / g_qpcFreq);
+        // GLIDEPATH 0.7.8: the modules that search the game's code for their functions come after the device hooks.
+        // Before them they cost up to a second or more, and Stellar Blade's device was made first in 3 of 11 launches
+        // (2026-12-12, runs 6, 11 and 13): no shader or memory fix until the 60 s fallback, or at all.
+        LevelStreamInit(g_files.iniPath, Log, GpHookCode);           // GLIDEPATH 0.6.9: [Streaming] TimeSliceBlockingLevels
+        FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
+        SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
+        WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
+        GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge (0.7.8: after the widgets, it asks them if they need it)
         if (!g_cfg.reflex)
         {
             if (GetModuleHandleA("sl.reflex.dll")) Log("REFLEX: sl.reflex.dll already loaded - too late to keep it out this session");
@@ -6983,11 +7344,22 @@ static DWORD WINAPI InitThread(LPVOID)
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID)
 {
+    if (reason == DLL_THREAD_ATTACH) { PutNewThreadBack(); return TRUE; }
     if (reason == DLL_PROCESS_ATTACH)
     {
         // Nothing but thread creation under the loader lock (the Mouse Fix
         // rule): config I/O, LoadLibrary and hooking all run in InitThread.
-        DisableThreadLibraryCalls(h);
+        {
+            char ini[MAX_PATH] = {};
+            DWORD n = GetModuleFileNameA(h, ini, MAX_PATH);
+            char* slash = (n && n < MAX_PATH) ? strrchr(ini, '\\') : NULL;
+            if (slash)
+            {
+                strcpy_s(slash + 1, ini + sizeof(ini) - (slash + 1), "glidepath.ini");
+                g_preloadSpare = GetPrivateProfileIntA("Shaders", "PreloadSpareCores", 0, ini) == 1;
+            }
+            if (!g_preloadSpare) DisableThreadLibraryCalls(h);   // 0.7.8: with it, PutNewThreadBack runs on new threads
+        }
         // GLIDEPATH: the same file may sit beside the game under several names (winmm,
         // version, dinput8, dxgi) - next to another mod that already is one of them (Stellar
         // Blade's CPS uses winmm.dll), or when it isn't known which one the game loads. Only

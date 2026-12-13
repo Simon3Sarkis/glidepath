@@ -30,7 +30,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <tlhelp32.h>
 #include <psapi.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +37,7 @@
 #include <string>
 #include <algorithm>
 #include <unordered_map>
+#include "ownthreads.h"
 
 bool DiagnoseOn(const char* ini);   // GLIDEPATH 0.7.7: diagnose.cpp ([Diagnostics] Diagnose turns this on too)
 
@@ -92,6 +92,10 @@ static void BuildModules()
     HMODULE list[1024]; DWORD need = 0;
     if (!K32EnumProcessModules(GetCurrentProcess(), list, sizeof(list), &need)) return;
     DWORD n = std::min<DWORD>(need / sizeof(HMODULE), 1024);
+    // GLIDEPATH 0.7.8: the same DLLs as last time - nothing to rebuild (this runs every 2 s)
+    static std::vector<HMODULE> last;
+    if (last.size() == n && !memcmp(last.data(), list, n * sizeof(HMODULE))) return;
+    last.assign(list, list + n);
     std::vector<Mod> mods;
     mods.reserve(n);
     for (DWORD i = 0; i < n; ++i)
@@ -159,6 +163,10 @@ static int     s_nThreads;
 static int     s_topSelf = 8, s_topStack = 24;   // [Diagnostics] TopSelf / TopStack
 static int     s_busyStacks = 0;   // GLIDEPATH 0.7.0: [Diagnostics] BusyStacks - per thread, where its working (not waiting) samples are
 static int     s_waitStacks = 0;   // GLIDEPATH 0.6.9: [Diagnostics] WaitStacks - per thread, the N most frequent full stacks of its waiting samples
+DWORD GpMainThreadId();            // glidepath.cpp
+static int     s_waitWho = 0;      // GLIDEPATH 0.7.8: [Diagnostics] WaitWho - see "who the game thread waits for"
+static int     s_waitWhoMs = 8;    // [Diagnostics] WaitWhoMs - how long it has to have waited
+static int     s_autoMax = 5;      // [Diagnostics] AutoThreads - how many threads Threads = auto follows
 static int     s_timeline = 0;     // GLIDEPATH 0.6.9: [Diagnostics] Timeline - one state character per sample and thread, in time order
 static char    s_whileThread[64], s_whileSite[128];   // GLIDEPATH 0.7.2: [Diagnostics] While = Thread:function
 static char    s_hot[8][96]; static int s_nHot;       // GLIDEPATH 0.7.2: [Diagnostics] HotSpots = function,...
@@ -200,7 +208,16 @@ static DWORD s_lastCtxError;
 
 typedef LONG (NTAPI* PFN_NtQIT2)(HANDLE, int, PVOID, ULONG, PULONG);
 struct GpThreadBasic { LONG exitStatus; PVOID teb; PVOID pid, tid; ULONG_PTR affinity; LONG prio, basePrio; };
-static void SampleHandle(HANDLE h, DWORD tid)
+// 0.7.8: a process that ends kills this thread. If that happens while it has the game's thread paused, nobody lets it go
+// on and the process never ends (seen with tools' bigtest, 2026-12-12). So the exit waits out a sample being taken,
+// and none is started after it.
+static volatile LONG s_quit, s_pausing;
+void HitchRecorderExit()   // NtTerminateProcess on ourselves
+{
+    InterlockedExchange(&s_quit, 1);
+    for (ULONGLONG t = GetTickCount64(); s_pausing && GetTickCount64() - t < 500;) SwitchToThread();
+}
+static void TakeSample(HANDLE h, DWORD tid)
 {
     // the thread's TEB (its NT_TIB holds the stack's top and committed bottom), asked before it is paused
     static PFN_NtQIT2 qit = (PFN_NtQIT2)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
@@ -220,6 +237,12 @@ static void SampleHandle(HANDLE h, DWORD tid)
     LARGE_INTEGER q; QueryPerformanceCounter(&q);
     s->qpc = q.QuadPart; s->tid = tid;
     if (s->n) s_written++;
+}
+static void SampleHandle(HANDLE h, DWORD tid)
+{
+    InterlockedExchange(&s_pausing, 1);
+    if (!s_quit) TakeSample(h, tid);
+    InterlockedExchange(&s_pausing, 0);
 }
 static void SampleThread(int t) { SampleHandle(s_threads[t].h, s_threads[t].tid); }
 
@@ -264,6 +287,9 @@ static void ThreadName(HANDLE h, DWORD tid, char* out, size_t size)
 static bool s_auto;
 static volatile DWORD s_frameTid;   // the thread that presents frames (glidepath.cpp tells us)
 static std::unordered_map<DWORD, ULONGLONG> s_cpuLast;
+// the thread WaitWho follows: Unreal's game thread is the process's oldest; with Threads = auto (other engines) it is
+// the thread that presents frames
+static DWORD WaitMain() { return s_auto && s_frameTid ? (DWORD)s_frameTid : GpMainThreadId(); }
 
 static void Track(DWORD tid, HANDLE h, bool byName)
 {
@@ -339,28 +365,22 @@ static void NoteHeapOwner(LONGLONG qpc)
 // Auto: the frame thread plus the busiest threads of the last 2 s (at least 10% of a core each).
 static void AutoPick(double seconds)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    THREADENTRY32 te = { sizeof(te) };
-    DWORD me = GetCurrentProcessId(), self = GetCurrentThreadId();
+    DWORD self = GetCurrentThreadId();
     std::vector<std::pair<ULONGLONG, DWORD>> busy;
     std::unordered_map<DWORD, ULONGLONG> now;
-    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    EachOwnThread(THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE h, DWORD tid)
     {
-        if (te.th32OwnerProcessID != me || te.th32ThreadID == self) continue;
-        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-        if (!h) continue;
+        if (tid == self) return false;
         FILETIME c, e, k, u;
         if (GetThreadTimes(h, &c, &e, &k, &u))
         {
             ULONGLONG cpu = ((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime);
-            now[te.th32ThreadID] = cpu;
-            auto it = s_cpuLast.find(te.th32ThreadID);
-            if (it != s_cpuLast.end() && cpu > it->second) busy.push_back({ cpu - it->second, te.th32ThreadID });
+            now[tid] = cpu;
+            auto it = s_cpuLast.find(tid);
+            if (it != s_cpuLast.end() && cpu > it->second) busy.push_back({ cpu - it->second, tid });
         }
-        CloseHandle(h);
-    }
-    CloseHandle(snap);
+        return false;
+    });
     s_cpuLast.swap(now);
     std::sort(busy.begin(), busy.end(), [](auto& a, auto& b) { return a.first > b.first; });
 
@@ -369,7 +389,7 @@ static void AutoPick(double seconds)
     ULONGLONG floor = (ULONGLONG)(seconds * 0.10 * 1e7);   // 100 ns units
     for (auto& b : busy)
     {
-        if ((int)want.size() >= 5) break;
+        if ((int)want.size() >= s_autoMax) break;
         if (b.first < floor) break;
         if (std::find(want.begin(), want.end(), b.second) == want.end()) want.push_back(b.second);
     }
@@ -396,28 +416,123 @@ static void AutoPick(double seconds)
 
 static void FindThreads()
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    THREADENTRY32 te = { sizeof(te) };
-    DWORD me = GetCurrentProcessId(), self = GetCurrentThreadId();
-    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    DWORD self = GetCurrentThreadId();
+    EachOwnThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, [&](HANDLE h, DWORD tid)
     {
-        if (te.th32OwnerProcessID != me || te.th32ThreadID == self || s_nThreads >= MAX_THREADS) continue;
-        bool known = false;
-        for (int i = 0; i < s_nThreads && !known; ++i) known = s_threads[i].tid == te.th32ThreadID;
-        if (known) continue;
-        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
-        if (!h) continue;
+        if (tid == self || s_nThreads >= MAX_THREADS) return false;
+        for (int i = 0; i < s_nThreads; ++i) if (s_threads[i].tid == tid) return false;
         PWSTR wname = NULL; char name[64] = "";
         if (SUCCEEDED(GetThreadDescription(h, &wname)) && wname)
         {
             WideCharToMultiByte(CP_UTF8, 0, wname, -1, name, sizeof(name), NULL, NULL);
             LocalFree(wname);
         }
-        if (name[0] && _stricmp(name, "auto") != 0 && NameWanted(name)) Track(te.th32ThreadID, h, true);
-        else CloseHandle(h);
+        if (s_waitWho && tid == WaitMain()) { Track(tid, h, true); return true; }   // it must be sampled for WaitWho
+        if (!name[0] || _stricmp(name, "auto") == 0 || !NameWanted(name)) return false;
+        Track(tid, h, true);
+        return true;
+    });
+}
+
+// ----------------------------------------------------------------------------
+// GLIDEPATH 0.7.8: [Diagnostics] WaitWho = 1 - who the game thread waits for
+// ----------------------------------------------------------------------------
+// The engine hands a frame's animation, cloth and physics to 30-100 worker threads and the game thread then waits for
+// them; the few sampled threads don't show which job it was. While the game thread has been in a wait for 8 ms or
+// more, every other thread is looked at each 2 ms: one that used processor time since the last look is sampled, one
+// that didn't is still where it was. Threads asleep for half a second or more and large groups asleep at the same
+// place (a pool without work) are left out. Nothing is looked at while the game thread runs.
+static const int WW_FRAMES = 24;
+struct WwThread { HANDLE h; DWORD tid; ULONGLONG cycles; LONGLONG moved; bool running, seen; UINT64 sig; BYTE n; UINT64 pc[WW_FRAMES]; };
+struct WwRec { LONGLONG qpc; DWORD tid; WORD threads; BYTE running, n; UINT64 pc[WW_FRAMES]; };
+static std::unordered_map<DWORD, WwThread> s_ww;
+static const int WWRING = 8192;
+static WwRec* s_wwRing; static LONG64 s_wwWritten;
+struct WwLook { LONGLONG qpc; }; static WwLook s_wwLook[1024]; static LONG64 s_wwLooks;
+static UINT64 s_waitLo[6], s_waitHi[6];
+static bool WaitPc(UINT64 pc) { for (int i = 0; i < 6; ++i) if (pc >= s_waitLo[i] && pc < s_waitHi[i]) return true; return false; }
+
+static void WwRefresh()   // with the 2-second upkeep: new threads in, ended ones out
+{
+    for (auto& kv : s_ww) kv.second.seen = false;
+    DWORD self = GetCurrentThreadId(), main = WaitMain();
+    EachOwnThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, [&](HANDLE h, DWORD tid)
+    {
+        if (tid == self || tid == main) return false;
+        auto it = s_ww.find(tid);
+        if (it != s_ww.end()) { it->second.seen = true; return false; }
+        WwThread w = {}; w.h = h; w.tid = tid; w.seen = true;
+        s_ww[tid] = w;
+        if (!s_names2.count(tid)) { char nm[64]; ThreadName(h, tid, nm, sizeof(nm)); s_names2[tid] = nm; }
+        return true;
+    });
+    for (auto it = s_ww.begin(); it != s_ww.end();) { if (!it->second.seen) { CloseHandle(it->second.h); it = s_ww.erase(it); } else ++it; }
+}
+static void WwLookNow()
+{
+    static Sample keep;
+    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+    struct G { WwThread* w; int n; };
+    static std::unordered_map<UINT64, G> groups; groups.clear();
+    for (auto& kv : s_ww)
+    {
+        WwThread& w = kv.second; ULONGLONG c = 0;
+        if (!QueryThreadCycleTime(w.h, &c)) continue;
+        if (c != w.cycles || !w.n)
+        {
+            w.running = w.cycles && c != w.cycles; w.cycles = c;
+            if (w.running || !w.moved) w.moved = q.QuadPart;
+            // the sample goes through the ring's next place, which is then handed back
+            LONG64 at = s_written; keep = s_ring[at % RING];
+            SampleHandle(w.h, w.tid);
+            if (s_written != at)
+            {
+                const Sample& x = s_ring[at % RING];
+                w.n = x.n < WW_FRAMES ? x.n : (BYTE)WW_FRAMES; memcpy(w.pc, x.pc, w.n * sizeof(UINT64));
+                s_written = at;
+            }
+            s_ring[at % RING] = keep;
+            UINT64 k = 1469598103934665603ull; for (int i = 0; i < w.n; ++i) k = (k ^ w.pc[i]) * 1099511628211ull;
+            w.sig = k;
+            if (w.n && WaitPc(w.pc[0])) w.running = false;
+        }
+        else w.running = false;
+        if (!w.n || (!w.running && q.QuadPart - w.moved > s_freq / 2) || (w.pc[0] >= s_waitLo[5] && w.pc[0] < s_waitHi[5])) continue;
+        auto& g = groups[w.sig ^ (w.running ? 1 : 0)]; if (!g.n) g.w = &w; ++g.n;
     }
-    CloseHandle(snap);
+    for (auto& kv : groups)
+    {
+        const WwThread& w = *kv.second.w;
+        if (!w.running && kv.second.n >= 6) continue;   // a pool waiting for work
+        WwRec& r = s_wwRing[s_wwWritten % WWRING];
+        r.qpc = q.QuadPart; r.tid = w.tid; r.threads = (WORD)kv.second.n; r.running = w.running; r.n = w.n; memcpy(r.pc, w.pc, w.n * sizeof(UINT64));
+        ++s_wwWritten;
+    }
+    s_wwLook[s_wwLooks++ % 1024].qpc = q.QuadPart;
+}
+// after each round of samples: is the game thread waiting, and for how long now?
+static void WwStep(LONG64 before)
+{
+    static LONGLONG since = 0, lastLook = 0;
+    DWORD main = WaitMain();
+    for (LONG64 i = before; i < s_written; ++i)
+    {
+        const Sample& x = s_ring[i % RING];
+        if (x.tid != main) continue;
+        if (!x.n || !WaitPc(x.pc[0])) { since = 0; return; }
+        if (!since) since = x.qpc;
+        if (x.qpc - since < s_freq * s_waitWhoMs / 1000 || x.qpc - since > s_freq || x.qpc - lastLook < s_freq / 500) return;
+        WwLookNow();
+        LARGE_INTEGER q; QueryPerformanceCounter(&q); lastLook = q.QuadPart;
+        return;
+    }
+}
+static void WwInit()
+{
+    static const char* const fn[6] = { "NtWaitForSingleObject", "NtWaitForMultipleObjects", "NtWaitForAlertByThreadId", "NtDelayExecution", "NtRemoveIoCompletion", "NtWaitForWorkViaWorkerFactory" };
+    for (int i = 0; i < 6; ++i) { s_waitLo[i] = (UINT64)GetProcAddress(GetModuleHandleA("ntdll.dll"), fn[i]); s_waitHi[i] = s_waitLo[i] ? s_waitLo[i] + 0x20 : 0; }
+    s_wwRing = (WwRec*)VirtualAlloc(NULL, sizeof(WwRec) * WWRING, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!s_wwRing) s_waitWho = 0;
 }
 
 // ----------------------------------------------------------------------------
@@ -621,6 +736,38 @@ static void ReportPsoBuilds(FILE* f, const Request& r, LONGLONG from, LONGLONG t
     if (fg > 0) fprintf(f, "  builds on normal-priority threads: %.1f ms inside this frame\n", fg);
 }
 
+static void WwReport(FILE* f, LONGLONG from, LONGLONG to)
+{
+    if (!s_waitWho) return;
+    int looks = 0;
+    for (LONG64 i = s_wwLooks - 1; i >= 0 && i >= s_wwLooks - 1024; --i) { LONGLONG t = s_wwLook[i % 1024].qpc; if (t < from) break; if (t <= to) ++looks; }
+    if (!looks) return;
+    std::unordered_map<std::string, int> m;
+    for (LONG64 i = s_wwWritten - 1; i >= 0 && i >= s_wwWritten - WWRING; --i)
+    {
+        const WwRec& r = s_wwRing[i % WWRING];
+        if (r.qpc < from) break;
+        if (r.qpc > to) continue;
+        auto nm = s_names2.find(r.tid);
+        std::string k = nm != s_names2.end() ? nm->second : "thread";
+        if (k.compare(0, 7, "thread ") != 0) while (!k.empty() && ((k.back() >= '0' && k.back() <= '9') || k.back() == ' ')) k.pop_back();
+        if (r.threads > 1) { char t[24]; sprintf_s(t, " (%d threads)", r.threads); k += t; }
+        k += r.running ? " running: " : " waiting: ";
+        std::string last;
+        for (int j = 0, got = 0; j < r.n && got < 14; ++j)
+        {
+            std::string w = Where(r.pc[j], true);
+            if (w == last) continue;
+            last = w; if (got++) k += " < "; k += w;
+        }
+        m[k]++;
+    }
+    std::vector<std::pair<std::string, int>> v(m.begin(), m.end());
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+    fprintf(f, "  the game thread waited: %d looks at the other threads meanwhile\n", looks);
+    for (size_t i = 0; i < v.size() && i < 30; ++i) fprintf(f, "    in %d: %s\n", v[i].second, v[i].first.c_str());
+}
+
 static void Report(const Request& r)
 {
     LONGLONG margin = s_freq / 100;   // 10 ms before the frame: the game thread works a frame ahead
@@ -660,6 +807,7 @@ static void Report(const Request& r)
         fprintf(f, "\n");
     }
     ReportPsoBuilds(f, r, from, to);
+    WwReport(f, from, to);
     LONG64 last = s_written;
     LONG64 first = last > RING ? last - RING : 0;
     // every thread with samples in the window (auto mode can change threads between reports)
@@ -984,11 +1132,20 @@ static DWORD WINAPI SamplerThread(LPVOID)
             BuildModules();
             if (s_nThreads < MAX_THREADS) FindThreads();   // until every configured thread is found (new ones keep appearing)
             if (s_auto) AutoPick(secs);
+            if (s_waitWho) WwRefresh();
+            {   // 0.7.8: this thread runs above every other one, so its own upkeep has to stay short
+                LARGE_INTEGER e; QueryPerformanceCounter(&e);
+                double ms = (e.QuadPart - lastScan) * 1000.0 / s_freq;
+                static int told = 0;
+                if (ms >= 8.0 && secs > 0 && told < 5) { ++told; SLOG("HITCHREC: looking over the threads and DLLs took %.1f ms", ms); }
+            }
             static LONGLONG first = 0; static bool mapped = false;
             if (!first) first = q.QuadPart;
             if (!mapped && q.QuadPart - first > s_freq * 90) { mapped = true; LogBigRegions(); }
         }
+        LONG64 before = s_written;
         for (int t = 0; t < s_nThreads; ++t) SampleThread(t);
+        if (s_waitWho) WwStep(before);
         if (s_heapLock) NoteHeapOwner(q.QuadPart);
         static LONGLONG lastTest = 0;
         if (s_testEverySec && q.QuadPart - lastTest > s_freq * s_testEverySec)
@@ -1002,7 +1159,10 @@ static DWORD WINAPI SamplerThread(LPVOID)
         {
             Request r = s_req[s_reqTail % 64];
             InterlockedIncrement(&s_reqTail);
+            // the summing up (up to some 10 ms) must not push a thread of the game aside
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             Report(r);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
         if (timer)
         {
@@ -1030,6 +1190,9 @@ void SamplerInit(const char* ini, const char* dir)
     s_waitStacks = GetPrivateProfileIntA("Diagnostics", "WaitStacks", 0, ini); if (s_waitStacks > 20) s_waitStacks = 20;
     s_busyStacks = GetPrivateProfileIntA("Diagnostics", "BusyStacks", 0, ini); if (s_busyStacks > 40) s_busyStacks = 40;
     s_timeline = GetPrivateProfileIntA("Diagnostics", "Timeline", 0, ini);
+    s_waitWho = GetPrivateProfileIntA("Diagnostics", "WaitWho", 0, ini);
+    s_waitWhoMs = GetPrivateProfileIntA("Diagnostics", "WaitWhoMs", 8, ini); if (s_waitWhoMs < 2) s_waitWhoMs = 2;
+    s_autoMax = GetPrivateProfileIntA("Diagnostics", "AutoThreads", 5, ini); if (s_autoMax < 1) s_autoMax = 1; if (s_autoMax > 16) s_autoMax = 16;
     if (s_hz < 100 || s_hz > 4000) s_hz = 1000;
     s_testEverySec = GetPrivateProfileIntA("Diagnostics", "TestReportEverySec", 0, ini);
     GetPrivateProfileStringA("Diagnostics", "Threads", "GameThread,RenderThread,RHIThread", s_names, sizeof(s_names), ini);
@@ -1061,6 +1224,7 @@ void SamplerInit(const char* ini, const char* dir)
     DeleteFileA(s_outPath);   // one launch per file
     s_ring = (Sample*)VirtualAlloc(NULL, sizeof(Sample) * RING, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!s_ring) { s_on = 0; SLOG("HITCHREC: no memory - off"); return; }
+    if (s_waitWho) WwInit();
     HANDLE t = CreateThread(NULL, 0, SamplerThread, NULL, 0, NULL);
     if (t) CloseHandle(t); else s_on = 0;
     SLOG("HITCHREC: %s - reports to glidepath_hitches.txt", s_on ? "on" : "FAILED to start");

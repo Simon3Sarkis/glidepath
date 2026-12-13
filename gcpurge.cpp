@@ -33,10 +33,17 @@ typedef bool (__fastcall* PFN_Try)(UINT32 keepFlags, bool fullPurge);
 // 0.7.7: UE5 takes the time limit as a double, UE4 as a float - both arrive in xmm1. Declared double, the whole
 // 8 bytes go back to the engine unchanged either way (as a float, the hook dropped a UE5 double's upper half)
 typedef void (__fastcall* PFN_Ipg)(bool useTimeLimit, double timeLimit);
+typedef void (__fastcall* PFN_Cgi)(UINT32 keepFlags, bool fullPurge);
+bool WidgetsWantGc();       // widgetlog.cpp ([Fix] PrebuildWidgetsEach): 0.7.8
+void WidgetsGcHooked();
+void WidgetsBeforeMapGc();
+bool WidgetsHoldGc();
+void WidgetsBeforeGc();
 
 static PFN_Log s_log;
 static PFN_Try s_try;
 static PFN_Ipg s_ipg;
+static PFN_Cgi s_cgi;
 static int s_mode;            // 1 fix, 2 measure only
 static double s_freq = 1;
 static int __declspec(thread) t_inTry;
@@ -70,8 +77,18 @@ static void __fastcall Ipg(bool useTimeLimit, double timeLimit)
     }
 }
 
+// 0.7.8: a full collection that doesn't come from the world tick's TryCollectGarbage: a map load's
+static void __fastcall Cgi(UINT32 keepFlags, bool fullPurge)
+{
+    if (fullPurge && !t_inTry) WidgetsBeforeMapGc();
+    WidgetsBeforeGc();   // a screen being built in steps: finished first
+    s_cgi(keepFlags, fullPurge);
+}
+
 static bool __fastcall Try(UINT32 keepFlags, bool fullPurge)
 {
+    if (WidgetsHoldGc()) return false;   // 0.7.8: as if the lock was busy - the engine tries again next tick
+    if (!s_mode) { t_inTry = 1; bool r = s_try(keepFlags, fullPurge); t_inTry = 0; return r; }   // only there for Cgi
     bool asked = fullPurge;
     if (fullPurge && s_mode == 1) fullPurge = false;
     t_inTry = 1; t_ipgMs = 0;
@@ -220,13 +237,17 @@ static bool Find(BYTE** cgiOut, BYTE** ipgOut, BYTE** tryOut, char* why, int cap
 void GcPurgeInit(const char* ini, PFN_Log log, PFN_Hook hook)
 {
     s_mode = GetPrivateProfileIntA("Fix", "GcIncrementalPurge", 0, ini);
-    if (s_mode != 1 && s_mode != 2) return;
+    if (s_mode != 1 && s_mode != 2) s_mode = 0;
+    bool want = WidgetsWantGc();
+    if (!s_mode && !want) return;
     s_log = log;
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_freq = (double)f.QuadPart;
     BYTE *cgi = NULL, *ipg = NULL, *tr = NULL;
     char why[160] = "";
     if (!Find(&cgi, &ipg, &tr, why, sizeof(why))) { log("GC: GcIncrementalPurge - %s; nothing done", why); return; }
     if (!hook(tr, (void*)Try, (void**)&s_try)) { log("GC: hooking TryCollectGarbage failed - nothing done"); return; }
+    if (want && hook(cgi, (void*)Cgi, (void**)&s_cgi)) WidgetsGcHooked();
+    if (!s_mode) return;
     if (!hook(ipg, (void*)Ipg, (void**)&s_ipg)) log("GC: hooking IncrementalPurgeGarbage failed - purge steps aren't timed");
     log("GC: GcIncrementalPurge = %d (%s) | TryCollectGarbage +0x%llX, CollectGarbageInternal +0x%llX, IncrementalPurgeGarbage +0x%llX",
         s_mode, s_mode == 1 ? "full purges during play made incremental" : "measure only",

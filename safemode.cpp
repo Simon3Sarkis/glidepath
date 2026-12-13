@@ -58,7 +58,7 @@ static const Group GROUPS[] =
 {
     { "Unreal Engine settings",                           { { "UE", "Enabled", "0", "1" } }, -1, true },
     { "the zeroed memory pool",                           { { "Fix", "SuballocateZeroed", "0", "0" } }, -1, true },
-    { "cleared GPU-written textures in the zeroed pool",  { { "Fix", "ZeroedGpuWrittenTextures", "0", "0" } }, 1, true },
+    { "cleared GPU-written textures in the zeroed pool",  { { "Fix", "ZeroedGpuWrittenTextures", "0", "0" }, { "Fix", "FreshGpuWrittenTextures", "0", "0" } }, 1, true },
     { "screen buffers in the pool",                       { { "Fix", "SuballocateRenderTargets", "0", "0" }, { "Fix", "RenderTargetsNotZeroed", "0", "0" } }, -1, true },
     { "not-resident memory in the pool",                  { { "Fix", "SuballocateNotResident", "0", "0" } }, -1, true },
     { "GPU-written textures in the pool",                 { { "Advanced", "SuballocateGpuWrittenTextures", "0", "0" } }, -1, true },
@@ -69,7 +69,7 @@ static const Group GROUPS[] =
     { "keeping the game on the cache cores",              { { "Advanced", "CacheCores", "0", "0" } }, -1, true },
     { "loading Direct3D 12 early",                        { { "Advanced", "LoadD3D12Early", "0", "1" } }, -1, true },
     { "the short frame queue",                            { { "FrameRate", "LowLatency", "0", "0" } }, -1, true },
-    { "the stats panel",                                  { { "Overlay", "Overlay", "0", "0" } }, -1, true },
+    { "the stats panel",                                  { { "Overlay", "Overlay", "0", "0" }, { "Shaders", "PreloadMessage", "0", "0" } }, -1, true },
     { "reading game files ahead",                         { { "Prefetch", "Prefetch", "0", "0" } }, -1, true },
     { "keeping the display mode lists",                   { { "Fix", "CacheDisplayModes", "0", "0" } }, -1, true },
     { "keeping device names",                             { { "Fix", "CacheDeviceNames", "0", "0" } }, -1, true },
@@ -91,6 +91,7 @@ static const Group GROUPS[] =
     { "loading game files ahead",                         { { "Preload", "Preload", "0", "0" }, { "Preload", "Learn", "0", "0" }, { "Preload", "Keep", "0", "0" } }, -1, true },
     { "screens kept or built ahead",                      { { "Fix", "KeepWidgets", "", "" }, { "Fix", "PrebuildWidgets", "", "" } }, -1, true },
     { "shader preloading",                                { { "Shaders", "Preload", "0", "1" }, { "Shaders", "RayTracing", "0", "1" }, { "Shaders", "AsyncBackground", "0", "0" } }, -1, true },
+    { "streaming descriptors past a mod's device",        { { "Fix", "DirectStreamViews", "0", "0" } }, -1, true },
 };
 static_assert(sizeof(GROUPS) / sizeof(GROUPS[0]) <= 31, "Kept / Blamed are 32-bit int masks");
 static const int NGROUPS = (int)(sizeof(GROUPS) / sizeof(GROUPS[0]));

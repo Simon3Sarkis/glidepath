@@ -1,6 +1,7 @@
 // ============================================================================
 //  preload.cpp - GLIDEPATH 0.7.2: [Preload] Unreal packages the game stops for, loaded ahead
 //                0.7.3: Unreal Engine 5.0 to 5.5 (three loader layouts), found from the game's own calls
+//                0.7.8: Unreal Engine 4.25 to 4.27 (layout U, found from the loader's virtual table)
 // ----------------------------------------------------------------------------
 //  Unreal games load many assets the first time they are used: a weapon's
 //  sounds when it is equipped, its upgrade data, an animation. When the code
@@ -269,7 +270,8 @@ static PFN_LoadPackage o_LoadPackage[2] = { NULL, NULL };
 static PFN_ProcessLoading o_ProcessLoading = NULL;
 static PFN_FlushLoading o_FlushLoading = NULL;
 static PFN_FlushLoadingInt o_FlushLoadingInt = NULL;
-static char s_layout = 0;                     // 'A' 5.0-5.2, 'B' 5.3, 'C' 5.4+
+static char s_layout = 0;                     // 'A' 5.0-5.2, 'B' 5.3, 'C' 5.4+, 'U' UE 4.25-4.27
+static std::vector<void**>& s_vt4 = *new std::vector<void**>;   // 'U': the loaders' virtual tables found in the exe
 static int s_slotLoad[2] = { 5, -1 }, s_slotProcess = 6, s_slotFlush = 11;
 static bool s_flushInt = false;
 static bool s_canKeep = false;                // the object table's flags are where UE 5.0-5.5 has them
@@ -758,6 +760,55 @@ void PreloadWatchPackages(const wchar_t* const* names, int n)
     }
 }
 static double NowMs();
+// UE 4's loader takes the package's name as text: kept by request id
+static std::wstring* const s_idStr = new std::wstring[IDS];
+static SRWLOCK s_idStrLock = SRWLOCK_INIT;
+static bool TextRaw(const FString* f, wchar_t* out, int cap)
+{
+    __try
+    {
+        if (!f || !f->data || f->num < 2 || f->num > cap) return false;
+        memcpy(out, f->data, (size_t)f->num * 2); out[f->num - 1] = 0;
+        return out[0] == L'/';
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// the package behind a request id, "" when it isn't known
+static bool RequestName(INT32 id, wchar_t* out, int cap)
+{
+    int k = id & (IDS - 1);
+    if (s_idKey[k] != id) return false;
+    if (s_layout != 'U') return NameText((UINT64)s_idName[k], out, cap);
+    AcquireSRWLockShared(&s_idStrLock);
+    wcsncpy_s(out, cap, s_idStr[k].c_str(), _TRUNCATE);
+    ReleaseSRWLockShared(&s_idStrLock);
+    return out[0] != 0;
+}
+static void NoteLoad4(INT32 id, const wchar_t* name)
+{
+    if (id <= 0 || !name[0]) return;
+    int k = id & (IDS - 1);
+    AcquireSRWLockExclusive(&s_idStrLock);
+    s_idStr[k] = name;
+    ReleaseSRWLockExclusive(&s_idStrLock);
+    InterlockedExchange(&s_idKey[k], id);
+}
+// UE 4: (self, FString const& name, guid*, TCHAR const* file, delegate*, flags, PIE instance, priority, context*)
+static INT32 h_LoadPackage4(void* self, const void* path, UINT64 a, UINT64 b, UINT64 c, UINT64 d, UINT64 e, UINT64 f, UINT64 g)
+{
+    wchar_t name[600]; name[0] = 0;
+    if (!TextRaw((const FString*)path, name, 600)) name[0] = 0;
+    INT32 id = o_LoadPackage[0](self, path, a, b, c, d, e, f, g);
+    NoteLoad4(id, name);
+    return id;
+}
+static bool RequestLoad(const std::wstring& name)   // game thread: an ordinary background load
+{
+    FString fs = { name.c_str(), (INT32)name.size() + 1, (INT32)name.size() + 1 };
+    if (s_layout != 'U') return s_loadAsync(&fs, NULL) > 0;
+    UINT64 noDelegate[2] = { 0, 0 };                 // an unbound delegate; the loader destroys its copy, which holds nothing
+    return o_LoadPackage[0](*s_loaderGlobal, &fs, 0, 0, (UINT64)noDelegate, 0, (UINT64)(UINT32)-1, 0, 0) > 0;
+}
 static void NoteLoad(INT32 id, const void* path)
 {
     if (s_watchN && path && s_watchLogs < 200)
@@ -803,9 +854,9 @@ static void Waited(const INT32* ids, int n, double t0, double t1)
     bool reported = false;
     for (int i = 0; i < n; ++i)
     {
-        INT32 id = ids[i]; int k = id & (IDS - 1);
+        INT32 id = ids[i];
         wchar_t name[600] = L"";
-        if (s_idKey[k] != id || !NameText((UINT64)s_idName[k], name, 600) || name[0] != L'/') continue;
+        if (!RequestName(id, name, 600) || name[0] != L'/') continue;
         int kept = 0;
         if (!loading)
         {
@@ -868,8 +919,7 @@ static void PreloadTick(double now)
     {
         const std::wstring& name = s_queue[s_next];
         if (Keep(name) == 1) { ++s_preloadKept; continue; }   // already loaded: just keep it
-        FString fs = { name.c_str(), (INT32)name.size() + 1, (INT32)name.size() + 1 };
-        if (s_loadAsync(&fs, NULL) > 0) { s_pending.push_back({ name, now }); ++s_preloadSent; }
+        if (RequestLoad(name)) { s_pending.push_back({ name, now }); ++s_preloadSent; }
     }
     if (now - s_lastCheck >= 100 && !s_pending.empty())
     {
@@ -916,8 +966,11 @@ static INT32 h_ProcessLoading(void* self, bool useTimeLimit, bool useFullTimeLim
         ++depth;
         if (!s_find && s_canKeep) ApplyScanHits();
         PreloadTick(now);
-        WidgetFrame(now, now < s_loadingUntil);   // 0.7.7
-        UeConGameFrame();                         // 0.7.7: [UE.Live.Set] made on the game thread
+        if (s_layout != 'U')
+        {
+            WidgetFrame(now, now < s_loadingUntil);   // 0.7.7
+            UeConGameFrame();                         // 0.7.7: [UE.Live.Set] made on the game thread
+        }
         --depth;
     }
     return o_ProcessLoading(self, useTimeLimit, useFullTimeLimit, timeLimit);
@@ -961,13 +1014,80 @@ static int TextLiteralCallers(BYTE* f)
 
 struct Cand { BYTE* g; int votes; int slots; BYTE* asyncFn; bool asyncAmbiguous; int kinds[16][K_KINDS]; };
 
+// UE 4.25-4.27: the loader object's virtual table (destructor, InitializeLoading, ShutdownLoading, StartThread,
+// LoadPackage 4, ProcessLoading 5, ProcessLoadingUntilComplete, Cancel, Suspend, Resume, FlushLoading 10), known by its
+// FlushLoading, which carries the message below. Checked in Stellar Blade's LoadPackageAsync (slot 4, nine arguments)
+// and LoadPackageInternal (request id, then slot 10). An exe can hold two loaders; the one in use is seen at run time.
+static void FindVt4()
+{
+    std::vector<BYTE*> recs, leas; std::unordered_set<BYTE*> fns;
+    const wchar_t* text = L"Cannot Flush Async Loading while async loading is suspended"; SIZE_T len = wcslen(text) * 2;
+    for (auto& sec : s_secs) if (!sec.code && !sec.writable)
+        for (SIZE_T i = 0; i + len <= sec.n; i += 2)
+            if (*(const wchar_t*)(sec.lo + i) == text[0] && memcmp(sec.lo + i, text, len) == 0) { recs.clear(); FindRecords(sec.lo + i, recs); FindLeas(sec.lo + i, recs, leas); i += len; }
+    for (BYTE* l : leas) if (BYTE* f = FuncStart(l)) fns.insert(f);
+    if (fns.empty()) return;
+    for (auto& sec : s_secs) if (!sec.code && !sec.writable)
+        for (SIZE_T i = 0x50; i + 8 <= sec.n; i += 8)
+        {
+            BYTE* v = *(BYTE**)(sec.lo + i);
+            if (!InSec(v, true) || !fns.count(v)) continue;
+            void** vt = (void**)(sec.lo + i - 0x50);
+            bool code = fns.count((BYTE*)vt[6]) != 0;   // ProcessLoadingUntilComplete says it too: tells a real table from a shifted one
+            for (int k = 0; k < 10 && code; ++k) code = InSec(vt[k], true);
+            if (code) s_vt4.push_back(vt);
+        }
+}
+static bool LooksLikeLoader4(BYTE* g)   // a global holding the loader object
+{
+    __try
+    {
+        void** obj = *(void***)g;
+        if (!obj || ((UINT64)obj & 7) || !CanRead(obj, 8)) return false;
+        for (void** vt : s_vt4) if (*obj == (void*)vt) return true;
+        return false;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+int PreloadFindersTest(BYTE* img, char* out, int cap)   // tools/preloadtest: the same search on an exe that isn't running
+{
+    s_base = img; s_secs.clear(); s_vt4.clear();
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(img + ((IMAGE_DOS_HEADER*)img)->e_lfanew);
+    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        AddSec(img + sec[i].VirtualAddress, sec[i].Misc.VirtualSize, (sec[i].Characteristics & IMAGE_SCN_CNT_CODE) != 0, (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) != 0);
+    FindVt4();
+    int n = sprintf_s(out, cap, "loaders=%zu", s_vt4.size());
+    for (void** vt : s_vt4) n += sprintf_s(out + n, cap - n, " vt=0x%llX load=0x%llX process=0x%llX flush=0x%llX", (UINT64)((BYTE*)vt - img), (UINT64)((BYTE*)vt[4] - img), (UINT64)((BYTE*)vt[5] - img), (UINT64)((BYTE*)vt[10] - img));
+    return (int)s_vt4.size();
+}
+static bool Locate4()
+{
+    FindVt4();
+    if (s_vt4.empty()) return false;
+    s_layout = 'U'; s_slotLoad[0] = 4; s_slotLoad[1] = -1; s_slotProcess = 5; s_slotFlush = 10; s_flushInt = true;
+    for (int i = 0; i < 100 && !s_loaderGlobal; ++i) { s_loaderGlobal = (void**)ScanData(LooksLikeLoader4); if (!s_loaderGlobal) Sleep(200); }
+    if (!s_loaderGlobal) { s_log("PRELOAD: UE 4's loader is in the exe (%zu kinds) but no object of it was found - [Preload] off", s_vt4.size()); return false; }
+    s_log("PRELOAD: UE 4 loader object exe+0x%llX, its virtual table exe+0x%llX (%zu in the exe)", (unsigned long long)((BYTE*)s_loaderGlobal - s_base),
+          (unsigned long long)((BYTE*)**(void***)s_loaderGlobal - s_base), s_vt4.size());
+    return true;
+}
+
 static bool Locate()
 {
     // 1. GAsyncPackageLoader and its LoadPackage slot(s): the LoadPackageAsync overloads log "Requesting async load
     //    of .. when async loading is not allowed", load the global and call LoadPackage through its vtable; the
     //    FString one passes PIE instance -1 as a constant
     BYTE* msg = FindText(L"Requesting async load of \"%s\" when async loading is not allowed");
-    if (!msg) { s_log("PRELOAD: the loader's message isn't in this exe (not a UE 5 Zen-loader game?) - [Preload] off"); return false; }
+#ifdef PRELOADTEST_UE4
+    msg = NULL;   // the test exe holds this very message
+#endif
+    if (!msg)
+    {
+        if (Locate4()) return true;   // 0.7.8
+        if (s_vt4.empty()) s_log("PRELOAD: the loader's message isn't in this exe (not a UE 5 Zen-loader game, nor UE 4.25-4.27) - [Preload] off");
+        return false;
+    }
     std::vector<BYTE*> recs, leas; FindRecords(msg, recs); FindLeas(msg, recs, leas);
     std::vector<Cand> cands;
     static const BYTE pieMinus1[] = { 0xC7, 0x44, 0x24, 0x28, 0xFF, 0xFF, 0xFF, 0xFF }, pieOr1[] = { 0x83, 0x4C, 0x24, 0x28, 0xFF };
@@ -1085,12 +1205,15 @@ static bool Locate()
     return true;
 }
 
+bool GpUseSpareCores();   // glidepath.cpp: the calling thread off the game's big-cache cores, if it can leave them
 LONG GpSubmits();   // glidepath.cpp: command lists the game has submitted
 static DWORD WINAPI SetupThread(void*)
 {
     // nothing runs while Unreal is still probing adapters and setting its device up: a launch froze in
     // the driver there (2026-12-09) while this thread scanned the exe. Wait until the game renders.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadDescription(GetCurrentThread(), L"Glidepath preload");
+    GpUseSpareCores();   // 0.7.8: its searches read the whole object table
     int waited = 0;
     while (GpSubmits() < 200 && waited < 300000) { Sleep(100); waited += 100; }
     if (GpSubmits() < 200) { s_log("PRELOAD: the game never started rendering - [Preload] off"); return 0; }
@@ -1122,7 +1245,7 @@ static DWORD WINAPI SetupThread(void*)
         s_scanEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
         s_log("PRELOAD: StaticFindObject not used here - main assets are looked up in the object table instead");
     }
-    if (s_preload && !s_loadAsync) s_log("PRELOAD: LoadPackageAsync(name) wasn't found - Preload off, Learn and Keep stay on");
+    if (s_preload && !s_loadAsync && s_layout != 'U') s_log("PRELOAD: LoadPackageAsync(name) wasn't found - Preload off, Learn and Keep stay on");
     void** vt = *(void***)loader;
     bool slotsOk = InSec(vt, false) && InSec(vt[s_slotLoad[0]], true) && InSec(vt[s_slotProcess], true) && InSec(vt[s_slotFlush], true)
                    && (s_slotLoad[1] < 0 || InSec(vt[s_slotLoad[1]], true));
@@ -1130,15 +1253,16 @@ static DWORD WINAPI SetupThread(void*)
     LoadList();
     for (auto& kv : s_list) s_queue.push_back(kv.first);
     std::sort(s_queue.begin(), s_queue.end(), [](const std::wstring& a, const std::wstring& b) { return s_list[a].ms > s_list[b].ms; });
-    if (!s_preload || !s_canKeep || !s_loadAsync) s_queue.clear();
-    bool ok = SwapSlot(vt, s_slotLoad[0], (void*)h_LoadPackage0, (void**)&o_LoadPackage[0])
+    const bool canLoad = s_loadAsync != NULL || s_layout == 'U';
+    if (!s_preload || !s_canKeep || !canLoad) s_queue.clear();
+    bool ok = SwapSlot(vt, s_slotLoad[0], s_layout == 'U' ? (void*)h_LoadPackage4 : (void*)h_LoadPackage0, (void**)&o_LoadPackage[0])
            && (s_slotLoad[1] < 0 || SwapSlot(vt, s_slotLoad[1], (void*)h_LoadPackage1, (void**)&o_LoadPackage[1]))
            && (s_flushInt ? SwapSlot(vt, s_slotFlush, (void*)h_FlushLoadingInt, (void**)&o_FlushLoadingInt)
                           : SwapSlot(vt, s_slotFlush, (void*)h_FlushLoading, (void**)&o_FlushLoading))
            && SwapSlot(vt, s_slotProcess, (void*)h_ProcessLoading, (void**)&o_ProcessLoading);
     if (!ok) { s_log("PRELOAD: VirtualProtect on the loader's vtable failed - [Preload] off"); return 0; }
     s_log("PRELOAD: on (learn %d, keep %d, preload %d; %d of the first 64 objects rooted) - %zu packages listed in %s; waits of %.1f ms or more on the game thread are noted",
-          s_learn, s_keep && s_canKeep, s_preload && s_canKeep && s_loadAsync != NULL, rooted, s_queue.size(), s_listPath, s_minWait);
+          s_learn, s_keep && s_canKeep, s_preload && s_canKeep && canLoad, rooted, s_queue.size(), s_listPath, s_minWait);
     // saves the list every 10 s while it changes; looks assets up in the object table when asked
     DWORD lastSave = GetTickCount(), lastScan = 0;
     for (;;)

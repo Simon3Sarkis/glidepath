@@ -96,6 +96,7 @@ static volatile HWND s_window = NULL;
 static volatile LONG s_autoFps = 0, s_refreshHz = 0;
 
 void PacingNoteWindow(HWND w) { s_window = w; }
+HWND PacingGameWindow() { return s_window; }   // readymsg.cpp
 int  PacingAutoFps() { return s_autoFps; }
 
 static void PollRefresh(bool wanted)
