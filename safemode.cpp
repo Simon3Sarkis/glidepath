@@ -92,7 +92,7 @@ static const Group GROUPS[] =
     { "loading game files ahead",                         { { "Preload", "Preload", "0", "0" }, { "Preload", "Learn", "0", "0" }, { "Preload", "Keep", "0", "0" } }, -1, true },
     { "screens kept or built ahead",                      { { "Fix", "KeepWidgets", "", "" }, { "Fix", "PrebuildWidgets", "", "" } }, -1, true },
     { "shader preloading",                                { { "Shaders", "Preload", "0", "1" }, { "Shaders", "RayTracing", "0", "1" }, { "Shaders", "AsyncBackground", "0", "0" } }, -1, true },
-    { "streaming descriptors past a mod's device",        { { "Fix", "DirectStreamViews", "0", "0" } }, -1, true },
+    { "shortcuts around an upscaler mod",                 { { "Fix", "DirectStreamViews", "0", "0" }, { "Fix", "DlssSpares", "0", "0" } }, -1, true },
 };
 static_assert(sizeof(GROUPS) / sizeof(GROUPS[0]) <= 31, "Kept / Blamed are 32-bit int masks");
 static const int NGROUPS = (int)(sizeof(GROUPS) / sizeof(GROUPS[0]));

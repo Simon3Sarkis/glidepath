@@ -7,6 +7,13 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `dlssspare.cpp`, `[Fix] DlssSpares`: DLSS instances for small extra views are made at launch and handed over when asked
+  for. Resident Evil 4 with the RE4RS upscaler mod makes a 1024x1024 DLSS instance the first time you look through a
+  sniper scope and another on leaving it, on the drawing thread: about 25 ms of a 44 ms frame each time (2026-12-14).
+  NVIDIA's library is hooked, not the mod or the game; a spare is made by repeating the caller's own call with only the
+  sizes changed, so its other settings are the caller's. Sizes come from `DlssSpareList` and from `glidepath_dlss.txt`,
+  where each small instance made during play is noted. In the test 0.03 ms instead of 30, and the pictures that come out
+  are the same. Not yet played. Test: `tools/dlsssparetest`.
 - `glidepath.cpp`, `[Fix] SuballocateRenderTargets = 2`: screen buffers from the pool that the game asked for zero-filled also
   start empty, cleared on the graphics card before their first use. With 1 they can hold an older picture, which a game that
   counts on empty ones may show. For Resident Evil 4, which makes about 42 of them (215 MB) in one frame each time you look

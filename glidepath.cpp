@@ -398,6 +398,23 @@ static const char* DEFAULT_INI =
 "; too. 1 = on, 0 = off (default)\n"
 "FreshGpuWrittenTextures = 0\n"
 "\n"
+"; (read at launch) DLSS instances for small extra views are made ahead. A game\n"
+"; or an upscaler mod makes a DLSS instance for each view it upscales; one for a\n"
+"; view that first appears in the middle of play - the picture in a sniper scope\n"
+"; in Resident Evil 4 with the RE4RS mod - costs ~25-30 ms on the drawing thread\n"
+"; at that moment. With this on, Glidepath makes such instances while the\n"
+"; screen's own is made at launch, with the caller's own settings, and hands one\n"
+"; over when it is asked for. Sizes come from DlssSpareList and from\n"
+"; glidepath_dlss.txt, where Glidepath notes each small instance that had to be\n"
+"; made during play (so it is ready from the next launch on). NVIDIA cards only.\n"
+"; 1 = on, 0 = off (default)\n"
+"DlssSpares = 0\n"
+"\n"
+"; The sizes to make ahead, each as: render width, render height, output width,\n"
+"; output height, quality mode (5 = DLAA), how many - with ; between sizes.\n"
+"; Resident Evil 4's scope: 1024 1024 1024 1024 5 2\n"
+"DlssSpareList =\n"
+"\n"
 "; (read at launch) Also pool resources created with the not-resident flag\n"
 "; (D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT, 0x800 - used heavily by Northlight\n"
 "; games like Control / Alan Wake 2). Pooled resources stay resident in\n"
@@ -1648,6 +1665,7 @@ void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(v
 void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
 void SkyLightInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skylight.cpp (0.7.9)
 void SkyTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skytimer.cpp (0.7.10)
+void DlssSpareInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // dlssspare.cpp (0.7.10)
 void ReflSpreadInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // reflspread.cpp (0.7.10)
 void RtKeepInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));      // rtkeep.cpp (0.7.9)
 extern __declspec(thread) int t_skyCapture;                                                                  // skylight.cpp: this thread reads a sky light capture back
@@ -7346,6 +7364,7 @@ static DWORD WINAPI InitThread(LPVOID)
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
+        DlssSpareInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.10: [Fix] DlssSpares - early: it only waits for NVIDIA's library to load
         {   // GLIDEPATH 0.7.7: [Diagnostics] ShaderCacheLog (Windows' shader cache, D3DSCache.dll)
             char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
             char* sl = strrchr(sd, '\\'); if (sl) sl[1] = 0;
