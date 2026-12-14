@@ -7,6 +7,19 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `mono.cpp`, `[Mono] GcLog = N` (new, off by default): a "MONO GC:" line for every collection of Mono's garbage
+  collector that takes N ms or more - when, which thread, which generation, Mono's own reason ("Nursery full",
+  "Minor allowance" = a major collection starts, "Finish concurrent collection", "user request") - and a summary per
+  reason at exit. Black Myth: Wukong, third cold run (2026-12-14): the stutter the player marked at a boss's death was
+  four frames of 35-41 ms in one second; in two of them the game thread was inside the collector (a major collection
+  starting, then finishing half a second later - asked for by an allocation, not by the game), which the sampler can
+  show but not time. The one function every collection goes through is found by the text "Concurrent start".
+  `tools/monogctest` (Wukong's exe mapped, not run): entry found at the place the recorder's stacks name; the detour
+  with a stand-in collector logs 5 of 6 collections at a 3 ms limit and sums all 6.
+- `gpudiag.cpp`, `[Diagnostics] GpuListOps`: a clear through an unordered-access view that takes 1 ms or more gets a
+  "GPU SLOW CALL" line with what was cleared. Same run: one such call held the RHI thread for 11 ms while the driver
+  asked Windows for a new allocation (39 ms frame); the line names the buffer next time. `tools/cleartest`: 50 uint
+  and 50 float clears through the timed calls read back right.
 - `pso.cpp`, compute build-ahead by shape: a shape kept four layouts and the most-seen one had to outweigh all the
   others together. Black Myth: Wukong's upscaler makes its compute pipelines in the first three seconds, each with a root
   signature of its own; six of them in one shape and seven in another filled the four places before the engine's own

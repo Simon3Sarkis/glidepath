@@ -444,13 +444,100 @@ static void JitRecordInit(const char* ini, BYTE* base, IMAGE_SECTION_HEADER* sec
          (unsigned long long)(full - base), (unsigned long long)(gfree - base), GetTickCount() - t0);
 }
 
+// ---------------------------------------------------------------------------
+// GLIDEPATH: [Mono] GcLog = N (ms; 0 = off). Every collection of Mono's garbage collector (sgen) that takes N ms or
+// more gets a "MONO GC:" line: how long the collecting thread was held, when it ended (hitch log's clock), which
+// thread asked, the generation (0 = nursery, 1 = old) and Mono's own reason - "Nursery full" (a minor collection),
+// "Minor allowance" (the old generation grew past its allowance: a major collection starts), "Finish concurrent
+// collection", "user request" (the game called GC.Collect). A summary per reason is written at exit, so a run shows
+// how many collections fell into play and what each cost. Every collection goes through one function
+// (sgen_perform_collection_inner); it is found by the text "Concurrent start", which only that function passes on.
+// ---------------------------------------------------------------------------
+typedef void (*PFN_Collect)(size_t requested, int generation, const char* reason, int forcedSerial, int stw);
+static PFN_Collect o_collect = NULL;
+static LONGLONG s_gcMinTicks = 0;
+static volatile LONG s_gcLines = 0;
+struct GcStat { const char* reason; int gen; LONG n; LONGLONG ticks, worst; };
+static GcStat s_gc[16];
+static LONG s_gcN = 0;
+static SRWLOCK s_gcLock = SRWLOCK_INIT;
+
+static void GcReason(const char* r, char* out, size_t n)
+{
+    out[0] = 0;
+    __try { size_t k = 0; for (; r && k + 1 < n && r[k] >= 32 && r[k] < 127; ++k) out[k] = r[k]; out[k] = 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+
+static void h_collect(size_t requested, int generation, const char* reason, int forcedSerial, int stw)
+{
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    o_collect(requested, generation, reason, forcedSerial, stw);
+    QueryPerformanceCounter(&b);
+    LONGLONG dt = b.QuadPart - a.QuadPart;
+    AcquireSRWLockExclusive(&s_gcLock);
+    GcStat* s = NULL;
+    for (LONG i = 0; i < s_gcN && !s; ++i) if (s_gc[i].reason == reason && s_gc[i].gen == generation) s = &s_gc[i];
+    if (!s && s_gcN < 16) { s = &s_gc[s_gcN++]; s->reason = reason; s->gen = generation; s->n = 0; s->ticks = s->worst = 0; }
+    if (s) { s->n++; s->ticks += dt; if (dt > s->worst) s->worst = dt; }
+    ReleaseSRWLockExclusive(&s_gcLock);
+    if (dt >= s_gcMinTicks && InterlockedIncrement(&s_gcLines) <= 4000)
+    {
+        char r[64]; GcReason(reason, r, sizeof(r));
+        MLOG("MONO GC: %.1f ms collection ended at %.1f ms (thread %lu): generation %d, \"%s\"%s", dt * 1000.0 / s_qpf,
+             (b.QuadPart - GpQpc0()) * 1000.0 / s_qpf, GetCurrentThreadId(), generation, r, forcedSerial ? ", forced (not concurrent)" : "");
+    }
+}
+
+static void GcLogSummary()
+{
+    if (!o_collect) return;
+    AcquireSRWLockShared(&s_gcLock);
+    for (LONG i = 0; i < s_gcN; ++i)
+    {
+        char r[64]; GcReason(s_gc[i].reason, r, sizeof(r));
+        MLOG("MONO GC: summary - generation %d, \"%s\": %ld collections, %.0f ms in all, longest %.1f ms", s_gc[i].gen, r, s_gc[i].n,
+             s_gc[i].ticks * 1000.0 / s_qpf, s_gc[i].worst * 1000.0 / s_qpf);
+    }
+    ReleaseSRWLockShared(&s_gcLock);
+}
+
+static void GcLogInit(const char* ini, BYTE* base, IMAGE_SECTION_HEADER* sec, int nsec, BYTE* near_, PFN_Hook hook)
+{
+    int ms = GetPrivateProfileIntA("Mono", "GcLog", 0, ini);
+    if (ms <= 0) return;
+    DWORD t0 = GetTickCount();
+    BYTE* lo = near_ - 0x200000; BYTE* hi = near_ + 0x800000;
+    BYTE* str = FindData(base, sec, nsec, "Concurrent start");
+    BYTE* use = str ? FindLeaTo(lo, hi, str) : NULL;
+    BYTE* fn = use && !FindLeaTo(use + 7, hi, str) ? FuncStart(use) : NULL;   // used in one place only, or it isn't the function we mean
+    if (!fn)
+    {
+        MLOG("MONO GC: [Mono] GcLog - the collector's entry wasn't found (text %p, used at %p) - collections are not logged", str, use);
+        return;
+    }
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_qpf = f.QuadPart;
+    s_gcMinTicks = s_qpf * ms / 1000;
+    if (!hook(fn, (void*)h_collect, (void**)&o_collect))
+    {
+        o_collect = NULL;
+        MLOG("MONO GC: [Mono] GcLog - hooking the collector's entry at exe+0x%llX FAILED - collections are not logged", (unsigned long long)(fn - base));
+        return;
+    }
+    MLOG("MONO GC: logging collections of %d ms or more (collector entry exe+0x%llX, %lu ms to find)", ms, (unsigned long long)(fn - base), GetTickCount() - t0);
+}
+
 // B1CSharpLoader reports its mod loading - and a mod that failed to load - only in the console window it opens, which
 // closes with the game. Copy that window's text into our log when the game exits, so a run whose mods never started
 // says why (2026-12-08: a bench launch sat on the title screen because no mod loaded; nothing recorded the reason).
+void MonoJitSummary();
 void LoaderConsoleDump()
 {
     static volatile LONG once = 0;
-    if (!s_gatePatched || InterlockedExchange(&once, 1)) return;   // no loader in this game, or already copied (the exit hook runs twice)
+    if (InterlockedExchange(&once, 1)) return;   // the exit hook runs twice
+    GcLogSummary(); MonoJitSummary();
+    if (!s_gatePatched) return;                  // no loader in this game   // no loader in this game, or already copied (the exit hook runs twice)
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (!h || h == INVALID_HANDLE_VALUE || !GetConsoleScreenBufferInfo(h, &info)) { MLOG("CSHARP LOADER: no console window to copy at exit"); return; }
@@ -509,4 +596,5 @@ void MonoGcInit(const char* ini, PFN_Log log, PFN_Hook hook)
     if (s_seen && !s_envAt) s_envAt = GetTickCount64();
     GateCSharpLoader();
     JitRecordInit(ini, base, sec, nsec, (BYTE*)fn, hook);
+    GcLogInit(ini, base, sec, nsec, (BYTE*)fn, hook);
 }

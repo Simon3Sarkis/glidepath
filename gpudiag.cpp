@@ -290,15 +290,42 @@ static void STDMETHODCALLTYPE lo_ClearRTV(GL* l, D3D12_CPU_DESCRIPTOR_HANDLE h, 
     if (LEnt* e = LFind(l)) { e->o.c[C_CLEARS]++; e->mkBreak = 1; }
     LORIG(void (STDMETHODCALLTYPE*)(GL*, D3D12_CPU_DESCRIPTOR_HANDLE, const FLOAT*, UINT, const D3D12_RECT*), OP_CLEARRTV)(l, h, col, nr, r);
 }
+// A clear of a buffer or texture through its unordered-access view only records a command, so it should return at once.
+// Black Myth: Wukong, 2026-12-14: one such call held the RHI thread for 11 ms inside the driver, which was asking
+// Windows for a new allocation (NtGdiDdDDICreateAllocation) - a 39 ms frame. A call of 1 ms or more gets a line that
+// says what was cleared, so the next recording names it.
+static volatile LONG s_slowClears = 0;
+static __declspec(noinline) void SlowClear(const char* what, ID3D12Resource* res, LONGLONG t0, LONGLONG t1)
+{
+    if (InterlockedIncrement(&s_slowClears) > 200) return;
+    char d[160] = "resource not readable";
+    __try
+    {
+        if (res)
+        {
+            D3D12_RESOURCE_DESC r = res->GetDesc();
+            if (r.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) _snprintf_s(d, sizeof(d), _TRUNCATE, "buffer of %llu KB, flags 0x%X", r.Width >> 10, (UINT)r.Flags);
+            else _snprintf_s(d, sizeof(d), _TRUNCATE, "texture %llux%ux%u, %u mips, format %d, flags 0x%X", r.Width, r.Height, (UINT)r.DepthOrArraySize, (UINT)r.MipLevels, (int)r.Format, (UINT)r.Flags);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    s_log("GPU SLOW CALL: %s took %.1f ms on thread %lu, ended at %.1f ms | %s", what, (double)(t1 - t0) * 1000.0 / s_qpf, GetCurrentThreadId(), MsOf(t1), d);
+}
 static void STDMETHODCALLTYPE lo_ClearUAVU(GL* l, D3D12_GPU_DESCRIPTOR_HANDLE gh, D3D12_CPU_DESCRIPTOR_HANDLE ch, ID3D12Resource* res, const UINT* v, UINT nr, const D3D12_RECT* r)
 {
     if (LEnt* e = LFind(l)) { e->o.c[C_CLEARS]++; e->mkBreak = 1; }
+    LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
     LORIG(void (STDMETHODCALLTYPE*)(GL*, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const UINT*, UINT, const D3D12_RECT*), OP_CLEARUAVU)(l, gh, ch, res, v, nr, r);
+    QueryPerformanceCounter(&b);
+    if ((double)(b.QuadPart - a.QuadPart) * 1000.0 >= s_qpf) SlowClear("ClearUnorderedAccessViewUint", res, a.QuadPart, b.QuadPart);
 }
 static void STDMETHODCALLTYPE lo_ClearUAVF(GL* l, D3D12_GPU_DESCRIPTOR_HANDLE gh, D3D12_CPU_DESCRIPTOR_HANDLE ch, ID3D12Resource* res, const FLOAT* v, UINT nr, const D3D12_RECT* r)
 {
     if (LEnt* e = LFind(l)) { e->o.c[C_CLEARS]++; e->mkBreak = 1; }
+    LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
     LORIG(void (STDMETHODCALLTYPE*)(GL*, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const FLOAT*, UINT, const D3D12_RECT*), OP_CLEARUAVF)(l, gh, ch, res, v, nr, r);
+    QueryPerformanceCounter(&b);
+    if ((double)(b.QuadPart - a.QuadPart) * 1000.0 >= s_qpf) SlowClear("ClearUnorderedAccessViewFloat", res, a.QuadPart, b.QuadPart);
 }
 static void EvName(char* out, size_t n, UINT meta, const void* data, UINT size)
 {
