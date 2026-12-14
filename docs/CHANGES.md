@@ -7,6 +7,11 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `glidepath.cpp`, `[Fix] SuballocateRenderTargets = 2`: screen buffers from the pool that the game asked for zero-filled also
+  start empty, cleared on the graphics card before their first use. With 1 they can hold an older picture, which a game that
+  counts on empty ones may show. For Resident Evil 4, which makes about 42 of them (215 MB) in one frame each time you look
+  through a sniper scope: 24-27 ms frames in a 7 ms game (2026-12-14). In the test such a burst takes 1.3 ms instead of 17.
+  Not yet played. Test: `tools/rtzerotest`.
 - `pso.cpp`: no crash at the first stand-in with newer D3D12 runtimes. From D3D12Core 1.619 on, a command list has a function
   table of its own in memory that is freed with the list, and drawing calls in it go straight to the driver. Glidepath read that
   table from a test list it had already released. When another thread had reused the memory, the pipeline call stayed unhooked

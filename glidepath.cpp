@@ -3055,10 +3055,33 @@ static thread_local bool t_rtOk = false;   // set by the committed variants that
 static bool RtPoolOn()
 {
     if (g_rtPool < 0)
-        InterlockedExchange(&g_rtPool, GetPrivateProfileIntA("Fix", "SuballocateRenderTargets", 0, g_files.iniPath) ? 1 : 0);
+    {
+        int v = GetPrivateProfileIntA("Fix", "SuballocateRenderTargets", 0, g_files.iniPath);
+        InterlockedExchange(&g_rtPool, v <= 0 ? 0 : v == 2 ? 2 : 1);
+    }
     return g_rtPool > 0;
 }
-struct RtInit { ID3D12Resource* res; D3D12_RESOURCE_STATES state; bool depth; };
+// GLIDEPATH 0.7.10: SuballocateRenderTargets = 2. A target the game asked for zero-filled (no CREATE_NOT_ZEROED) starts
+// empty in the pool too: cleared to zero instead of only discarded, which would leave an older picture in it. RE4 makes
+// ~42 such targets each time the player looks through a sniper scope (12 ms of a 25 ms frame, 2026-12-14).
+// The typed format to clear it through; DXGI_FORMAT_UNKNOWN = can't be cleared, so it stays with the game.
+static DXGI_FORMAT RtClearFormat(const D3D12_RESOURCE_DESC* rd, const D3D12_CLEAR_VALUE* cv)
+{
+    if (rd->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D && rd->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D) return DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT f = cv ? cv->Format : rd->Format;
+    if (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        return f == DXGI_FORMAT_D32_FLOAT || f == DXGI_FORMAT_D16_UNORM || f == DXGI_FORMAT_D24_UNORM_S8_UINT || f == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? f : DXGI_FORMAT_UNKNOWN;
+    switch (f)
+    {
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS: case DXGI_FORMAT_R32G32B32_TYPELESS: case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    case DXGI_FORMAT_R32G32_TYPELESS: case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R16G16_TYPELESS: case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_R8G8_TYPELESS: case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8X8_TYPELESS: return DXGI_FORMAT_UNKNOWN;
+    default: return f;
+    }
+}
+struct RtInit { ID3D12Resource* res; D3D12_RESOURCE_STATES state; bool depth; DXGI_FORMAT zero; };   // zero: cleared through this format (UNKNOWN = only discarded)
 static SRWLOCK g_rtLock = SRWLOCK_INIT;
 static RtInit  g_rtQueue[4096];
 static volatile LONG g_rtQueued, g_rtPooled, g_rtFlushes, g_rtDropped;
@@ -3066,7 +3089,7 @@ static volatile LONG64 g_rtFlushTicks;
 static ID3D12CommandQueue* g_rtQ;
 static ID3D12Fence* g_rtFence; static HANDLE g_rtEvent; static UINT64 g_rtFenceValue;
 
-static void RtInitQueue(void* object, D3D12_RESOURCE_STATES state, const D3D12_RESOURCE_DESC* rd)
+static void RtInitQueue(void* object, D3D12_RESOURCE_STATES state, const D3D12_RESOURCE_DESC* rd, D3D12_HEAP_FLAGS hf, const D3D12_CLEAR_VALUE* cv)
 {
     ID3D12Resource* res = NULL;
     if (!object || FAILED(((IUnknown*)object)->QueryInterface(IID_PPV_ARGS(&res))) || !res) return;
@@ -3074,7 +3097,8 @@ static void RtInitQueue(void* object, D3D12_RESOURCE_STATES state, const D3D12_R
     AcquireSRWLockExclusive(&g_rtLock);
     if (g_rtQueued < 4096)
     {
-        g_rtQueue[g_rtQueued] = { res, state, (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0 };
+        g_rtQueue[g_rtQueued] = { res, state, (rd->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0,
+                                  g_rtPool == 2 && !(hf & ~D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT) ? RtClearFormat(rd, cv) : DXGI_FORMAT_UNKNOWN };
         InterlockedIncrement(&g_rtQueued);
         res = NULL;
     }
@@ -3116,6 +3140,42 @@ static void RtGpuWait(ID3D12CommandQueue* q)
         InterlockedExchange(&g_rtInFlight, 0);
         g_rtWaitedN = 0;
     }
+}
+
+// Every mip and slice of a target to zero (SuballocateRenderTargets = 2). Recording a clear copies the descriptor, so one
+// of each kind is enough. false = no descriptors: the caller has already discarded it.
+static ID3D12DescriptorHeap* g_rtvHeap; static ID3D12DescriptorHeap* g_dsvHeap;
+static volatile LONG g_rtZeroed;
+static bool RtZero(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const RtInit& r)
+{
+    ID3D12DescriptorHeap*& h = r.depth ? g_dsvHeap : g_rtvHeap;
+    if (!h)
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC hd = { r.depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+        if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h)))) { h = NULL; return false; }
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE at = h->GetCPUDescriptorHandleForHeapStart();
+    const D3D12_RESOURCE_DESC rd = r.res->GetDesc();
+    for (UINT m = 0; m < rd.MipLevels; ++m)
+        if (r.depth)
+        {
+            D3D12_DEPTH_STENCIL_VIEW_DESC v = {}; v.Format = r.zero; v.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+            v.Texture2DArray.MipSlice = m; v.Texture2DArray.ArraySize = rd.DepthOrArraySize;
+            dev->CreateDepthStencilView(r.res, &v, at);
+            const bool stencil = r.zero == DXGI_FORMAT_D24_UNORM_S8_UINT || r.zero == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+            cl->ClearDepthStencilView(at, stencil ? D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, NULL);
+        }
+        else
+        {
+            D3D12_RENDER_TARGET_VIEW_DESC v = {}; v.Format = r.zero;
+            if (rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) { v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D; v.Texture3D.MipSlice = m; v.Texture3D.WSize = (UINT)-1; }
+            else { v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY; v.Texture2DArray.MipSlice = m; v.Texture2DArray.ArraySize = rd.DepthOrArraySize; }
+            dev->CreateRenderTargetView(r.res, &v, at);
+            const float none[4] = {};
+            cl->ClearRenderTargetView(at, none, 0, NULL);
+        }
+    InterlockedIncrement(&g_rtZeroed);
+    return true;
 }
 
 static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
@@ -3194,6 +3254,7 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
                 br.Transition.pResource = r.res; br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
                 if (r.state != want) { br.Transition.StateBefore = r.state; br.Transition.StateAfter = want; c->list->ResourceBarrier(1, &br); }
                 c->list->DiscardResource(r.res, NULL);
+                if (r.zero != DXGI_FORMAT_UNKNOWN) RtZero(dev, c->list, r);
                 if (r.state != want) { br.Transition.StateBefore = want; br.Transition.StateAfter = r.state; c->list->ResourceBarrier(1, &br); }
             }
             c->list->Close();
@@ -3239,6 +3300,7 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
     bool rt = RtPoolOn() && t_rtOk && hp->Type == D3D12_HEAP_TYPE_DEFAULT && (rd->Flags & RTDS) && rd->SampleDesc.Count == 1 &&
               !(rd->Flags & ~(RTDS | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) &&
               (hf == D3D12_HEAP_FLAG_NONE || hf == D3D12_HEAP_FLAG_CREATE_NOT_ZEROED);
+    if (rt && g_rtPool == 2 && hf == D3D12_HEAP_FLAG_NONE && RtClearFormat(rd, cv) == DXGI_FORMAT_UNKNOWN) rt = false;   // can't be made empty: the game's own way
     if (rt) hf = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;   // the DEFAULT pool: its content is discarded before use anyway
     // GLIDEPATH 0.7.8: [Fix] FreshGpuWrittenTextures - GPU-written textures asked for without the zero-fill. In reused
     // memory their compression data can be an earlier resource's leftovers, so they go to the ZEROED pool, whose pages
@@ -3682,7 +3744,7 @@ static HRESULT STDMETHODCALLTYPE h_CCR(ID3D12Device* d, const D3D12_HEAP_PROPERT
     t_rtOk = false;
     if (sub)
     {
-        if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) RtInitQueue(*pp, st, rd);
+        if (rd->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) RtInitQueue(*pp, st, rd, hf, cv);
         Finish(s, K_SUB, hr, bytes, hp, hf, rd, 0); if (t_skyCapture && SUCCEEDED(hr) && pp) SkyLightBuffer(hp, *pp); return hr;
     }
     if (o_CPR && BigUpTry(d, hp, hf, rd, pp, hr, [&](ID3D12Heap* h) { return o_CPR(d, h, 0, rd, st, cv, riid, pp); }))
