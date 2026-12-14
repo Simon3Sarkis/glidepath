@@ -1289,6 +1289,14 @@ struct AsyncPso final : ID3D12PipelineState
 };
 
 static bool IsProxy(const void* p) { return p && s_proxyVt && *(void* const*)p == s_proxyVt; }
+// GLIDEPATH 0.7.10: how many stand-ins are still being built (skytimer.cpp asks: what waits for one isn't drawn)
+int PsoStandInsBuilding()
+{
+    AcquireSRWLockShared(&s_lock);
+    const int n = (int)s_aPending.size();
+    ReleaseSRWLockShared(&s_lock);
+    return n;
+}
 bool PsoIsProxy(const void* p) { return IsProxy(p); }
 ID3D12Pageable* PsoRealPageable(ID3D12Pageable* p)
 {
@@ -3590,6 +3598,7 @@ static void LibNote(const std::string& dg, const std::string& key)
 struct GfxSig { std::string name; UINT32 idx, type, reg; BYTE mask; };
 struct GfxShader { std::string dg; UINT32 size = 0; UeCounts counts; std::vector<int> maps; std::vector<GfxSig> in, out; int attrs = 0; };
 static int s_gfxWant = 0;                                        // [Shaders] AheadLibraryGraphics
+static int s_gfxPost = 0;                                        // [Shaders] AheadPostMaterials
 static volatile LONG s_gfxState = LIB_OFF;
 static std::vector<GfxShader> s_gfxVs, s_gfxPs, s_gfxGs;         // filled by the reading thread, read-only once checking starts
 static std::unordered_map<std::string, int> s_gfxVsBy, s_gfxPsBy, s_gfxGsBy;
@@ -3648,8 +3657,17 @@ static void GfxAdd(UeShader& u, int stage)                        // the reading
     list.push_back(std::move(g));
 }
 
+// Out of the project's materials (AheadPostMaterials): these only go with the shaders of their own material
+static bool GfxOfProject(const GfxShader& g) { return !g.maps.empty() && g.maps[0] >= UE_PROJECT_MAP; }
+
 static bool GfxFits(const GfxShader& v, const GfxShader& p)
 {
+    if (GfxOfProject(v) || GfxOfProject(p))
+    {
+        bool same = false;
+        for (int a : v.maps) for (int b : p.maps) same |= a == b;
+        if (!same) return false;
+    }
     static const char* own[] = { "SV_IsFrontFace", "SV_SampleIndex", "SV_PrimitiveID", "SV_Coverage" };   // not from the vertex shader
     for (auto& i : p.in)
     {
@@ -3911,13 +3929,13 @@ static void GfxStartLocked()
         for (int i = 0; i < (int)gc.size() && i < GFX_PER_PS; ++i) all.push_back({ i, gc[i].second });
         if (c.empty()) { if (gc.empty()) ++none; continue; }
         std::sort(c.begin(), c.end());
-        for (int i = 0; i < (int)c.size() && i < GFX_PER_PS; ++i) all.push_back({ i, (UINT64)c[i].second << 16 | (UINT64)p });
+        for (int i = 0; i < (int)c.size() && i < GFX_PER_PS; ++i) all.push_back({ GfxOfProject(P) ? i - 1 : i, (UINT64)c[i].second << 16 | (UINT64)p });
     }
     std::stable_sort(all.begin(), all.end(), [](const Cand& a, const Cand& b) { return a.rank < b.rank; });
-    // each pixel shader's best candidate, then everything the vertex shaders already in use fit, then the rest
+    // the game's own full-screen effects (few, and known to be right), each pixel shader's best candidate, then everything the vertex shaders already in use fit, then the rest
     auto add = [](UINT64 job) { if (s_gfxQueued.insert(job).second) { s_gfxJobs.push_back(job); InterlockedIncrement(&s_gfxTotal); } };
     size_t i = 0;
-    for (; i < all.size() && all[i].rank == 0; ++i) add(all[i].job);
+    for (; i < all.size() && all[i].rank <= 0; ++i) add(all[i].job);
     for (int p = 0; p < (int)s_gfxPs.size(); ++p) for (int v : s_gfxFits[p]) if (s_gfxVsUsed.count(v)) add((UINT64)v << 16 | (UINT64)p);
     for (; i < all.size(); ++i) add(all[i].job);
     LARGE_INTEGER n; QueryPerformanceCounter(&n); s_gfxT0 = n.QuadPart;
@@ -4089,6 +4107,23 @@ static DWORD WINAPI LibReadThread(LPVOID)
     for (auto& e : s_libEarly) LibCheckLocked(e.first, e.second);
     s_libEarly.clear(); s_libEarly.shrink_to_fit();
     ReleaseSRWLockExclusive(&s_libLock);
+    if (s_gfxPost)
+    {
+        QueryPerformanceCounter(&a);
+        const size_t v0 = s_gfxVs.size(), p0 = s_gfxPs.size();
+        if (!UeFullscreenShaders(s_libPaks, v, where, why)) PLOG("AHEAD GRAPHICS: no full-screen effects of the game's own materials - %s", why.c_str());
+        else
+        {
+            for (auto& u : v)
+            {
+                int cbs = 0; const int stage = u.counts.vendor || u.code.size() < 32 ? -1 : ShaderStageAndCbs(u.code.data(), u.code.size(), &cbs);
+                if ((stage == 0 || stage == 1) && DxbcChecksumOk(u.code.data(), u.code.size())) GfxAdd(u, stage);
+            }
+            QueryPerformanceCounter(&b);
+            PLOG("AHEAD GRAPHICS: full-screen effects of the game's own materials: %zu vertex and %zu pixel shaders read from %s in %.2f s", s_gfxVs.size() - v0, s_gfxPs.size() - p0, where.c_str(),
+                 (b.QuadPart - a.QuadPart) / (double)s_freq);
+        }
+    }
     GfxRead();
     return 0;
 }
@@ -4098,6 +4133,7 @@ static void LibInit(const char* ini)
     s_libWant = GetPrivateProfileIntA("Shaders", "AheadLibrary", 0, ini) ? 1 : 0;
     if (!s_libWant || !s_cfg.hold) return;
     s_gfxWant = GetPrivateProfileIntA("Shaders", "AheadLibraryGraphics", 0, ini) ? 1 : 0;
+    s_gfxPost = s_gfxWant && GetPrivateProfileIntA("Shaders", "AheadPostMaterials", 0, ini) ? 1 : 0;
     // <Project>\Binaries\Win64\game.exe -> <Project>\Content\Paks
     DWORD n = GetModuleFileNameW(NULL, s_libPaks, MAX_PATH);
     for (int up = 0; up < 3 && n; ++up) { wchar_t* sl = wcsrchr(s_libPaks, L'\\'); if (!sl) { n = 0; break; } *sl = 0; }

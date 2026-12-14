@@ -386,6 +386,28 @@
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed.",
       "pack": "HighOnLife"
+    },
+    {
+      "id": "the-medium",
+      "name": "The Medium",
+      "engine": "UE4",
+      "exeName": "Medium-Win64-Shipping.exe",
+      "relativeBinDir": "Medium\\Binaries\\Win64",
+      "folderHints": [
+        "The Medium"
+      ],
+      "proxyDll": "winmm.dll",
+      "defaultProfile": "TheMedium/TheMedium.ini",
+      "variants": [
+        {
+          "label": "Essentials (recommended)",
+          "file": "TheMedium/TheMedium.ini"
+        }
+      ],
+      "recipesFile": null,
+      "githubRepo": "Simon3Sarkis/glidepath",
+      "notes": "Start \"The Medium DX12\" in Steam. The game no longer takes a new picture of the sky every 3 seconds, uploads a new area's reflections over several frames, builds ray tracing structures together, and doesn't wait for ray tracing shaders. The engine's own shaders and the game's full-screen effects are built at the title screen. One Unreal Engine setting is changed (ray tracing shaders in the background).",
+      "pack": "TheMedium"
     }
   ]
 }

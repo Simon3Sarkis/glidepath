@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "gameId": "the-medium",
+  "gameName": "The Medium",
+  "exeName": "Medium-Win64-Shipping.exe",
+  "title": "Tested setup",
+  "author": "Simon3Sarkis",
+  "created": "2026-12-13",
+  "glidepathVersion": "0.7.9",
+  "settings": "TheMedium.ini",
+  "recipe": null,
+  "extras": [],
+  "data": [],
+  "testedOn": {
+    "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "ramGB": 96
+  },
+  "results": [],
+  "notes": "Start \"The Medium DX12\" in Steam. The game no longer takes a new picture of the sky every 3 seconds, uploads a new area's reflections over several frames, builds ray tracing structures together, and doesn't wait for ray tracing shaders. The engine's own shaders and the game's full-screen effects are built at the title screen. One Unreal Engine setting is changed (ray tracing shaders in the background)."
+}

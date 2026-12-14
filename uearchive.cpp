@@ -88,6 +88,14 @@ bool IsGlobalArchive(const std::string& fn)
         (n.find("SM5") != std::string::npos || n.find("SM6") != std::string::npos);
 }
 
+// the project's own shader archive (its materials')
+bool IsProjectArchive(const std::string& fn)
+{
+    size_t sl = fn.rfind('/'); std::string n = sl == std::string::npos ? fn : fn.substr(sl + 1);
+    return n.compare(0, 14, "ShaderArchive-") == 0 && n.compare(0, 21, "ShaderArchive-Global-") != 0 && n.size() >= 31 && n.compare(n.size() - 16, 16, ".ushaderbytecode") == 0 &&
+        n.find("SM5") != std::string::npos;
+}
+
 // An unencrypted file that starts like a shader archive: is it the engine's own (global) one? Without the name, by its
 // contents. Lies of P, 2026-12-13: the global one has 305 ray generation shaders, 59 % compute and no shader in two maps;
 // the three with the game's materials have none, 10-41 % and 1.3-1.9 uses of each shader.
@@ -194,8 +202,11 @@ int WalkPak(HANDLE f, UINT64 end, ULONGLONG until, std::vector<BYTE>& out, std::
 }
 
 // finds the global shader archive in one pak: 1 = read into out, 0 = not in this pak, -1 = can't be read (why says it)
-int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::string& entry, std::string& why)
+// With at: the project's archive instead, and only where it is in the pak (it can be hundreds of MB).
+struct Place { UINT64 off = 0, size = 0; };
+int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::string& entry, std::string& why, Place* at = NULL)
 {
+    const auto wanted = at ? IsProjectArchive : IsGlobalArchive; const UINT64 most = at ? 8ull << 30 : 512ull << 20;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     int result = 0;
@@ -212,7 +223,7 @@ int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::s
         UINT64 iOff = *(const UINT64*)(foot + m + 8), iSize = *(const UINT64*)(foot + m + 16);
         if (foot[m - 1])
         {
-            if (ver < 8 || ver > 12 || iOff > size) { why = "the pak's index is encrypted"; result = -1; break; }
+            if (ver < 8 || ver > 12 || iOff > size || at) { why = "the pak's index is encrypted"; result = -1; break; }
             result = WalkPak(f, iOff, until, out, why);
             if (result == 1) entry = "the global shader archive (found without the pak's index, which is encrypted)";
             else if (!result) why = "the pak's index is encrypted, and no global shader archive was found in it";
@@ -234,9 +245,10 @@ int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::s
                 UINT32 method = r.Get<UINT32>(); r.Skip(20);
                 if (method) r.Arr(r.Get<UINT32>(), 16);          // compressed blocks
                 BYTE flags = r.Get<BYTE>(); r.Get<UINT32>();
-                if (!r.ok || !IsGlobalArchive(fn)) continue;
+                if (!r.ok || !wanted(fn)) continue;
                 if (method || (flags & 1)) { why = fn + " is stored compressed or encrypted"; result = -1; break; }
-                if (bytes < 64 || bytes > (512u << 20) || off > size || HDR + bytes > size - off) continue;
+                if (bytes < 64 || bytes > most || off > size || HDR + bytes > size - off) continue;
+                if (at) { at->off = off + HDR; at->size = bytes; entry = fn; result = 1; break; }
                 out.resize((size_t)bytes);
                 if (!ReadAt(f, off + HDR, out.data(), out.size())) { out.clear(); continue; }
                 entry = fn; result = 1; break;
@@ -259,12 +271,13 @@ int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::s
             std::string dn = d.Str(); UINT32 files = d.Get<UINT32>();
             for (UINT32 k = 0; k < files && d.ok; ++k)
             {
-                std::string fn = d.Str(); INT32 at = d.Get<INT32>();
-                if (!IsGlobalArchive(fn)) continue;
+                std::string fn = d.Str(); INT32 packed = d.Get<INT32>();
+                if (!wanted(fn)) continue;
                 UINT64 off = 0, bytes = 0; bool plain = false;
-                if (!DecodeEntry(enc, encSize, at, off, bytes, plain)) continue;
+                if (!DecodeEntry(enc, encSize, packed, off, bytes, plain)) continue;
                 if (!plain) { why = fn + " is stored compressed or encrypted"; result = -1; break; }
-                if (bytes < 64 || bytes > (512u << 20) || off > size || HDR + bytes > size - off) continue;
+                if (bytes < 64 || bytes > most || off > size || HDR + bytes > size - off) continue;
+                if (at) { at->off = off + HDR; at->size = bytes; entry = dn + fn; result = 1; break; }
                 out.resize((size_t)bytes);
                 if (!ReadAt(f, off + HDR, out.data(), out.size())) { out.clear(); continue; }
                 entry = dn + fn; result = 1; break;
@@ -428,13 +441,12 @@ bool Counts(const BYTE* t, size_t n, UeCounts& c)
 }
 }
 
-bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+static std::vector<std::wstring> Paks(const wchar_t* paksDir)      // newest first
 {
-    out.clear(); why.clear();
     std::vector<std::wstring> paks;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((std::wstring(paksDir) + L"\\*.pak").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) { why = "no pak files"; return false; }
+    if (h == INVALID_HANDLE_VALUE) return paks;
     do { paks.push_back(fd.cFileName); } while (FindNextFileW(h, &fd));
     FindClose(h);
     // a patch pak (_P, _1_P, _2_P ...) replaces what the ones before it hold: newest first
@@ -446,6 +458,126 @@ bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::st
         return b < e && b > 0 && n[b - 1] == L'_' ? 2 + _wtoi(n.c_str() + b) : 1;
     };
     std::stable_sort(paks.begin(), paks.end(), [&](const std::wstring& x, const std::wstring& y) { return patch(x) > patch(y); });
+    return paks;
+}
+
+// a shader as it is stored -> its code and counts
+static bool Unpack(const BYTE* p, UINT32 sz, UINT32 full, std::vector<BYTE>& raw, UeShader& s)
+{
+    if (full < 64 || full > (16u << 20)) return false;
+    raw.resize(full);
+    if (sz == full) memcpy(raw.data(), p, full);
+    else if (!Lz4(p, sz, raw.data(), full) && !Inflate(p, sz, raw.data(), full).Run()) return false;
+    size_t k = 0; bool hit = false;                              // the resource table comes first, then the code
+    for (; k + 32 <= full && k < 8192; k += 4) if (!memcmp(&raw[k], "DXBC", 4)) { hit = true; break; }
+    if (!hit) return false;
+    UINT32 len; memcpy(&len, &raw[k + 24], 4);
+    if (len < 32 || len > full - k) return false;
+    if (!Counts(&raw[k + len], full - k - len, s.counts)) return false;
+    s.code.assign(raw.begin() + k, raw.begin() + k + len);
+    return true;
+}
+
+// One quad over the whole screen: a position per corner comes in (at most a texture coordinate with it), and nothing but the
+// position and a texture coordinate goes out. Everything that draws an object has a vertex or instance number, and more outputs.
+static bool DrawsFullScreen(const std::vector<BYTE>& c)
+{
+    const size_t size = c.size(); UINT32 chunks; memcpy(&chunks, &c[28], 4);
+    int in = -1, out = -1;
+    for (UINT32 k = 0; k < chunks && 36 + (size_t)k * 4 <= size; ++k)
+    {
+        UINT32 off; memcpy(&off, &c[32 + (size_t)k * 4], 4);
+        if ((size_t)off + 16 > size) continue;
+        const bool i = !memcmp(&c[off], "ISGN", 4), o = !memcmp(&c[off], "OSGN", 4);
+        if (!i && !o) continue;
+        UINT32 len, n; memcpy(&len, &c[off + 4], 4); memcpy(&n, &c[off + 8], 4);
+        if ((size_t)off + 8 + len > size || n > 8 || 8 + (size_t)n * 24 > len) return false;
+        const char* p = (const char*)&c[off + 8];
+        for (UINT32 e = 0; e < n; ++e)
+        {
+            UINT32 name; memcpy(&name, p + 8 + (size_t)e * 24, 4);
+            if (name >= len || !memchr(p + name, 0, len - name)) return false;
+            if (i ? strcmp(p + name, "ATTRIBUTE") != 0 : _stricmp(p + name, "SV_Position") != 0 && strcmp(p + name, "TEXCOORD") != 0) return false;
+        }
+        (i ? in : out) = (int)n;
+    }
+    return in >= 1 && in <= 2 && out >= 1 && out <= 2;
+}
+
+bool UeFullscreenShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+{
+    out.clear(); why.clear();
+    Place at; std::string first; std::wstring pak; std::vector<BYTE> none;
+    for (auto& p : Paks(paksDir))
+    {
+        std::string w, e;
+        if (FromPak((std::wstring(paksDir) + L"\\" + p).c_str(), 0, none, e, w, &at) == 1) { where = e; pak = std::wstring(paksDir) + L"\\" + p; break; }
+        if (first.empty() && !w.empty()) first = w;
+    }
+    if (pak.empty()) { why = first.empty() ? "no shader archive of the project in the paks" : first; return false; }
+    HANDLE f = CreateFileW(pak.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) { why = "the pak can't be opened"; return false; }
+    UINT64 q = 0;
+    auto arr = [&](size_t each, std::vector<BYTE>* to) -> UINT32
+    {
+        UINT32 n = 0;
+        if (why.size() || q + 4 > at.size || !ReadAt(f, at.off + q, &n, 4)) { why = "the shader archive's index doesn't read"; return 0; }
+        q += 4;
+        if (n > (at.size - q) / each || (UINT64)n * each > (256u << 20)) { why = "the shader archive's index doesn't read"; return 0; }
+        if (to) { to->resize(n * each); if (n && !ReadAt(f, at.off + q, to->data(), to->size())) { why = "the shader archive's index doesn't read"; return 0; } }
+        q += (UINT64)n * each; return n;
+    };
+    UINT32 ver = 0; std::vector<BYTE> mp, ent, ix;
+    if (!ReadAt(f, at.off, &ver, 4) || ver != 2) why = "shader archive version " + std::to_string(ver);   // 1 doesn't say which shaders belong together
+    q = 4; arr(20, NULL); arr(20, NULL);
+    const UINT32 nm = arr(16, &mp), n = arr(17, &ent); arr(16, NULL); const UINT32 ni = arr(4, &ix);
+    const UINT64 code = q;
+    auto E = [&](UINT32 i, UINT64& off, UINT32& sz, UINT32& full) -> int { const BYTE* e = &ent[17 * (size_t)i]; memcpy(&off, e, 8); memcpy(&sz, e + 8, 4); memcpy(&full, e + 12, 4); return e[16]; };
+    std::vector<BYTE> buf, raw;
+    auto get = [&](UINT32 i, UeShader& s) -> bool
+    {
+        UINT64 off; UINT32 sz, full; E(i, off, sz, full);
+        if (off > at.size - code || sz > at.size - code - off || sz > (16u << 20) || !sz) return false;
+        buf.resize(sz);
+        return ReadAt(f, at.off + code + off, buf.data(), sz) && Unpack(buf.data(), sz, full, raw, s);
+    };
+    if (why.empty())
+    {
+        std::vector<char> screen(n, 0); int vs = 0;
+        for (UINT32 i = 0; i < n; ++i)                           // a full-screen vertex shader is tiny: the others aren't even read
+        {
+            UINT64 off; UINT32 sz, full; UeShader s;
+            if (E(i, off, sz, full) == 0 && full <= 1024 && get(i, s) && DrawsFullScreen(s.code)) { screen[i] = 1; ++vs; }
+        }
+        std::vector<std::vector<int>> in(n); int maps = 0;
+        for (UINT32 m = 0; m < nm; ++m)
+        {
+            UINT32 from, cnt; memcpy(&from, &mp[16 * (size_t)m], 4); memcpy(&cnt, &mp[16 * (size_t)m + 4], 4);
+            if (from > ni || cnt > ni - from) continue;
+            std::vector<UINT32> l(cnt); if (cnt) memcpy(l.data(), &ix[4 * (size_t)from], 4 * (size_t)cnt);
+            bool any = false; for (UINT32 s : l) any |= s < n && screen[s];
+            if (!any) continue;
+            ++maps;
+            for (UINT32 s : l) if (s < n && (screen[s] || ent[17 * (size_t)s + 16] == 3)) in[s].push_back(UE_PROJECT_MAP + (int)m);
+        }
+        for (UINT32 i = 0; i < n; ++i)
+        {
+            UeShader s;
+            if (in[i].empty() || out.size() >= 20000 || !get(i, s)) continue;
+            s.maps = in[i]; out.push_back(std::move(s));
+        }
+        where += " (" + std::to_string(maps) + " of " + std::to_string(nm) + " materials, " + std::to_string(vs) + " full-screen vertex shaders)";
+        if (out.empty()) why = "no full-screen effect in " + where;
+    }
+    CloseHandle(f);
+    return !out.empty();
+}
+
+bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+{
+    out.clear(); why.clear();
+    const std::vector<std::wstring> paks = Paks(paksDir);
+    if (paks.empty()) { why = "no pak files"; return false; }
     std::vector<BYTE> a; std::string first;
     const ULONGLONG until = GetTickCount64() + 30000;            // for paks with an encrypted index, all together
     for (auto& p : paks)
@@ -493,18 +625,8 @@ bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::st
     {
         UINT64 off; UINT32 sz, full; const BYTE* e = ent + step * i;
         memcpy(&off, e, 8); memcpy(&sz, e + 8, 4); memcpy(&full, e + 12, 4);
-        if (off > room || sz > room - off || full < 64 || full > (16u << 20)) continue;
-        raw.resize(full);
-        if (sz == full) memcpy(raw.data(), code + off, full);
-        else if (!Lz4(code + off, sz, raw.data(), full) && !Inflate(code + off, sz, raw.data(), full).Run()) continue;
-        size_t k = 0; bool hit = false;                          // the resource table comes first, then the code
-        for (; k + 32 <= full && k < 8192; k += 4) if (!memcmp(&raw[k], "DXBC", 4)) { hit = true; break; }
-        if (!hit) continue;
-        UINT32 len; memcpy(&len, &raw[k + 24], 4);
-        if (len < 32 || len > full - k) continue;
         UeShader s;
-        if (!Counts(&raw[k + len], full - k - len, s.counts)) continue;
-        s.code.assign(raw.begin() + k, raw.begin() + k + len);
+        if (off > room || sz > room - off || !Unpack(code + off, sz, full, raw, s)) continue;
         if (!in.empty()) s.maps = in[i];
         out.push_back(std::move(s));                             // every stage: the caller keeps the ones it knows
     }

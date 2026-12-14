@@ -83,7 +83,8 @@ static const Group GROUPS[] =
     // masks are 32-bit ints: 31 groups at most). KeepExtraDevices is left out on purpose: it is a crash fix (Stalker 2).
     { "Witcher 3 parallel proximity work",                { { "Witcher3", "ParallelProximity", "0", "0" } }, -1, true },
     { "the faster garbage clean-up",                      { { "Fix", "GcIncrementalPurge", "0", "0" } }, -1, true },
-    { "fast area checks",                                 { { "Fix", "AreaSweepFast", "0", "0" }, { "Fix", "SkyLightNoWait", "0", "0" } }, -1, true },
+    { "fast area checks",                                 { { "Fix", "AreaSweepFast", "0", "0" }, { "Fix", "SkyLightNoWait", "0", "0" }, { "Fix", "SkyRecaptureOnChange", "0", "0" },
+                                                            { "Fix", "ReflectionUploadsPerFrame", "0", "0" } }, -1, true },
     { "keeping memory size answers",                      { { "Fix", "CacheAllocationInfo", "0", "0" } }, -1, true },
     { "level streaming in time slices",                   { { "Streaming", "TimeSliceBlockingLevels", "0", "0" } }, -1, true },
     { "ray tracing without waits",                        { { "Shaders", "RayTracingNoWait", "0", "0" }, { "Shaders", "RayTracingAhead", "0", "0" },

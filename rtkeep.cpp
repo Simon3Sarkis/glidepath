@@ -169,6 +169,9 @@ const char* RtKeepFind(BYTE* base, BYTE* (&f)[5])
     return NULL;
 }
 
+void RtKeep4InitAt(BYTE* base, PFN_Log log, PFN_Hook hook);     // rtkeep4.cpp: the same for Unreal Engine 4 (The Medium)
+const char* RtKeep4Find(BYTE* base, BYTE* (&f)[5]);
+
 void RtKeepInitAt(BYTE* base, PFN_Log log, PFN_Hook hook)
 {
     s_log = log;
@@ -186,5 +189,7 @@ void RtKeepInitAt(BYTE* base, PFN_Log log, PFN_Hook hook)
 void RtKeepInit(const char* ini, PFN_Log log, PFN_Hook hook)
 {
     if (GetPrivateProfileIntA("Shaders", "RayTracingKeepPipeline", 0, ini) != 1) return;
-    RtKeepInitAt((BYTE*)GetModuleHandleA(NULL), log, hook);
+    BYTE* base = (BYTE*)GetModuleHandleA(NULL); BYTE* f[5];
+    if (RtKeepFind(base, f) && !RtKeep4Find(base, f)) RtKeep4InitAt(base, log, hook);   // only where the other one doesn't fit
+    else RtKeepInitAt(base, log, hook);
 }

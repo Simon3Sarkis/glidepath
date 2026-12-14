@@ -15,6 +15,12 @@
 // build, Close - first records the held builds back to back, then that one barrier, then the call itself.
 // A held build whose scratch or result memory overlaps another held build's is recorded only after the earlier
 // ones and a barrier (the same order and separation the game asked for).
+//
+// BatchAccelBuilds = 2 (The Medium, UE 4.25Plus): that engine also reads every build's compacted size back, right after the build:
+//   size buffer to copy source | copy 8 bytes to a CPU-readable buffer | (size buffer back to unordered access) | next build ...
+// With 1 each of those copies ends the hold after a single build (run 2: 159 builds = 28 ms, 291 = 37 ms, one at a time). With 2 the copy
+// and its two transitions are held too and recorded behind the builds and their barrier, and texture uploads from CPU-visible memory
+// go ahead of held builds like buffer uploads do. Everything else is as with 1.
 #include <windows.h>
 #include <d3d12.h>
 #include <stdint.h>
@@ -41,6 +47,7 @@ static const char* const AB_NAME[AB_N] = { "Close", "Reset", "ClearState", "draw
 
 static PFN_Log s_log;
 static bool s_on;
+static bool s_two;   // BatchAccelBuilds = 2
 static ID3D12Device5* s_dev5;
 static volatile LONG s_pend;   // command lists holding builds right now (the fast path of every hook reads only this)
 
@@ -57,7 +64,7 @@ static inline void* Orig(void* l, int op)
 
 // ---- per command list state ------------------------------------------------------------------------------
 struct Rg { UINT64 lo, hi; };
-enum { MAXB = 96, MAXG = 384, MAXP = 96, MAXR = 1152, MAXW = 288 };
+enum { MAXB = 96, MAXG = 384, MAXP = 96, MAXR = 1152, MAXW = 288, MAXT = 96, MAXC = 96 };
 struct LS
 {
     int n, ng, np, nr, nw;
@@ -67,6 +74,10 @@ struct LS
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC p[MAXP];
     Rg rd[MAXR];   // bytes the held builds read (vertices, indices, transforms, boxes)
     Rg wr[MAXW];   // bytes they write (result, scratch, postbuild info)
+    // BatchAccelBuilds = 2: what is recorded behind the builds
+    int nt, nc;
+    struct Tail { ID3D12Resource* r; bool src, used; } t[MAXT];   // a buffer the builds write, in unordered access when they run. src: the game has it as copy source now
+    struct SizeCopy { ID3D12Resource* d; UINT64 dof; ID3D12Resource* s; UINT64 sof, nb; } c[MAXC];
 };
 enum { TAB = 2048 };
 static void* volatile s_key[TAB];
@@ -98,6 +109,7 @@ static inline bool Over(UINT64 lo, UINT64 hi, const Rg* r, int n)
 
 // ---- statistics -----------------------------------------------------------------------------------------------
 static volatile LONG s_lines, s_heldTotal, s_batches, s_why[AB_N + 3], s_why1[AB_N + 3], s_alone, s_sumLines;
+static volatile LONG s_sizeCopies;             // BatchAccelBuilds = 2: size copies held with their builds
 static volatile LONG s_notHeld[3], s_bLines;   // full BLAS builds recorded at once: over 32 geometries, over 4 postbuild infos, no table
 enum { WHY_CONFLICT = AB_N, WHY_FULL = AB_N + 1, WHY_COPYSRC = AB_N + 2 };
 static const char* WhyName(int why)
@@ -113,11 +125,37 @@ static void Totals(LONG batches)
     s_log("AS BATCH totals: %ld builds held in %ld batches, %ld of them alone - a lone one ended by: %s | full BLAS builds not held: "
           "%ld with over 32 geometries, %ld with over 4 postbuild infos, %ld without a table", (long)s_heldTotal, (long)batches,
           (long)s_alone, p ? t : "-", (long)s_notHeld[0], (long)s_notHeld[1], (long)s_notHeld[2]);
+    if (s_two)
+    {
+        p = 0; t[0] = 0;
+        for (int i = 0; i < AB_N + 3 && p < 800; ++i)
+            if (s_why[i]) p += _snprintf_s(t + p, sizeof(t) - p, _TRUNCATE, "%s%s %ld", p ? ", " : "", WhyName(i), (long)s_why[i]);
+        s_log("AS BATCH totals: %ld size copies held with their builds | all batches ended by: %s", (long)s_sizeCopies, p ? t : "-");
+    }
 }
 
 typedef void (STDMETHODCALLTYPE* PFN_Build)(void*, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC*, UINT,
                                              const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*);
 typedef void (STDMETHODCALLTYPE* PFN_Barrier)(void*, UINT, const D3D12_RESOURCE_BARRIER*);
+typedef void (STDMETHODCALLTYPE* PFN_CopyBuf)(void*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64);
+
+// the held transitions, all in one direction: unordered access -> copy source, or back
+static void TailBarriers(void* l, LS* s, int n, bool toSrc)
+{
+    D3D12_RESOURCE_BARRIER b[MAXT]; UINT k = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const LS::Tail& t = s->t[i];
+        if (toSrc ? !(t.used || t.src) : !(t.used && !t.src)) continue;
+        memset(&b[k], 0, sizeof(b[k]));
+        b[k].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[k].Transition.pResource = t.r; b[k].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b[k].Transition.StateBefore = toSrc ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        b[k].Transition.StateAfter = toSrc ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        ++k;
+    }
+    if (k) ((PFN_Barrier)Orig(l, AB_Barrier))(l, k, b);
+}
 
 static void Flush(void* l, LS* s, int why, bool barrier)
 {
@@ -125,7 +163,9 @@ static void Flush(void* l, LS* s, int why, bool barrier)
     // emptied first: what the calls below do may come back through these hooks on this list (GpuListOps
     // puts a timestamp before each build), and must find nothing held (run 89: endless recursion at 8 s)
     int n = s->n;
-    bool bar = s->swallowed || barrier;
+    const int nt = s->nt, nc = s->nc;
+    bool bar = s->swallowed || barrier || nt > 0;
+    s->nt = s->nc = 0;
     s->n = s->ng = s->np = s->nr = s->nw = 0;
     s->swallowed = s->lastWasBuild = false;
     InterlockedDecrement(&s_pend);
@@ -143,11 +183,18 @@ static void Flush(void* l, LS* s, int why, bool barrier)
         u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         ((PFN_Barrier)Orig(l, AB_Barrier))(l, 1, &u);
     }
+    if (nt)                                                      // the size copies the game put right after each build
+    {
+        TailBarriers(l, s, nt, true);
+        for (int i = 0; i < nc; ++i) ((PFN_CopyBuf)Orig(l, AB_CopyBuf))(l, s->c[i].d, s->c[i].dof, s->c[i].s, s->c[i].sof, s->c[i].nb);
+        TailBarriers(l, s, nt, false);
+        InterlockedExchangeAdd(&s_sizeCopies, nc);
+    }
     InterlockedExchangeAdd(&s_heldTotal, n);
     InterlockedIncrement(&s_why[why]);
     if (n == 1) { InterlockedIncrement(&s_alone); InterlockedIncrement(&s_why1[why]); }
     LONG b = InterlockedIncrement(&s_batches);
-    if (b % 2000 == 0 && InterlockedIncrement(&s_sumLines) <= 60) Totals(b);
+    if ((b % 2000 == 0 || (s_two && b % 200 == 0)) && InterlockedIncrement(&s_sumLines) <= 60) Totals(b);
     if (n >= 8 && InterlockedIncrement(&s_lines) <= 400)
         s_log("AS BATCH: %d held BLAS builds recorded together before a %s%s (%ld builds held in %ld batches so far)", n,
               WhyName(why), why < AB_N ? " call" : "",
@@ -167,7 +214,7 @@ static HRESULT STDMETHODCALLTYPE ab_Close(void* l) { Pre(l, AB_Close); return CA
 typedef HRESULT (STDMETHODCALLTYPE* PFN_Reset)(void*, ID3D12CommandAllocator*, ID3D12PipelineState*);
 static HRESULT STDMETHODCALLTYPE ab_Reset(void* l, ID3D12CommandAllocator* a, ID3D12PipelineState* p)
 {
-    if (s_pend) { LS* s = Find(l, false); if (s && s->n) { s->n = 0; s->swallowed = s->lastWasBuild = false; InterlockedDecrement(&s_pend); } }   // cannot happen: Close records them
+    if (s_pend) { LS* s = Find(l, false); if (s && s->n) { s->n = s->nt = s->nc = 0; s->swallowed = s->lastWasBuild = false; InterlockedDecrement(&s_pend); } }   // cannot happen: Close records them
     return CALL(AB_Reset, PFN_Reset)(l, a, p);
 }
 #define FWD0(name, op) \
@@ -181,7 +228,21 @@ FWD(ClearState, AB_ClearState, (void* l, ID3D12PipelineState* p), (l, p))
 FWD(Draw, AB_Draw, (void* l, UINT a, UINT b, UINT c, UINT d), (l, a, b, c, d))
 FWD(DrawIdx, AB_DrawIdx, (void* l, UINT a, UINT b, UINT c, INT d, UINT e), (l, a, b, c, d, e))
 FWD(Dispatch, AB_Dispatch, (void* l, UINT x, UINT y, UINT z), (l, x, y, z))
-FWD(CopyTex, AB_CopyTex, (void* l, const D3D12_TEXTURE_COPY_LOCATION* d, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* s, const D3D12_BOX* b), (l, d, x, y, z, s, b))
+static bool CpuVisible(ID3D12Resource* r)                         // upload memory: no GPU work writes it
+{
+    D3D12_HEAP_PROPERTIES hp = {}; D3D12_HEAP_FLAGS hf;
+    return SUCCEEDED(r->GetHeapProperties(&hp, &hf)) && (hp.Type == D3D12_HEAP_TYPE_UPLOAD ||
+           (hp.Type == D3D12_HEAP_TYPE_CUSTOM && hp.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && hp.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
+}
+typedef void (STDMETHODCALLTYPE* PFN_CopyTex)(void*, const D3D12_TEXTURE_COPY_LOCATION*, UINT, UINT, UINT, const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*);
+static void STDMETHODCALLTYPE ab_CopyTex(void* l, const D3D12_TEXTURE_COPY_LOCATION* d, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* s, const D3D12_BOX* b)
+{
+    // a texture upload can't touch a held build's memory (buffers); its own transitions go ahead with it
+    const bool pass = s_two && s_pend && d && s && d->pResource && s->pResource && d->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
+                      s->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && CpuVisible(s->pResource);
+    if (!pass) Pre(l, AB_CopyTex);
+    CALL(AB_CopyTex, PFN_CopyTex)(l, d, x, y, z, s, b);
+}
 FWD(CopyRes, AB_CopyRes, (void* l, ID3D12Resource* d, ID3D12Resource* s), (l, d, s))
 FWD(CopyTiles, AB_CopyTiles, (void* l, ID3D12Resource* r, const D3D12_TILED_RESOURCE_COORDINATE* c, const D3D12_TILE_REGION_SIZE* z, ID3D12Resource* b, UINT64 o, D3D12_TILE_COPY_FLAGS f), (l, r, c, z, b, o, f))
 FWD(Resolve, AB_Resolve, (void* l, ID3D12Resource* d, UINT ds, ID3D12Resource* s, UINT ss, DXGI_FORMAT f), (l, d, ds, s, ss, f))
@@ -210,6 +271,20 @@ FWD(Rays, AB_Rays, (void* l, const D3D12_DISPATCH_RAYS_DESC* d), (l, d))
 FWD(Mesh, AB_Mesh, (void* l, UINT x, UINT y, UINT z), (l, x, y, z))
 
 // ---- the three calls that may pass held builds -------------------------------------------------------------------
+// a transition of a buffer the held builds write: only unordered access <-> copy source can wait behind them
+static bool HoldTransition(const D3D12_RESOURCE_BARRIER& x, LS::Tail* t, int& nt)
+{
+    if (x.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE || (x.Transition.Subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES && x.Transition.Subresource != 0)) return false;
+    const bool toSrc = x.Transition.StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && x.Transition.StateAfter == D3D12_RESOURCE_STATE_COPY_SOURCE;
+    const bool back = x.Transition.StateBefore == D3D12_RESOURCE_STATE_COPY_SOURCE && x.Transition.StateAfter == D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    if (!toSrc && !back) return false;
+    for (int i = 0; i < nt; ++i)
+        if (t[i].r == x.Transition.pResource) { if (t[i].src == toSrc) return false; t[i].src = toSrc; return true; }
+    if (!toSrc || nt >= MAXT) return false;                      // it wasn't in unordered access when the builds ran
+    t[nt].r = x.Transition.pResource; t[nt].src = true; t[nt].used = false; ++nt;
+    return true;
+}
+
 static void STDMETHODCALLTYPE ab_Barrier(void* l, UINT n, const D3D12_RESOURCE_BARRIER* b)
 {
     PFN_Barrier o = (PFN_Barrier)Orig(l, AB_Barrier);
@@ -217,6 +292,8 @@ static void STDMETHODCALLTYPE ab_Barrier(void* l, UINT n, const D3D12_RESOURCE_B
     if (!s || !s->n) { o(l, n, b); return; }
     bool flush = n > 64;
     int kind = flush ? 9 : 0; UINT at = 0; UINT64 fva = 0, fw = 0;
+    int nt = s->nt; LS::Tail nx[MAXT]; BYTE held[64] = {};          // BatchAccelBuilds = 2: the held transitions as they'd be after this call
+    if (s_two) memcpy(nx, s->t, nt * sizeof(nx[0]));
     for (UINT i = 0; i < n && !flush; ++i)
     {
         const D3D12_RESOURCE_BARRIER& x = b[i];
@@ -230,7 +307,7 @@ static void STDMETHODCALLTYPE ab_Barrier(void* l, UINT n, const D3D12_RESOURCE_B
         {
             UINT64 va = x.Transition.pResource->GetGPUVirtualAddress();   // 0 for textures: never build memory
             UINT64 w = va ? x.Transition.pResource->GetDesc().Width : 0;
-            if (va && Over(va, va + w, s->wr, s->nw)) flush = true, kind = 6, fva = va, fw = w;
+            if (va && Over(va, va + w, s->wr, s->nw) && !(s_two && (held[i] = HoldTransition(x, nx, nt)) != 0)) flush = true, kind = 6, fva = va, fw = w;
         }
     }
     if (flush)
@@ -243,17 +320,35 @@ static void STDMETHODCALLTYPE ab_Barrier(void* l, UINT n, const D3D12_RESOURCE_B
                   (unsigned long long)(s->nw > 1 ? s->wr[1].lo : 0), (unsigned long long)(s->nw > 1 ? (s->wr[1].hi - s->wr[1].lo) >> 10 : 0));
         Flush(l, s, AB_Barrier, false); o(l, n, b); return;
     }
+    if (s_two) { memcpy(s->t, nx, nt * sizeof(nx[0])); s->nt = nt; }
     D3D12_RESOURCE_BARRIER keep[64];
     UINT k = 0;
     for (UINT i = 0; i < n; ++i)
     {
         if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) s->swallowed = true;   // recorded after the held builds
+        else if (held[i]) {}                                                     // recorded with the size copies
         else keep[k++] = b[i];
     }
     if (k) { s->lastWasBuild = false; o(l, k, keep); }
 }
 
-typedef void (STDMETHODCALLTYPE* PFN_CopyBuf)(void*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64);
+// the copy of a held build's size into CPU-readable memory: held with it
+static bool HoldSizeCopy(LS* s, ID3D12Resource* d, UINT64 dof, ID3D12Resource* src, UINT64 sof, UINT64 nb, UINT64 dv)
+{
+    if (!s->nt || s->nc >= MAXC || s->nw >= MAXW || !nb) return false;
+    LS::Tail* t = NULL;
+    for (int i = 0; i < s->nt; ++i) if (s->t[i].r == src) t = &s->t[i];
+    if (!t || !t->src) return false;
+    D3D12_HEAP_PROPERTIES hp = {}; D3D12_HEAP_FLAGS hf;
+    if (FAILED(d->GetHeapProperties(&hp, &hf)) || hp.Type != D3D12_HEAP_TYPE_READBACK) return false;
+    if (Over(dv + dof, dv + dof + nb, s->rd, s->nr) || Over(dv + dof, dv + dof + nb, s->wr, s->nw)) return false;
+    t->used = true;
+    LS::SizeCopy& c = s->c[s->nc++];
+    c.d = d; c.dof = dof; c.s = src; c.sof = sof; c.nb = nb;
+    s->wr[s->nw].lo = dv + dof; s->wr[s->nw].hi = dv + dof + nb; ++s->nw;
+    return true;
+}
+
 static void STDMETHODCALLTYPE ab_CopyBuf(void* l, ID3D12Resource* d, UINT64 dof, ID3D12Resource* src, UINT64 sof, UINT64 nb)
 {
     PFN_CopyBuf o = (PFN_CopyBuf)Orig(l, AB_CopyBuf);
@@ -261,15 +356,13 @@ static void STDMETHODCALLTYPE ab_CopyBuf(void* l, ID3D12Resource* d, UINT64 dof,
     if (!s || !s->n) { o(l, d, dof, src, sof, nb); return; }
     int why = -1;
     UINT64 dv = d ? d->GetGPUVirtualAddress() : 0, sv = src ? src->GetGPUVirtualAddress() : 0;
+    if (s_two && dv && sv && HoldSizeCopy(s, d, dof, src, sof, nb, dv)) { s->lastWasBuild = false; return; }
     if (!dv || !sv) why = AB_CopyBuf;
     else if (Over(dv + dof, dv + dof + nb, s->rd, s->nr) || Over(dv + dof, dv + dof + nb, s->wr, s->nw) || Over(sv + sof, sv + sof + nb, s->wr, s->nw)) why = WHY_CONFLICT;
     else
     {
         // only uploads: a copy from GPU memory may read what earlier GPU work wrote, which the dropped barrier ordered
-        D3D12_HEAP_PROPERTIES hp = {}; D3D12_HEAP_FLAGS hf;
-        bool cpu = SUCCEEDED(src->GetHeapProperties(&hp, &hf)) && (hp.Type == D3D12_HEAP_TYPE_UPLOAD ||
-                   (hp.Type == D3D12_HEAP_TYPE_CUSTOM && hp.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && hp.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN));
-        if (!cpu) why = WHY_COPYSRC;
+        if (!CpuVisible(src)) why = WHY_COPYSRC;
     }
     if (why >= 0) Flush(l, s, why, why == WHY_CONFLICT);
     else s->lastWasBuild = false;
@@ -304,7 +397,7 @@ static void STDMETHODCALLTYPE ab_Build(void* l, const D3D12_BUILD_RAYTRACING_ACC
         if (g[i].Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES)
         {
             const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t = g[i].Triangles;
-            AddR(rd, nr, 97, t.VertexBuffer.StartAddress, t.VertexBuffer.StrideInBytes * (UINT64)t.VertexCount + 16);
+            AddR(rd, nr, 97, t.VertexBuffer.StartAddress, t.VertexBuffer.StrideInBytes * (UINT64)t.VertexCount + (s_two && t.VertexBuffer.StrideInBytes >= 12 ? 0 : 16));   // 2: to the byte, the next mesh's data may start there
             AddR(rd, nr, 97, t.IndexBuffer, (UINT64)t.IndexCount * (t.IndexFormat == DXGI_FORMAT_R16_UINT ? 2 : 4));
             AddR(rd, nr, 97, t.Transform3x4, 48);
         }
@@ -312,7 +405,7 @@ static void STDMETHODCALLTYPE ab_Build(void* l, const D3D12_BUILD_RAYTRACING_ACC
     }
     AddR(wr, nw, 6, d->DestAccelerationStructureData, pi.ResultDataMaxSizeInBytes);
     AddR(wr, nw, 6, d->ScratchAccelerationStructureData, pi.ScratchDataSizeInBytes);
-    for (UINT i = 0; i < np; ++i) AddR(wr, nw, 6, pd[i].DestBuffer, 64);
+    for (UINT i = 0; i < np; ++i) AddR(wr, nw, 6, pd[i].DestBuffer, !s_two ? 64 : pd[i].InfoType == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE ? 8 : 32);
 
     if (s->n)
     {
@@ -354,7 +447,9 @@ static void* const kDet[AB_N] = { (void*)ab_Close, (void*)ab_Reset, (void*)ab_Cl
 
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), PFN_Log log, const char* ini)
 {
-    if (!dev || !patch || !GetPrivateProfileIntA("Fix", "BatchAccelBuilds", 0, ini)) return;
+    const int mode = GetPrivateProfileIntA("Fix", "BatchAccelBuilds", 0, ini);
+    if (!dev || !patch || !mode) return;
+    s_two = mode == 2;
     s_log = log;
     if (!s_dev5 && FAILED(dev->QueryInterface(IID_PPV_ARGS(&s_dev5)))) { s_dev5 = NULL; log("AS BATCH: off - no ray tracing device interface"); return; }
     int done = 0, failed = 0, skipped = 0;
@@ -399,6 +494,6 @@ void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**),
         if (al) al->Release();
     }
     s_on = s_nvt > 0 && !failed && !skipped;
-    log("AS BATCH: %s - %d slots patched on %ld command list class%s%s%s", s_on ? "on" : "OFF", done, (long)s_nvt, s_nvt == 1 ? "" : "es",
+    log("AS BATCH: %s%s - %d slots patched on %ld command list class%s%s%s", s_on ? "on" : "OFF", s_two ? " (2: the size copies are held too)" : "", done, (long)s_nvt, s_nvt == 1 ? "" : "es",
         failed ? " (some patches FAILED)" : "", skipped ? " (a list without one interface pointer for all calls)" : "");
 }

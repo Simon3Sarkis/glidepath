@@ -441,7 +441,8 @@ static const char* DEFAULT_INI =
 "; made a 16 ms GPU frame. Glidepath holds such builds until the next call that\n"
 "; could use them (or Close) and records them back to back with one wait;\n"
 "; mesh uploads in between pass only when they touch none of their memory.\n"
-"; Default 0.\n"
+"; 2 = also for Unreal 4 games that read the size of every finished build back\n"
+"; right away (The Medium: 159 builds one at a time = 28 ms). Default 0.\n"
 "BatchAccelBuilds = 0\n"
 "\n"
 "[Reflex]\n"
@@ -1646,6 +1647,8 @@ void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(
 void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
 void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
 void SkyLightInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skylight.cpp (0.7.9)
+void SkyTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skytimer.cpp (0.7.10)
+void ReflSpreadInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // reflspread.cpp (0.7.10)
 void RtKeepInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));      // rtkeep.cpp (0.7.9)
 extern __declspec(thread) int t_skyCapture;                                                                  // skylight.cpp: this thread reads a sky light capture back
 void SkyLightBuffer(const D3D12_HEAP_PROPERTIES* hp, void* obj);                                          // skylight.cpp
@@ -2651,6 +2654,22 @@ static bool SubAllocFrom(SubPool& p, UINT n, SubSlot& out, ID3D12Heap*& heap)
     return ok;
 }
 
+// GLIDEPATH 0.7.10: one named texture may take up to a whole DEFAULT block (reflspread.cpp: The Medium's store of reflection
+// captures, made again at 89, 133 and 200 MB in play; each committed create waited 3-8 ms for its memory). Set by its caller
+// around the create, on the creating thread. Once there was one, an empty block is kept ready for the next.
+static thread_local bool t_wholeBlock;
+static volatile LONG g_subWhole;   // how many were asked for
+void GpWholeBlockTexture(bool on) { t_wholeBlock = on; }
+static bool SubNeedsEmptyBlock(const SubPool& p)
+{
+    if (!g_subWhole || &p != &g_sub.pools[POOL_DEFAULT]) return false;
+    bool empty = false;
+    AcquireSRWLockExclusive(&g_sub.lock);
+    for (LONG i = 0; i < p.count && !empty; ++i) empty = p.blocks[i]->freePages == p.blocks[i]->pages;
+    ReleaseSRWLockExclusive(&g_sub.lock);
+    return !empty;
+}
+
 static LONG64 SubTargetFreePages(const SubPool& p)
 {
     LONG64 one = (LONG64)(p.blockBytes / SUB_PAGE);
@@ -2662,6 +2681,13 @@ static bool SubAlloc(SubPool& p, UINT64 bytes, SubSlot& out, ID3D12Heap*& heap)
 {
     UINT n = (UINT)((bytes + SUB_PAGE - 1) / SUB_PAGE);
     bool ok = SubAllocFrom(p, n, out, heap);
+    if (t_wholeBlock)   // never a new block in the middle of a frame for it: that costs as much as the game's own way
+    {
+        InterlockedIncrement(&g_subWhole);
+        Log2("SUB: the %.1f MB texture %s", bytes / 1048576.0, ok ? "is in the pool" : "found no room in the pool - made the normal way");
+        if (g_sub.growEvent) SetEvent(g_sub.growEvent);
+        return ok;
+    }
     if (!ok)
     {
         // Serialize synchronous growth per pool so multiple threads hitting an empty pool
@@ -2964,11 +2990,11 @@ static DWORD WINAPI SubGrowThread(LPVOID)
         {
             SubPool& p = g_sub.pools[i];
             while (g_sub.on && g_sub.dev && p.armed && p.count < p.maxBlocks &&   // dev: not while retired
-                   p.freePages < SubTargetFreePages(p))
+                   (p.freePages < SubTargetFreePages(p) || SubNeedsEmptyBlock(p)))
             {
                 AcquireSRWLockExclusive(&p.growLock);
                 bool grew = (g_sub.on && g_sub.dev && p.count < p.maxBlocks &&
-                             p.freePages < SubTargetFreePages(p))
+                             (p.freePages < SubTargetFreePages(p) || SubNeedsEmptyBlock(p)))
                             ? (SubGrow(p, "ahead of need") != NULL) : false;
                 ReleaseSRWLockExclusive(&p.growLock);
                 if (!grew) break;
@@ -3221,6 +3247,10 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
                     hp->Type == D3D12_HEAP_TYPE_DEFAULT && rd->Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS &&
                     rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
     if (freshUav) hf = D3D12_HEAP_FLAG_NONE;
+    // GLIDEPATH 0.7.10: the texture of GpWholeBlockTexture. The engine only reads the parts it has filled, so not zeroed.
+    const bool whole = t_wholeBlock && hp->Type == D3D12_HEAP_TYPE_DEFAULT && rd->Flags == D3D12_RESOURCE_FLAG_NONE && rd->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    if (t_wholeBlock && !whole) return NULL;
+    if (whole) hf = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
     if (cv && !rt) SKIP(SK_CLEAR);
     if (hp->CreationNodeMask > 1 || hp->VisibleNodeMask > 1) SKIP(SK_NODE);
     // GLIDEPATH: a zero-filled request (no CREATE_NOT_ZEROED) goes to a ZEROED pool - fresh pages only
@@ -3322,7 +3352,7 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
     // resources never pin 32 MB streaming texture blocks.
     if (p == &g_sub.pools[POOL_ZEROED] && ai.SizeInBytes <= (256u << 10) && g_sub.pools[POOL_ZEROED_SM].maxBlocks > 0)
         p = &g_sub.pools[POOL_ZEROED_SM];
-    if (ai.SizeInBytes > p->maxResource || ai.Alignment > SUB_PAGE) SKIP(SK_TOOBIG);
+    if (ai.SizeInBytes > (whole ? p->blockBytes : p->maxResource) || ai.Alignment > SUB_PAGE) SKIP(SK_TOOBIG);
     bytes = ai.SizeInBytes;
     return p;
 }
@@ -7326,6 +7356,8 @@ static DWORD WINAPI InitThread(LPVOID)
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
         SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
         SkyLightInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.9: [Fix] SkyLightNoWait
+        SkyTimerInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.10: [Fix] SkyRecaptureOnChange
+        ReflSpreadInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.7.10: [Fix] ReflectionUploadsPerFrame
         RtKeepInit(g_files.iniPath, Log, GpHookCode);      // GLIDEPATH 0.7.9: [Shaders] RayTracingKeepPipeline
         WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge (0.7.8: after the widgets, it asks them if they need it)

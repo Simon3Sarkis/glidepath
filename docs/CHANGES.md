@@ -7,6 +7,19 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- The Medium gets a tested setup: played on 2026-12-13 with ray tracing on and every shader cache emptied; in a minute
+  and a half of play six frames over 20 ms, the longest 28.5 ms. One shot still drops from 115 to 59 fps for 1.5 s: a ray tracing
+  pass that takes 12.7 ms on the graphics card there instead of 5.3. New for it, all off by default:
+  - `skytimer.cpp`, `[Fix] SkyRecaptureOnChange`: the game's 3 second timer for a new picture of the sky only counts when the
+    sky, the level or the place changed (22-36 ms frames). Test: `tools/skytimertest`.
+  - `reflspread.cpp`, `[Fix] ReflectionUploadsPerFrame`: a level's reflection captures are uploaded over several frames, and the
+    texture that holds them comes from memory made ready ahead (22-25 ms frames). Test: `tools/reflspreadtest`.
+  - `rtkeep4.cpp`: `[Shaders] RayTracingKeepPipeline` for Unreal Engine 4.25, where a light finds its shader by its place in the
+    list (a 44 ms frame). Test: `tools/rtkeep4test`.
+  - `asbatch.cpp`, `[Fix] BatchAccelBuilds = 2`: size read-backs and texture uploads between ray tracing builds no longer split
+    them up (1 works as before). Test: `tools/asbatchtest`.
+  - `uearchive.cpp`, `pso.cpp`, `[Shaders] AheadPostMaterials`: the full-screen effects made from the game's own materials are
+    built at the title screen too (8-30 ms each). Test: `tools/postmattest`.
 - Lies of P profile: the setup play-tested on 2026-12-13 after emptying every shader cache (no frame over
   11 ms after loading). `AheadLibrary = 1` (a 29 ms shader build) and
   `r.DistanceFields.ForceMaxAtlasSize=1` (20-25 ms frames when the distance field texture was packed again).
