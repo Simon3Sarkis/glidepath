@@ -2041,6 +2041,15 @@ static HRESULT STDMETHODCALLTYPE h_CCL(ID3D12Device* d, UINT mask, D3D12_COMMAND
     return hr;
 }
 
+// True when a command list's function table belongs to a module. Newer D3D12Core (1.619 on) gives a list a table of its
+// own on the heap, with the driver's functions in it: from CreateCommandList1 right away, from CreateCommandList after
+// the first Reset. Such a table dies with its list and says nothing about the next one.
+bool GpListTableShared(void* const* vt)
+{
+    MEMORY_BASIC_INFORMATION m = {};
+    return vt && VirtualQuery(vt, &m, sizeof(m)) && m.State == MEM_COMMIT && m.Type == MEM_IMAGE;
+}
+
 template <class PFN>
 static bool HookListMethod(void** vt, int idx, void* targets[MAX_CL_HOOKS], PFN origs[MAX_CL_HOOKS], int& count,
                            void* const detours[MAX_CL_HOOKS], void* vtDet, PFN* vtOrigSlot, int& codeHooks, int& vtHooks)
@@ -2059,23 +2068,35 @@ static bool HookListMethod(void** vt, int idx, void* targets[MAX_CL_HOOKS], PFN 
             return true;
         }
     }
+    if (!vtOrigSlot) return false;   // a list's own table: patching it would only reach this one list
     void* orig = NULL;
     *vtOrigSlot = (PFN)target;
     if (GpPatchSlot(vt, idx, vtDet, &orig)) { ++vtHooks; return true; }
     return false;
 }
 
-// Hooks every command list vtable the device hands out (direct, bundle, compute, CreateCommandList1).
+// Hooks every command list vtable the device hands out (direct, bundle, compute, CreateCommandList1, and what a list
+// turns into after a Reset). The lists stay alive until the hooks are in: a table of their own is freed with them, and
+// CONTROL Resonant crashed in the driver when that memory was reused before we read it - SetPipelineState went
+// unhooked and the first stand-in reached the driver (2026-12-14).
 static bool AsyncInstall(ID3D12Device* dev)
 {
-    void* vts[MAX_CL_HOOKS] = {};
-    bool mesh[MAX_CL_HOOKS] = {};
+    static const int MAX_VTS = 12;
+    void* vts[MAX_VTS] = {};
+    bool mesh[MAX_VTS] = {};
     int nvt = 0;
+    std::vector<ID3D12GraphicsCommandList*> lists;
+    std::vector<ID3D12CommandAllocator*> allocs;
+    struct Free
+    {
+        std::vector<ID3D12GraphicsCommandList*>& l; std::vector<ID3D12CommandAllocator*>& a;
+        ~Free() { for (auto p : l) p->Release(); for (auto p : a) p->Release(); }
+    } free_ = { lists, allocs };
     auto addList = [&](ID3D12GraphicsCommandList* l)
     {
         void* vt = *(void**)l;
         for (int i = 0; i < nvt; ++i) if (vts[i] == vt) return;
-        if (nvt < MAX_CL_HOOKS)
+        if (nvt < MAX_VTS)
         {
             ID3D12GraphicsCommandList6* l6 = NULL;
             if (SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l6)))) { mesh[nvt] = true; l6->Release(); }
@@ -2083,17 +2104,21 @@ static bool AsyncInstall(ID3D12Device* dev)
         }
     };
     D3D12_COMMAND_LIST_TYPE types[3] = { D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_BUNDLE, D3D12_COMMAND_LIST_TYPE_COMPUTE };
-    for (auto t : types)
+    ID3D12GraphicsCommandList* plain[3] = {};
+    ID3D12CommandAllocator* plainAl[3] = {};
+    for (int i = 0; i < 3; ++i)
     {
         ID3D12CommandAllocator* al = NULL; ID3D12GraphicsCommandList* l = NULL;
-        if (SUCCEEDED(dev->CreateCommandAllocator(t, IID_PPV_ARGS(&al))) &&
-            SUCCEEDED(dev->CreateCommandList(0, t, al, NULL, IID_PPV_ARGS(&l))) && l)
+        if (SUCCEEDED(dev->CreateCommandAllocator(types[i], IID_PPV_ARGS(&al))) && al)
         {
-            addList(l);
-            l->Close();
+            allocs.push_back(al);
+            if (SUCCEEDED(dev->CreateCommandList(0, types[i], al, NULL, IID_PPV_ARGS(&l))) && l)
+            {
+                lists.push_back(l);
+                addList(l);
+                if (SUCCEEDED(l->Close())) { plain[i] = l; plainAl[i] = al; }
+            }
         }
-        if (l) l->Release();
-        if (al) al->Release();
     }
     ID3D12Device4* dev4 = NULL;
     if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dev4))) && dev4)
@@ -2103,34 +2128,52 @@ static bool AsyncInstall(ID3D12Device* dev)
             ID3D12GraphicsCommandList* l = NULL;
             if (SUCCEEDED(dev4->CreateCommandList1(0, t, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&l))) && l)
             {
+                lists.push_back(l);
                 addList(l);
-                l->Release();
             }
         }
         dev4->Release();
     }
     if (!nvt) { PLOG("SHADERS: couldn't make a command list - stand-ins stay off"); return false; }
-    int codeHooks = 0, vtHooks = 0;
-    for (int i = 0; i < nvt; ++i)
+    int codeHooks = 0, vtHooks = 0, own = 0, hookedVts = 0;
+    auto hookVt = [&](int i) -> bool
     {
         void** vt = (void**)vts[i];
-        ListOrig& o = s_lo[i];
-        o.vt = vt;
-        InterlockedExchange(&s_nlo, i + 1);
+        const bool inModule = GpListTableShared(vt);
+        ListOrig* o = NULL;
+        if (inModule)
+        {
+            if (s_nlo >= MAX_CL_HOOKS) return false;
+            o = &s_lo[s_nlo];
+            o->vt = vt;
+            InterlockedIncrement(&s_nlo);
+        }
+        else ++own;
         bool ok = true;
-        ok &= HookListMethod(vt, VT_L_Close, s_tClose, o_mClose, s_nClose, DET_CLOSE, (void*)h_LClose, &o.Close, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_Reset, s_tReset, o_mReset, s_nReset, DET_RESET, (void*)h_LReset, &o.Reset, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_ClearState, s_tClear, o_mClear, s_nClear, DET_CLEAR, (void*)h_LClearState, &o.ClearState, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_DrawInstanced, s_tDraw, o_mDraw, s_nDraw, DET_DRAW, (void*)h_LDraw, &o.Draw, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_DrawIndexedInstanced, s_tDrawIdx, o_mDrawIdx, s_nDrawIdx, DET_DRAWIDX, (void*)h_LDrawIdx, &o.DrawIdx, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_SetPipelineState, s_tSetPSO, o_mSetPSO, s_nSetPSO, DET_SETPSO, (void*)h_LSetPSO, &o.SetPSO, codeHooks, vtHooks);
-        ok &= HookListMethod(vt, VT_L_ExecuteIndirect, s_tExecInd, o_mExecInd, s_nExecInd, DET_EXECIND, (void*)h_LExecInd, &o.ExecInd, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_Close, s_tClose, o_mClose, s_nClose, DET_CLOSE, (void*)h_LClose, o ? &o->Close : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_Reset, s_tReset, o_mReset, s_nReset, DET_RESET, (void*)h_LReset, o ? &o->Reset : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_ClearState, s_tClear, o_mClear, s_nClear, DET_CLEAR, (void*)h_LClearState, o ? &o->ClearState : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_DrawInstanced, s_tDraw, o_mDraw, s_nDraw, DET_DRAW, (void*)h_LDraw, o ? &o->Draw : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_DrawIndexedInstanced, s_tDrawIdx, o_mDrawIdx, s_nDrawIdx, DET_DRAWIDX, (void*)h_LDrawIdx, o ? &o->DrawIdx : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_SetPipelineState, s_tSetPSO, o_mSetPSO, s_nSetPSO, DET_SETPSO, (void*)h_LSetPSO, o ? &o->SetPSO : NULL, codeHooks, vtHooks);
+        ok &= HookListMethod(vt, VT_L_ExecuteIndirect, s_tExecInd, o_mExecInd, s_nExecInd, DET_EXECIND, (void*)h_LExecInd, o ? &o->ExecInd : NULL, codeHooks, vtHooks);
         if (mesh[i])
-            ok &= HookListMethod(vt, VT_L_DispatchMesh, s_tMesh, o_mMesh, s_nMesh, DET_MESH, (void*)h_LMesh, &o.Mesh, codeHooks, vtHooks);
+            ok &= HookListMethod(vt, VT_L_DispatchMesh, s_tMesh, o_mMesh, s_nMesh, DET_MESH, (void*)h_LMesh, o ? &o->Mesh : NULL, codeHooks, vtHooks);
         if (s_asyncCompute)
-            ok &= HookListMethod(vt, VT_L_Dispatch, s_tDispatch, o_mDispatch, s_nDispatch, DET_DISPATCH, (void*)h_LDispatch, &o.Dispatch, codeHooks, vtHooks);
-        if (!ok) { PLOG("SHADERS: couldn't hook the command lists - stand-ins stay off"); return false; }
-    }
+            ok &= HookListMethod(vt, VT_L_Dispatch, s_tDispatch, o_mDispatch, s_nDispatch, DET_DISPATCH, (void*)h_LDispatch, o ? &o->Dispatch : NULL, codeHooks, vtHooks);
+        return ok;
+    };
+    for (; hookedVts < nvt; ++hookedVts)
+        if (!hookVt(hookedVts)) { PLOG("SHADERS: couldn't hook the command lists - stand-ins stay off"); return false; }
+    // a plain list can change its table on the first Reset: the functions it has from then on must be hooked too
+    for (int i = 0; i < 3; ++i)
+        if (plain[i] && SUCCEEDED(plainAl[i]->Reset()) && SUCCEEDED(plain[i]->Reset(plainAl[i], NULL)))
+        {
+            addList(plain[i]);
+            plain[i]->Close();
+        }
+    for (; hookedVts < nvt; ++hookedVts)
+        if (!hookVt(hookedVts)) { PLOG("SHADERS: couldn't hook the command lists - stand-ins stay off"); return false; }
     void* cclTarget = (*(void***)dev)[VT_CreateCommandList];
     bool cclCode = GpHookCode(cclTarget, (void*)h_CCL, (void**)&o_CCL);
     if (cclCode) { ++codeHooks; }
@@ -2141,8 +2184,10 @@ static bool AsyncInstall(ID3D12Device* dev)
         if (!GpPatchSlot(*(void***)dev, VT_CreateCommandList, (void*)h_CCL, &dorig)) return false;
         ++vtHooks;
     }
-    PLOG("SHADERS: stand-in pipelines ON%s - %d command list type%s hooked (%d code, %d vtable), %d compile threads",
-         s_asyncCompute ? " (compute too)" : "", nvt, nvt == 1 ? "" : "s", codeHooks, vtHooks, s_asyncThreads);
+    char ownText[96] = "";
+    if (own) _snprintf_s(ownText, _TRUNCATE, " | this D3D12 gives each list its own function table (%d looked at)", own);
+    PLOG("SHADERS: stand-in pipelines ON%s - %d command list type%s hooked (%d code, %d vtable), %d compile threads%s",
+         s_asyncCompute ? " (compute too)" : "", nvt - own, nvt - own == 1 ? "" : "s", codeHooks, vtHooks, s_asyncThreads, ownText);
     return true;
 }
 

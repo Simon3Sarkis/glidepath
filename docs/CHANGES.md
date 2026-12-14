@@ -7,6 +7,15 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `pso.cpp`: no crash at the first stand-in with newer D3D12 runtimes. From D3D12Core 1.619 on, a command list has a function
+  table of its own in memory that is freed with the list, and drawing calls in it go straight to the driver. Glidepath read that
+  table from a test list it had already released. When another thread had reused the memory, the pipeline call stayed unhooked
+  and the first stand-in reached the graphics driver. CONTROL Resonant crashed that way in one launch out of three (2026-12-14);
+  The Witcher 3 ships such a D3D12 too. The hooks now go in while the lists still exist, and stand-ins stay off if one is missing.
+- `gpudiag.cpp`, only with `[Diagnostics] GpuTimer` on: a queue's clock is only read during the game's own call on that queue
+  (a crash when the game had destroyed the queue), and a list's own function table is no longer remembered.
+- `asbatch.cpp`: `BatchAccelBuilds` stays off with those D3D12 runtimes, where some calls it has to see go past it.
+  Test for all three: `tools/listtabletest`.
 - `nvext.cpp`: shaders that use NVIDIA's extensions are built right in the background. The game tells the driver which
   register they use just before it creates a pipeline; Glidepath built its own copies (preload, stand-ins, repairs) without
   that, and the driver compiled them wrong without an error. Black Myth: Wukong hung the graphics card as the world appeared,

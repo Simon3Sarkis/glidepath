@@ -12,6 +12,7 @@
 #include <math.h>
 #include <string.h>
 #include <vector>
+bool GpListTableShared(void* const*) { return true; }   // pso.cpp: Windows' own D3D12 shares its tables
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), void (*log)(const char*, ...), const char* ini);

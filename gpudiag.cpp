@@ -491,8 +491,13 @@ static void* const kLoDet[OP_N] = { (void*)lo_Reset, (void*)lo_Draw, (void*)lo_D
     (void*)lo_BuildAS, (void*)lo_CopyAS, (void*)lo_Rays };
 
 // one command list class (vtable): remember its functions, then point the counted slots at the detours
+bool GpListTableShared(void* const* vt);   // pso.cpp
+static int s_ownTables = 0;
 static void LoInstall(void** vt, bool has4, bool (*patch)(void**, int, void*, void**), int* done, int* failed)
 {
+    // A list's own table on the heap (D3D12Core 1.619 on): it is freed with this list. Kept, its address could come back
+    // as a game list's table, and the originals read from it are our own detours already - a call that never ends.
+    if (!GpListTableShared(vt)) { ++s_ownTables; return; }
     for (LONG i = 0; i < s_nvo; ++i) if (s_vo[i].vt == vt) return;
     if (s_nvo >= (LONG)(sizeof(s_vo) / sizeof(s_vo[0]))) return;
     VtO& v = s_vo[s_nvo];
@@ -538,6 +543,7 @@ void GpuListOpsDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void*
         }
         dev4->Release();
     }
+    if (s_ownTables) s_log("GPU LIST OPS: this D3D12 gives each list its own function table - draws, dispatches and pipeline changes go straight to the driver and aren't counted");
     s_log("GPU LIST OPS: level %d - %d slots patched on %ld command list class%s%s%s", s_listOps, done, s_nvo, s_nvo == 1 ? "" : "es",
           failed ? " (some patches FAILED)" : "", split ? " | the ray tracing interface is a separate pointer: its counts may not join their list" : "");
 }
@@ -555,9 +561,15 @@ struct GSlot
     Mk* mk; int nmk;      // GpuListOps 3: the lists' stretches, their timestamps resolved to mkRb at slot * MK_SLOT
     BigCopy big; UINT64 bigBytes;   // GpuListOps 3: the largest buffer copy in the submission
 };
+// GQ::q holds no reference, so it is only used inside the game's own call on that queue: CONTROL Resonant destroys a
+// queue while playing, and asking it for its clock from the frame thread crashed (2026-12-14). The id, kept in the
+// queue's private data, tells a new queue at an old one's address apart.
+static const GUID GUID_GpTimedQueue = { 0x5d0b7c11, 0x3e5a, 0x4c0e, { 0x9a, 0x41, 0x6b, 0x2f, 0x90, 0xd7, 0x13, 0xe8 } };
+static volatile LONG s_qId = 0;
 struct GQ
 {
-    ID3D12CommandQueue* q; D3D12_COMMAND_LIST_TYPE type; int idx;
+    LONG id;
+    ID3D12CommandQueue* volatile q; D3D12_COMMAND_LIST_TYPE type; int idx;
     ID3D12QueryHeap* heap; ID3D12Resource* rb; const UINT64* map; ID3D12Fence* fence;
     UINT64 fv, freq, gpu0, cpu0; LONGLONG calAt;
     bool bad;
@@ -577,6 +589,7 @@ static LONGLONG s_secStart = 0;
 
 static const char* TypeName(D3D12_COMMAND_LIST_TYPE t) { return t == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : t == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "compute" : "other"; }
 
+// only from inside the game's own call on this queue
 static void Calibrate(GQ& g)
 {
     UINT64 gt = 0, ct = 0;
@@ -591,19 +604,30 @@ static LONGLONG GpuToQpc(const GQ& g, UINT64 ts)
 
 static GQ* FindQ(ID3D12CommandQueue* q, D3D12_COMMAND_LIST_TYPE type, int idx)
 {
-    LONG n = s_nq;
-    for (LONG i = 0; i < n; ++i) if (s_q[i].q == q) return s_q[i].bad ? NULL : &s_q[i];
+    LONG n = s_nq, id = 0;
+    UINT idSize = sizeof(id);
+    if (FAILED(q->GetPrivateData(GUID_GpTimedQueue, &idSize, &id)) || idSize != sizeof(id)) id = 0;
+    for (LONG i = 0; i < n; ++i) if (s_q[i].q == q && s_q[i].id == id) return s_q[i].bad ? NULL : &s_q[i];
     AcquireSRWLockExclusive(&s_qlk);
     GQ* found = NULL;
-    for (LONG i = 0; i < s_nq; ++i) if (s_q[i].q == q) found = &s_q[i];
+    idSize = sizeof(id);
+    if (FAILED(q->GetPrivateData(GUID_GpTimedQueue, &idSize, &id)) || idSize != sizeof(id)) id = 0;
+    for (LONG i = 0; i < s_nq; ++i)
+    {
+        if (s_q[i].q != q) continue;
+        if (s_q[i].id == id) found = &s_q[i];
+        else s_q[i].q = NULL;   // that queue is gone; this one only has its address
+    }
     if (!found && s_nq < MAX_TQ)
     {
         GQ& g = s_q[s_nq];
         ZeroMemory(&g, sizeof(g));
+        g.id = InterlockedIncrement(&s_qId);
         g.q = q; g.type = type; g.idx = idx;
         InitializeSRWLock(&g.lk); InitializeSRWLock(&g.submitLk);
         ID3D12Device* dev = NULL;
-        HRESULT hr = q->GetDevice(IID_PPV_ARGS(&dev));
+        HRESULT hr = q->SetPrivateData(GUID_GpTimedQueue, sizeof(g.id), &g.id);
+        if (SUCCEEDED(hr)) hr = q->GetDevice(IID_PPV_ARGS(&dev));
         D3D12_QUERY_HEAP_DESC qd = {}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = SLOTS * 2;
         if (SUCCEEDED(hr)) hr = dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&g.heap));
         D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_READBACK;
@@ -761,6 +785,8 @@ void GpuTimeExecute(ID3D12CommandQueue* q, D3D12_COMMAND_LIST_TYPE type, int idx
     AcquireSRWLockExclusive(&g->submitLk);
     // claim a slot whose previous use the GPU has finished
     AcquireSRWLockExclusive(&g->lk);
+    LARGE_INTEGER calNow; QueryPerformanceCounter(&calNow);
+    if (calNow.QuadPart - g->calAt > (LONGLONG)s_qpf) { Harvest(*g); Calibrate(*g); }
     GSlot* s = &g->s[g->next];
     if (s->fv) Harvest(*g);
     bool ok = s->fv == 0;
@@ -1595,8 +1621,7 @@ void GpuDiagFrame()
         GQ& g = s_q[i];
         if (g.bad) continue;
         if (!TryAcquireSRWLockExclusive(&g.lk)) continue;   // a submitter holds it briefly; next frame
-        Harvest(g);
-        if (now.QuadPart - g.calAt > (LONGLONG)s_qpf) Calibrate(g);
+        Harvest(g);   // the clock is read again at the queue's next submission: the queue may be gone by now
         if (sec)
         {
             double span = (now.QuadPart - s_secStart) * 1000.0 / s_qpf;

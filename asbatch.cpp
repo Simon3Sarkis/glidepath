@@ -445,6 +445,24 @@ static void* const kDet[AB_N] = { (void*)ab_Close, (void*)ab_Reset, (void*)ab_Cl
     (void*)ab_InitMeta, (void*)ab_ExecMeta, (void*)ab_EmitInfo, (void*)ab_CopyAS, (void*)ab_Rays, (void*)ab_Mesh,
     (void*)ab_Barrier, (void*)ab_CopyBuf, (void*)ab_Build };
 
+bool GpListTableShared(void* const* vt);   // pso.cpp
+
+// D3D12Core 1.619 on: after its first Reset a list gets a table of its own, where some calls go straight to the driver.
+// The calls that must end a hold would pass us by, so holding builds back isn't safe there.
+static bool OwnTables(ID3D12Device* dev)
+{
+    ID3D12CommandAllocator* al = NULL; ID3D12GraphicsCommandList* l = NULL; bool own = false;
+    if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al))) &&
+        SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, NULL, IID_PPV_ARGS(&l))) && l)
+    {
+        l->Close();
+        if (SUCCEEDED(al->Reset()) && SUCCEEDED(l->Reset(al, NULL))) { own = !GpListTableShared(*(void***)l); l->Close(); }
+    }
+    if (l) l->Release();
+    if (al) al->Release();
+    return own;
+}
+
 void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**), PFN_Log log, const char* ini)
 {
     const int mode = GetPrivateProfileIntA("Fix", "BatchAccelBuilds", 0, ini);
@@ -452,6 +470,7 @@ void AsBatchDevice(ID3D12Device* dev, bool (*patch)(void**, int, void*, void**),
     s_two = mode == 2;
     s_log = log;
     if (!s_dev5 && FAILED(dev->QueryInterface(IID_PPV_ARGS(&s_dev5)))) { s_dev5 = NULL; log("AS BATCH: off - no ray tracing device interface"); return; }
+    if (OwnTables(dev)) { log("AS BATCH: off - this D3D12 gives each command list its own function table"); return; }
     int done = 0, failed = 0, skipped = 0;
     D3D12_COMMAND_LIST_TYPE types[2] = { D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE };
     for (auto t : types)
