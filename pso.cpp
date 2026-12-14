@@ -260,6 +260,16 @@ void PsoDeviceCreateEnd()
 }
 static volatile LONG   s_gameCompiling = 0;        // game threads currently inside synchronous driver PSO compile
 static volatile LONG   s_gameCompilingFg = 0;      // 0.7.7: those of them at normal priority or above (a frame may wait on them)
+static volatile LONG   s_gameBgCompiles = 0;       // 0.7.10: pipelines the game compiled on low-priority threads so far (its compile screen)
+static int             s_aheadDuring = 0;          // 0.7.10: [Shaders] AheadDuringCompile
+static int             s_aheadDuringThreads = 0;   //         build threads for it ([Shaders] AheadThreads; 0 = as before)
+// 0.7.10: what the build-ahead stands back for. Before, any pipeline the game was compiling; with AheadDuringCompile
+// only one on a thread a frame may wait for. Wukong's first launch compiles 56,000 pipelines on low-priority threads
+// for 3 minutes: the build-ahead of its compute shaders stood still for all of it (3,000 of 10,457 done at 176 s),
+// was still busy 30 s into play, and the game compiled the missing ones on its drawing thread (26-30 ms each).
+static inline bool AheadGameBusy() { return s_aheadDuring ? s_gameCompilingFg > 0 : s_gameCompiling > 0; }
+// how many guessed pipelines may build at once: 4, or every build thread while the game's compile screen is running
+static inline LONG AheadGuessCap() { return s_aheadDuring && s_aheadDuringThreads > 4 && s_gameCompiling - s_gameCompilingFg >= 2 ? s_aheadDuringThreads : 4; }
 
 // ----------------------------------------------------------------------------
 // Hashing and byte helpers
@@ -3005,6 +3015,46 @@ static void AheadFound(const ScoutHit& h)
     WakeAllConditionVariable(&s_abCv);
 }
 
+// GLIDEPATH 0.7.10: for readymsg.cpp, with [Shaders] AheadDuringCompile = 1: the preload of recorded pipelines, the
+// compute build-ahead and the game's own compile screen as one piece of work. 0 nothing yet, 1 busy, 2 done, 3 stopped.
+// Without the option it is PsoPreloadProgress, as before. Called from the message's thread only.
+int PsoPreloadProgress(double* share, double* secs);
+int PsoReadyProgress(double* share, double* secs)
+{
+    int st = PsoPreloadProgress(share, secs);
+    if (!s_aheadDuring || !s_ahead || !s_freq) return st;
+    static LONGLONG first, quiet, rateAt; static LONG rateBg; static bool screen;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    AcquireSRWLockShared(&s_abLock);
+    double left = (double)(s_guessQueue.size() + s_abQueue.size());
+    ReleaseSRWLockShared(&s_abLock);
+    left += s_aheadActive > 0 ? s_aheadActive : 0;
+    double done = (double)s_guessBuilt + s_guessFailed + s_guessHad + s_aheadBuilt + s_aheadHad + s_aheadFailed;
+    if (!rateAt) { rateAt = now.QuadPart; rateBg = s_gameBgCompiles; }
+    else if (Secs(now.QuadPart - rateAt) >= 0.5)
+    {   // the game's compile screen: 40 or more of its own background compiles per second
+        LONG bg = s_gameBgCompiles;
+        screen = (bg - rateBg) / Secs(now.QuadPart - rateAt) >= 40.0;
+        rateAt = now.QuadPart; rateBg = bg;
+    }
+    bool busy = st == 1 || left > 0 || screen;
+    if (busy)
+    {
+        if (!first) first = now.QuadPart;
+        quiet = 0;
+        double pre = st == 1 ? (double)s_preTotal : 0, preDone = st == 1 ? *share * pre : 0;
+        *share = done + left + pre > 0 ? (done + preDone) / (done + left + pre) : 0;
+        *secs = Secs(now.QuadPart - first);
+        return 1;
+    }
+    if (!first) return st == 3 ? 3 : 0;                 // nothing of it has started
+    if (!quiet) quiet = now.QuadPart;
+    *secs = Secs(now.QuadPart - first);
+    if (Secs(now.QuadPart - quiet) < 4.0) { *share = 1; return 1; }   // shaders that waited for their layout come in a little later
+    *share = 1;
+    return 2;
+}
+
 static DWORD WINAPI AheadBuildWorker(LPVOID)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);   // under the scan: finding shaders comes first
@@ -3033,7 +3083,7 @@ static DWORD WINAPI AheadBuildWorker(LPVOID)
         // never saturate the CPU or starve gameplay / real recipes.
         if (s_abQueue.empty() || (!s_guessQueue.empty() && s_guessQueue.size() <= 32))
         {
-            if (s_guessActive < 4)
+            if (s_guessActive < AheadGuessCap())
             {
                 r = s_guessQueue.back(); s_guessQueue.pop_back();
                 InterlockedIncrement(&s_guessActive);
@@ -3066,7 +3116,7 @@ static DWORD WINAPI AheadBuildWorker(LPVOID)
                     PLOG("AHEAD: too late for a guessed compute pipeline at %.1f s - the game had already made it", AheadSecs());
                 continue;
             }
-            while ((s_gameCompiling > 0 || (s_aheadCold && s_asked >= 500 && s_aheadActive >= 4)) && !s_aheadStop) Sleep(5);
+            while ((AheadGameBusy() || (s_aheadCold && s_asked >= 500 && s_aheadActive >= AheadGuessCap())) && !s_aheadStop) Sleep(5);
             if (s_aheadStop) { if (takingGuess) InterlockedDecrement(&s_guessActive); break; }
             ID3D12PipelineState* gp = NULL; const char* gw = "";
             InterlockedIncrement(&s_aheadActive);
@@ -3121,7 +3171,7 @@ static DWORD WINAPI AheadBuildWorker(LPVOID)
                 PLOG("AHEAD: too late for a %s pipeline at %.1f s - the game had already made it", s_recipes[r].compute ? "compute" : "graphics", AheadSecs());
             continue;
         }
-        while ((s_gameCompiling > 0 || (s_aheadCold && s_asked >= 500 && s_aheadActive >= 4)) && !s_aheadStop) Sleep(5);
+        while ((AheadGameBusy() || (s_aheadCold && s_asked >= 500 && s_aheadActive >= AheadGuessCap())) && !s_aheadStop) Sleep(5);
         if (s_aheadStop) break;
         ID3D12PipelineState* pso = NULL; const char* why = "";
         InterlockedIncrement(&s_aheadActive);
@@ -4376,6 +4426,8 @@ static void AheadStartLive()
     { LARGE_INTEGER n; QueryPerformanceCounter(&n); s_aheadT0 = n.QuadPart; }
     ReleaseSRWLockExclusive(&s_aheadLock);
     int buildThreads = AutoThreads(4, 2, 4);   // guesses are capped at 4 concurrent workers
+    if (s_aheadDuring && s_aheadDuringThreads > buildThreads) buildThreads = s_aheadDuringThreads;   // 0.7.10: more of them during the game's compile screen
+    else s_aheadDuringThreads = 0;
     int scanThreads = s_aheadScanThreads > 0 ? s_aheadScanThreads : AutoThreads(4, 4, 4);
     if (scanThreads > 4) scanThreads = 4;
     s_aheadScanThreads = scanThreads;
@@ -4672,6 +4724,10 @@ static void AheadInit(const char* ini, const char* dir)
             _snprintf_s(s_csFilePath, sizeof(s_csFilePath), _TRUNCATE, "%s%s", isAbs ? "" : dir, fp);
         }
     }
+    s_aheadDuring = GetPrivateProfileIntA("Shaders", "AheadDuringCompile", 0, ini) == 1 ? 1 : 0;
+    s_aheadDuringThreads = GetPrivateProfileIntA("Shaders", "AheadThreads", 0, ini);
+    if (s_aheadDuringThreads < 0 || s_aheadDuringThreads > 16) s_aheadDuringThreads = 0;
+    if (s_aheadDuring) PLOG("AHEAD: AheadDuringCompile = 1 - the build-ahead keeps going while the game compiles on background threads%s", s_aheadDuringThreads > 4 ? ", on more threads" : "");
     if (!s_ahead) return;
     s_aheadThreads = GetPrivateProfileIntA("Shaders", "AheadThreads", 0, ini);
     s_aheadDump = GetPrivateProfileIntA("Shaders", "AheadDump", 0, ini) ? 1 : 0;
@@ -5192,7 +5248,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     if (!stoodIn)
     {
         InterlockedIncrement(&s_gameCompiling);
-        if (!lowPrio) InterlockedIncrement(&s_gameCompilingFg);
+        if (!lowPrio) InterlockedIncrement(&s_gameCompilingFg); else InterlockedIncrement(&s_gameBgCompiles);
         t_wentToDriver = true;   // [Diagnostics] CacheKeyLog real-call test
         LARGE_INTEGER g0 = {}, g1;
         if (gfxAhead) QueryPerformanceCounter(&g0);

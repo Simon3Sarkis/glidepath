@@ -7,6 +7,24 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `pso.cpp`, `[Shaders] AheadDuringCompile = 1` (new, per game, off by default), for games with a shader compile screen
+  of their own. Black Myth: Wukong, first launch with every cache empty (2026-12-14): the game compiles 56,000 pipelines
+  on low-priority threads for three minutes, and the build-ahead of its compute pipelines stood back for every one of
+  them - 3,000 of 10,457 built when the screen ended, the rest done 30 s into play, and each one the game needed
+  before that was compiled on its drawing thread (26-30 ms, the stutters the player marked). With the option the
+  build-ahead only stands back for a pipeline a frame may be waiting for, and uses up to `AheadThreads` threads while
+  the screen runs. `tools/duringtest` (a small game: 30,000 pipelines on 8 low-priority threads for 25 s, then 200 compute
+  pipelines asked on its drawing thread): waited for 199 of 200 (worst 49 ms) without it, 0 of 200 with it; the game's own
+  screen makes as many pipelines either way. `[Shaders] PreloadMessage` covers this work and the game's screen when the
+  option is on ("Ready to play" 4 s after the last of it), and now logs why it wasn't shown. Not yet played.
+- `rtnowait.cpp`, `[Shaders] RayTracingBuildPriority` now also finds its place in engines that build ray tracing shader
+  collections as task-graph tasks (Unreal Engine 5.0: Black Myth: Wukong; also found in Hellblade II and Stellar Blade,
+  where it is off). Same cold run: both foreground workers and the background ones inside the driver's ray tracing
+  compiler for 30-80 ms while the render thread waited for a worker (34 and 46 ms frames). The task's setup stores
+  where it wants to run (`AnyHiPriThreadHiPriTask`); that becomes a background priority. `tools/rtpriotest` maps a game's
+  exe without running it and shows what would be changed. Not yet played.
+- `glidepath.cpp`: a pipeline built on a thread a frame may wait for gets its `PIPELINE:` line from 10 ms (was 30) and
+  those lines are counted apart, so a compile screen's background builds can't use them all up before play begins.
 - CONTROL Resonant profile: `[Environment] MIMALLOC_PURGE_DELAY = -1`, and stand-in shaders on. The game's memory library
   (mimalloc) hands unused memory back to Windows on the thread that happens to free it, the drawing or the main thread:
   `VirtualFree(MEM_DECOMMIT)` for 6-9 ms, a single 21-26 ms frame in a 9-10 ms game, three times in each of two play runs.

@@ -26,7 +26,8 @@
 #pragma comment(lib, "user32.lib")
 
 typedef void (*PFN_Log)(const char*, ...);
-int  PsoPreloadProgress(double* share, double* secs);   // pso.cpp: 0 not started, 1 busy, 2 done, 3 stopped
+int  PsoReadyProgress(double* share, double* secs);     // pso.cpp: 0 not started, 1 busy, 2 done, 3 stopped (0.7.10: with
+                                                        // AheadDuringCompile also the compute build-ahead and the game's compile screen)
 bool GpGameHasFocus();                                  // glidepath.cpp
 HWND PacingGameWindow();                                // pacing.cpp: the window the game presents to
 
@@ -104,9 +105,9 @@ static void Run()
     for (int i = 0; ; ++i)
     {
         Sleep(250);
-        if (i > 1200) return;                            // 5 minutes and no preload: there is nothing to say
-        int st = PsoPreloadProgress(&share, &secs);
-        if (st >= 2) return;                             // over before it was worth a message (a warm start)
+        if (i > 1200) { RLOG("READY MESSAGE: not shown - no shader work in 5 minutes"); return; }   // there is nothing to say
+        int st = PsoReadyProgress(&share, &secs);
+        if (st >= 2) { RLOG("READY MESSAGE: not shown - the shader work %s %.1f s after it began", st == 2 ? "was done" : "stopped", secs); return; }   // a warm start
         if (st == 1 && secs >= SHOW_AFTER_S && PacingGameWindow()) break;
     }
     HINSTANCE me = NULL;
@@ -116,14 +117,14 @@ static void Run()
     HWND w = CreateWindowExA(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, CLS, "", WS_POPUP,
                              0, 0, 1, 1, NULL, NULL, me, NULL);
     if (!w) { RLOG("READY MESSAGE: no window (error %lu) - not shown", GetLastError()); UnregisterClassA(CLS, me); return; }
-    RLOG("READY MESSAGE: the shader preload is still busy after %.0f s - showing how far it is", secs);
+    RLOG("READY MESSAGE: the shader work is still busy after %.0f s - showing how far it is", secs);
     bool shown = false; int lastPct = -1, lastState = 0; RECT last = {}; ULONGLONG readyFor = 0, tick = GetTickCount64();
     for (;;)
     {
         MsgWaitForMultipleObjects(0, NULL, FALSE, 250, QS_ALLINPUT);
         MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
         ULONGLONG now = GetTickCount64(), passed = now - tick; tick = now;
-        int st = PsoPreloadProgress(&share, &secs);
+        int st = PsoReadyProgress(&share, &secs);
         if (st == 3) break;                              // the preload gave up: say nothing that isn't so
         HWND game = PacingGameWindow(); RECT r = {};
         if (!IsWindow(game)) break;
@@ -135,6 +136,7 @@ static void Run()
             if (pct != lastPct || st != lastState || memcmp(&r, &last, sizeof(r)))
             {
                 char t[64];
+                if (st == 2 && lastState != 2) RLOG("READY MESSAGE: \"Ready to play\" %.0f s after the shader work began", secs);
                 if (st == 2) strcpy_s(t, "Ready to play"); else _snprintf_s(t, sizeof(t), _TRUNCATE, "Preparing shaders %d%%", pct);
                 if (!Paint(w, t, st == 2 ? 1.0 : share, r)) { RLOG("READY MESSAGE: couldn't be drawn (error %lu)", GetLastError()); break; }
                 lastPct = pct; lastState = st; last = r;

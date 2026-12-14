@@ -2,7 +2,7 @@
 #include "../../readymsg.cpp"
 #include <stdarg.h>
 static volatile LONG st, focus = 1; static volatile double sh, se; static HWND game;
-int PsoPreloadProgress(double* a, double* b) { *a = sh; *b = se; return st; }
+int PsoReadyProgress(double* a, double* b) { *a = sh; *b = se; return st; }
 bool GpGameHasFocus() { return focus != 0; }
 HWND PacingGameWindow() { return game; }
 static void L(const char* f, ...) { va_list a; va_start(a, f); printf("   log: "); vprintf(f, a); printf("\n"); va_end(a); }

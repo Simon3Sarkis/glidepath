@@ -904,11 +904,76 @@ static DWORD WINAPI AheadThread(LPVOID)
 // Launched as background tasks instead, they still build at full speed on the background workers, but
 // the foreground workers stay free and every worker takes the frame's work first. With
 // RayTracingNoWait = 1 the game draws on meanwhile; the new effects show up when their builds finish.
+// GLIDEPATH 0.7.10: the same for engines that build them as task-graph tasks (Unreal Engine 5.0: Black Myth: Wukong, cold run 2026-12-14: both foreground workers
+// and every background one inside the driver's ray tracing compiler for 30-80 ms, the render thread waiting for a
+// worker, 34 and 46 ms frames). That engine has the D3D12 names only inside its error-check texts, and each collection
+// build is a task-graph task of a type of its own. The task's setup (TGraphTask<FShaderCompileTask>::Setup, one
+// function in the game) notes where the task wants to run in its first instructions: mov dword [rcx+X], 0x6FF
+// (AnyHiPriThreadHiPriTask). It is found as the one function that begins with that store and is called from the code
+// around the function that calls CreateStateObject; the 0x6FF becomes 0xAFF (level 1) or 0x8FF (levels 2 and 3: that
+// task graph has nothing lower). Anything not found exactly once: nothing is changed.
+static BYTE* FindAnsi(const char* s)
+{
+    size_t nb = strlen(s);
+    for (int i = 0; i < s_nsec; ++i)
+    {
+        if (s_sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
+        BYTE* p = s_base + s_sec[i].VirtualAddress; size_t n = s_sec[i].Misc.VirtualSize;
+        for (size_t k = 1; k + nb <= n; ++k)
+            if (p[k] == (BYTE)s[0] && !p[k - 1] && memcmp(p + k, s, nb) == 0) return p + k;
+    }
+    return NULL;
+}
+static int PatchBuildPriority50(int level, char* info, int cap)
+{
+    BYTE* txt = FindAnsi("RayTracingDevice->CreateStateObject(");
+    if (!txt) { strcpy_s(info, cap, "the D3D12 ray tracing pipeline builder wasn't found (its names aren't in the game)"); return -1; }
+    BYTE* cso = NULL; BYTE* secLo = NULL; BYTE* secHi = NULL; int ncso = 0;
+    for (int i = 0; i < s_nsec; ++i)
+    {
+        if (!(s_sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        BYTE* p = s_base + s_sec[i].VirtualAddress; size_t n = s_sec[i].Misc.VirtualSize;
+        for (size_t k = 0; k + 7 <= n; ++k)
+        {
+            if ((p[k] != 0x48 && p[k] != 0x4C) || p[k + 1] != 0x8D || (p[k + 2] & 0xC7) != 0x05) continue;
+            if (p + k + 7 + *(const INT32*)(p + k + 3) != txt) continue;
+            BYTE* f = FuncStart(p + k, NULL);
+            if (f && f != cso) { cso = f; secLo = p; secHi = p + n; ++ncso; }
+        }
+    }
+    if (ncso != 1) { _snprintf_s(info, cap, _TRUNCATE, "the function that calls CreateStateObject was found %d times (need exactly 1)", ncso); return -1; }
+    BYTE* lo = cso - secLo > 0x20000 ? cso - 0x20000 : secLo; BYTE* hi = secHi - cso > 0x20000 ? cso + 0x20000 : secHi;
+    BYTE* setup = NULL; BYTE* imm = NULL; int nsetup = 0;
+    for (int i = 0; i < s_nsec; ++i)
+    {
+        if (!(s_sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        BYTE* p = s_base + s_sec[i].VirtualAddress; size_t n = s_sec[i].Misc.VirtualSize;
+        for (size_t k = 0; k + 7 <= n; ++k)
+        {
+            if (p[k] != 0xC7 || p[k + 1] != 0x41 || *(const UINT32*)(p + k + 3) != 0x6FF) continue;   // mov dword [rcx+X], 0x6FF
+            BYTE* f = FuncStart(p + k, NULL);
+            if (!f || f == setup || p + k < f || p + k - f > 0x40) continue;
+            bool called = false;
+            for (BYTE* q = lo; q + 5 <= hi && !called; ++q) called = *q == 0xE8 && q + 5 + *(const INT32*)(q + 1) == f;
+            if (called) { setup = f; imm = p + k + 3; ++nsetup; }
+        }
+    }
+    if (nsetup != 1) { _snprintf_s(info, cap, _TRUNCATE, "the collection build task's setup was found %d times (need exactly 1)", nsetup); return nsetup ? -1 : 0; }
+    DWORD old = 0;
+    if (!VirtualProtect(imm, 4, PAGE_EXECUTE_READWRITE, &old)) { strcpy_s(info, cap, "the task setup's code couldn't be changed"); return -1; }
+    *(UINT32*)imm = level == 1 ? 0xAFF : 0x8FF;   // AnyBackgroundHiPriTask / AnyBackgroundThreadNormalTask
+    VirtualProtect(imm, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), imm - 3, 7);
+    _snprintf_s(info, cap, _TRUNCATE, "ray tracing shader collections now build as %s tasks (task-graph route: the build task's setup exe+0x%llX, called near exe+0x%llX)",
+                level == 1 ? "background high-priority" : "background normal-priority", (unsigned long long)(setup - s_base), (unsigned long long)(cso - s_base));
+    return 1;
+}
+
 static int PatchBuildPriority(int level, char* info, int cap)
 {
     BYTE* add = FindWide(L"AddToStateObject");
     BYTE* cso = FindWide(L"CreateStateObject");
-    if (!add || !cso) { strcpy_s(info, cap, "the D3D12 ray tracing pipeline builder wasn't found (its names aren't in the game)"); return -1; }
+    if (!add || !cso) return PatchBuildPriority50(level, info, cap);
     BYTE* fns[4]; BYTE* ends[4]; int nf = 0;
     for (int i = 0; i < s_nsec; ++i)
     {

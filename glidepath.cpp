@@ -1810,8 +1810,12 @@ static PsoAcc g_pso;
 static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
 {
     double ms = Ms(Now() - t0);
-    if (ms < 30.0 || g_cfg.logging < 2) return;
-    static volatile LONG n; if (InterlockedIncrement(&n) > 2000) return;   // 0.7.2: was 200 (Metal Eden's cold start alone filled it)
+    if (g_cfg.logging < 2) return;
+    // 0.7.10: a thread at normal priority or above may be one a frame waits for: its builds get a line from 10 ms and are
+    // counted apart. Wukong's compile screen (56,000 builds on background threads) used up all 2000 lines before play.
+    bool fg = GetThreadPriority(GetCurrentThread()) >= THREAD_PRIORITY_NORMAL;
+    if (ms < (fg ? 10.0 : 30.0)) return;
+    static volatile LONG n, nFg; if (InterlockedIncrement(fg ? &nFg : &n) > 2000) return;   // 0.7.2: was 200 (Metal Eden's cold start alone filled it)
     char name[64] = ""; PWSTR w = NULL;
     if (p_GetThreadDescription && SUCCEEDED(p_GetThreadDescription(GetCurrentThread(), &w)) && w)
     { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
