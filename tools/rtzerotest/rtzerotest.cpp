@@ -4,8 +4,12 @@
 // (2026-12-14). This asks: how long does the burst hold its thread, and does each target start empty although the pool's
 // memory still holds the one written there before ([Fix] SuballocateRenderTargets = 2)?
 //
-//   rtzerotest.exe <seconds> [debug]      winmm.dll + glidepath.ini beside it
+//   rtzerotest.exe <seconds> [hold] [debug]      winmm.dll + glidepath.ini beside it
 //
+// hold: how many earlier bursts stay alive (0 = each is let go before the next, so memory is reused from the second on;
+// 3 = the first four bursts each need memory nobody has used yet, like a game's first looks through the scope).
+// Per burst: the creates, the game's next submission (the mod initializes the targets in it) and the wait for the
+// graphics card to finish it.
 // Last line: "bursts N | avg / median / worst ms | M of K targets didn't start empty". Exit code 0 = device fine.
 #include <windows.h>
 #include <d3d12.h>
@@ -22,7 +26,7 @@ struct T { UINT w, h, n, mips; DXGI_FORMAT res, view, copy; UINT bpp, flags; D3D
 int main(int c, char** v)
 {
     setvbuf(stdout, 0, _IONBF, 0); QueryPerformanceFrequency(&F);
-    int secs = c > 1 ? atoi(v[1]) : 20; bool dbg = c > 2;
+    int secs = c > 1 ? atoi(v[1]) : 20; size_t hold = c > 2 ? atoi(v[2]) : 0; bool dbg = c > 3;
     if (!LoadLibraryA(".\\winmm.dll")) { printf("no winmm.dll here\n"); return 1; }
     Sleep(2000);
     if (dbg) { ID3D12Debug* d = 0; if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&d)))) d->EnableDebugLayer(); else printf("no debug layer\n"); }
@@ -39,6 +43,8 @@ int main(int c, char** v)
     IDXGISwapChain1* sc = 0; if (FAILED(fac->CreateSwapChainForHwnd(Q, w, &sd, 0, 0, &sc))) return 3;
     ID3D12CommandAllocator* al = 0; dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
     ID3D12GraphicsCommandList* cl = 0; dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, 0, IID_PPV_ARGS(&cl)); cl->Close();
+    ID3D12CommandAllocator* al2 = 0; dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al2));
+    ID3D12GraphicsCommandList* cl2 = 0; dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al2, 0, IID_PPV_ARGS(&cl2)); cl2->Close();
     ID3D12DescriptorHeap *hr = 0, *hd = 0; D3D12_DESCRIPTOR_HEAP_DESC h = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1 }; dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&hr));
     h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&hd));
 
@@ -61,7 +67,7 @@ int main(int c, char** v)
     D3D12_RESOURCE_DESC bd = { D3D12_RESOURCE_DIMENSION_BUFFER,0,400ull << 20,1,1,1,DXGI_FORMAT_UNKNOWN,{1,0},D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
     ID3D12Resource* R = 0; if (FAILED(dev->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, 0, IID_PPV_ARGS(&R)))) return 5;
     BYTE* map; R->Map(0, 0, (void**)&map);
-    double t0 = Now(), next = t0 + 1500; std::vector<double> B; int rounds = 0, dirty = 0, made = 0; UINT64 total = 0;
+    double t0 = Now(), next = t0 + 1500; std::vector<double> B, FR; std::vector<std::vector<ID3D12Resource*>> kept; int rounds = 0, dirty = 0, made = 0; UINT64 total = 0;
     struct P { UINT64 at, n; };
     while (Now() - t0 < secs * 1000)
     {
@@ -76,7 +82,14 @@ int main(int c, char** v)
             if (FAILED(e)) { printf("create %zu 0x%08lX\n", i, e); return 4; }
             made++;
         }
-        double t = Now() - a; if (rounds) B.push_back(t); printf("  burst %d at %.0f ms: %.2f ms\n", rounds, a - t0, t); rounds++;
+        double t = Now() - a;
+        // the game's next submission: an empty list. The mod puts the targets' initialization in front of it.
+        al2->Reset(); cl2->Reset(al2, 0); cl2->Close(); ID3D12CommandList* L2 = cl2;
+        double s0 = Now(); Q->ExecuteCommandLists(1, &L2); double s1 = Now(); Done(); double s2 = Now();
+        if (rounds > (int)hold) { B.push_back(t); FR.push_back(s2 - a); }
+        printf("  burst %d at %.0f ms: creates %.2f ms, submit %.2f ms, graphics card done after %.2f ms | in all %.2f ms%s\n", rounds, a - t0, t, s1 - s0, s2 - s1, s2 - a,
+               rounds <= (int)hold ? " (new memory)" : "");
+        rounds++;
         // copy out what they start with, then fill them with ones and let them go
         al->Reset(); cl->Reset(al, 0); UINT64 off = 0; std::vector<std::vector<P>> at(ts.size());
         for (size_t i = 0; i < ts.size(); i++)
@@ -112,9 +125,11 @@ int main(int c, char** v)
             if (!z) dirty++;
         }
         for (int f = 0; f < 30; f++) sc->Present(1, 0);      // "looking through the scope"
-        for (auto x : r) x->Release();
+        kept.push_back(r);
+        while (kept.size() > hold) { for (auto x : kept.front()) x->Release(); kept.erase(kept.begin()); }
     }
     std::sort(B.begin(), B.end()); double s = 0; for (double x : B) s += x;
+    std::sort(FR.begin(), FR.end()); if (!FR.empty()) printf("with reused memory: creates + submission + graphics card, median %.2f ms, worst %.2f\n", FR[FR.size() / 2], FR.back());
     if (iq)
     {
         UINT64 n = iq->GetNumStoredMessages(); int bad = 0;
