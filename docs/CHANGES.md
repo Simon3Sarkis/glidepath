@@ -7,6 +7,9 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- Resident Evil 4 profile: `SuballocateRenderTargets = 2`, `DlssSpares = 1` and `DlssSpareList = 1024 1024 1024 1024 5 2`, the
+  setup played on 2026-12-14 with the RE4RS mod. Looking through a sniper scope went from 50-53 ms the first two times and
+  24-27 ms after that to 18 and 13 ms, then 10-12 ms, where a frame normally takes 7.
 - `glidepath.cpp`, pooled render targets: a batch keeps its targets alive until the graphics card has run their
   initialization. They were let go as soon as the batch was handed in; with `SuballocateRenderTargets = 2` (new in this
   version, never released) a game that destroyed a target in that moment hung the graphics card - `tools/rtzerotest` with
@@ -25,12 +28,13 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
   NVIDIA's library is hooked, not the mod or the game; a spare is made by repeating the caller's own call with only the
   sizes changed, so its other settings are the caller's. Sizes come from `DlssSpareList` and from `glidepath_dlss.txt`,
   where each small instance made during play is noted. In the test 0.03 ms instead of 30, and the pictures that come out
-  are the same. Not yet played. Test: `tools/dlsssparetest`.
+  are the same. Played 2026-12-14: the first look through the scope 18 ms instead of 43, leaving it 13 instead of 38.
+  Test: `tools/dlsssparetest`.
 - `glidepath.cpp`, `[Fix] SuballocateRenderTargets = 2`: screen buffers from the pool that the game asked for zero-filled also
   start empty, cleared on the graphics card before their first use. With 1 they can hold an older picture, which a game that
   counts on empty ones may show. For Resident Evil 4, which makes about 42 of them (215 MB) in one frame each time you look
   through a sniper scope: 24-27 ms frames in a 7 ms game (2026-12-14). In the test such a burst takes 1.3 ms instead of 17.
-  Not yet played. Test: `tools/rtzerotest`.
+  Played 2026-12-14: 10-12 ms instead of 24-27. Test: `tools/rtzerotest`.
 - `pso.cpp`: no crash at the first stand-in with newer D3D12 runtimes. From D3D12Core 1.619 on, a command list has a function
   table of its own in memory that is freed with the list, and drawing calls in it go straight to the driver. Glidepath read that
   table from a test list it had already released. When another thread had reused the memory, the pipeline call stayed unhooked

@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present). Shaders recorded while playing are built in the main menu after a graphics driver update, with a small message saying when it's ready to play. On a Ryzen X3D with two sizes of cache they are built on the cores the game doesn't use."
+  "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present). Shaders recorded while playing are built in the main menu after a graphics driver update, with a small message saying when it's ready to play. On a Ryzen X3D with two sizes of cache they are built on the cores the game doesn't use. Looking through a sniper scope no longer stutters: its images come from memory made ready ahead, and with RE4RS the two DLSS instances the scope needs are made while the game starts (needs the Glidepath version after 0.7.9)."
 }
