@@ -7,6 +7,15 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- Lies of P profile: the setup play-tested on 2026-12-13 after emptying every shader cache (no frame over
+  11 ms after loading). `AheadLibrary = 1` (a 29 ms shader build) and
+  `r.DistanceFields.ForceMaxAtlasSize=1` (20-25 ms frames when the distance field texture was packed again).
+- `ue5.cpp`, `[UE] GameFolderFile`: writes the engine settings into `<game>\Config\UserEngine.ini` for games
+  that never read the player's `Engine.ini` (Lies of P). The older Lies of P engine settings never reached the
+  game and are gone from the profile. Offline test: `tools/uefiletest`.
+- `uearchive.cpp`: `[Shaders] AheadLibrary` also works when the pak's index is encrypted (Lies of P). The pak is
+  walked from file to file and the engine's shader archive is told by its contents; no key is used. Archives that
+  are themselves encrypted are still left alone.
 - FINAL FANTASY VII REBIRTH profile: `[Shaders] AsyncEffects = 1`, so a new object no longer holds a frame
   up while its shader is built (a 52 ms frame). Play-tested on 2026-12-13 with 0.7.8 and empty shader caches.
 

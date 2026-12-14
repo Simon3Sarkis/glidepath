@@ -33,7 +33,11 @@ public static class CleanupService
 
         int removed = 0;
         foreach (string engineIni in EngineIniPaths(g, values.TryGetValue("UE:ConfigFolder", out var f) ? f.Trim() : ""))
-            removed += RemoveFrom(engineIni, ours);
+        {
+            int n = RemoveFrom(engineIni, ours);
+            removed += n;
+            if (n > 0 && engineIni.Equals(GameFolderFile(g), StringComparison.OrdinalIgnoreCase)) DropIfEmpty(engineIni);
+        }
         return removed;
     }
 
@@ -52,6 +56,21 @@ public static class CleanupService
                 string p = Path.Combine(root, kind, "Engine.ini");
                 if (File.Exists(p)) yield return p;
             }
+        // [UE] GameFolderFile = 1 (Lies of P): the same lines in the game's own folder
+        string own = GameFolderFile(g);
+        if (File.Exists(own)) yield return own;
+    }
+
+    static string GameFolderFile(GameEntry g) => Path.GetFullPath(Path.Combine(g.BinDir, "..", "..", "Config", "UserEngine.ini"));
+
+    /// <summary>A UserEngine.ini that was only there for Glidepath goes, and its folder when nothing else is in it.</summary>
+    static void DropIfEmpty(string path)
+    {
+        if (!File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) return;
+        if (File.ReadAllLines(path).Any(l => l.Trim() is { Length: > 0 } t && t[0] != ';' && !t.Equals("[SystemSettings]", StringComparison.OrdinalIgnoreCase))) return;
+        File.Delete(path);
+        string dir = Path.GetDirectoryName(path)!;
+        if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
     }
 
     static int RemoveFrom(string path, List<(string key, string val)> ours)

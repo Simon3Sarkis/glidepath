@@ -9,8 +9,11 @@
 //  them in one 665 ms frame after loading a save, one more (65 ms) at the first menu.
 //  Their code is in <Project>/Content/ShaderArchive-Global-*.ushaderbytecode inside a
 //  pak. This file only reads it (the pak's index, then that one entry); nothing is
-//  written, and nothing leaves the PC. An encrypted index, a compressed entry or an
-//  unknown version is left alone. pso.cpp decides what is built (AheadLibrary).
+//  written, and nothing leaves the PC. A compressed entry or an unknown version is left
+//  alone. pso.cpp decides what is built (AheadLibrary).
+//  Lies of P, 2026-12-13: the pak's index is encrypted, the archive itself isn't. Such a
+//  pak is walked from its first file to the next instead (every file has a plain header
+//  with its size in front), and the archive is told by what is in it. No key is used.
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -85,8 +88,113 @@ bool IsGlobalArchive(const std::string& fn)
         (n.find("SM5") != std::string::npos || n.find("SM6") != std::string::npos);
 }
 
+// An unencrypted file that starts like a shader archive: is it the engine's own (global) one? Without the name, by its
+// contents. Lies of P, 2026-12-13: the global one has 305 ray generation shaders, 59 % compute and no shader in two maps;
+// the three with the game's materials have none, 10-41 % and 1.3-1.9 uses of each shader.
+bool LooksGlobal(HANDLE f, UINT64 at, UINT64 size)
+{
+    UINT64 q = 0;
+    auto count = [&](size_t each, UINT64& from) -> INT64        // an array: how many, where; -1 = it doesn't fit
+    {
+        UINT32 n = 0;
+        if (q + 4 > size || !ReadAt(f, at + q, &n, 4)) return -1;
+        q += 4; from = q;
+        if (n > (size - q) / each) return -1;
+        q += (UINT64)n * each; return n;
+    };
+    UINT32 ver = 0; UINT64 from = 0, ent = 0; INT64 n, maps = 0, uses = 0; size_t step = 17;
+    if (size < 64 || !ReadAt(f, at, &ver, 4)) return false;
+    q = 4;
+    if (ver == 1) { step = 37; n = count(step, ent); }
+    else if (ver == 2)
+    {
+        maps = count(20, from);
+        INT64 hashes = maps < 0 ? -1 : count(20, from), maps2 = hashes < 0 ? -1 : count(16, from);
+        n = maps2 < 0 ? -1 : count(step, ent);
+        if (n < 0 || maps2 != maps || hashes != n || count(16, from) < 0) return false;
+        uses = count(4, from);
+        if (uses < 0) return false;
+    }
+    else return false;
+    if (n < 32 || n > 1000000) return false;
+    std::vector<BYTE> e((size_t)n * step);
+    if (!ReadAt(f, at + ent, e.data(), e.size())) return false;
+    INT64 stage[16] = {}; const UINT64 room = size - q;
+    for (INT64 i = 0; i < n; ++i)
+    {
+        const BYTE* x = &e[(size_t)i * step + (ver == 1 ? 20 : 0)];
+        UINT64 off; UINT32 sz; memcpy(&off, x, 8); memcpy(&sz, x + 8, 4);
+        if (off > room || sz > room - off || x[16] > 15) return false;   // not an archive after all
+        ++stage[x[16]];
+    }
+    const INT64 rayGen = stage[6], hitGroup = stage[8], compute = stage[5];   // EShaderFrequency
+    if (rayGen || hitGroup) return rayGen > hitGroup;
+    return compute * 100 >= n * 45 && (ver == 1 || (maps <= 2000 && uses * 10 <= n * 11));
+}
+
+// A pak whose index is encrypted: from the first file to the next. In front of each file's data: 0, its size in the pak,
+// its full size, how it is compressed, a 20-byte hash, the compressed blocks if any, flags (1 = encrypted), block size;
+// between files only zeros. 1 = read into out, 0 = not there, -1 = lost the way (why says it).
+int WalkPak(HANDLE f, UINT64 end, ULONGLONG until, std::vector<BYTE>& out, std::string& why)
+{
+    struct Head { UINT64 data, stored, size; bool plain; };
+    auto head = [&](UINT64 p, Head& h) -> bool
+    {
+        BYTE b[64]; const UINT64 fixed = 8 + 8 + 8 + 4 + 20, tail = 1 + 4;
+        if (p > end || fixed + tail > end - p || !ReadAt(f, p, b, (size_t)std::min<UINT64>(sizeof(b), end - p))) return false;
+        UINT64 zero, full; UINT32 method; memcpy(&zero, b, 8); memcpy(&h.size, b + 8, 8); memcpy(&full, b + 16, 8); memcpy(&method, b + 24, 4);
+        static const BYTE none[20] = {};
+        if (zero || method > 8 || h.size > end - p || !memcmp(b + 28, none, 20)) return false;
+        UINT64 q = fixed; BYTE t[5];
+        if (method)
+        {
+            UINT32 blocks; UINT64 first;
+            if (end - p < sizeof(b)) return false;
+            memcpy(&blocks, b + 48, 4); memcpy(&first, b + 52, 8);
+            q += 4 + 16ull * blocks;
+            if (!blocks || blocks > (1u << 20) || first != q + tail || q + tail > end - p || !ReadAt(f, p + q, t, 5)) return false;
+        }
+        else { if (h.size != full) return false; memcpy(t, b + q, 5); }
+        if (t[0] > 7) return false;
+        h.plain = !method && !(t[0] & 1);
+        h.stored = t[0] & 1 ? (h.size + 15) & ~15ull : h.size;
+        h.data = p + q + tail;
+        return h.data <= end && h.stored <= end - h.data;
+    };
+    std::vector<BYTE> z(64 << 10); UINT64 p = 0;
+    for (int files = 0; p < end; ++files)
+    {
+        if (files > 2000000 || GetTickCount64() > until) { why = "the pak's index is encrypted, and looking through the pak took too long"; return -1; }
+        Head h;
+        if (!head(p, h))
+        {
+            UINT64 at = p; bool data = false;                    // over the zeros to the next file
+            while (at < end && !data)
+            {
+                size_t n = (size_t)std::min<UINT64>(z.size(), end - at), i = 0;
+                if (!ReadAt(f, at, z.data(), n)) return 0;
+                while (i < n && !z[i]) ++i;
+                at += i; data = i < n;
+            }
+            if (!data) return 0;                                 // the end
+            static const int back[] = { 8, 9, 10, 11, 28 };      // the size's first byte that isn't 0; 28 = the hash of an empty file
+            bool found = false;
+            for (int k : back) if (at >= p + k && head(at - k, h)) { found = true; break; }
+            if (!found) { why = "the pak's index is encrypted, and its files can't be told apart"; return -1; }
+        }
+        if (h.plain && h.size >= 64 && h.size <= (512u << 20) && LooksGlobal(f, h.data, h.size))
+        {
+            out.resize((size_t)h.size);
+            if (ReadAt(f, h.data, out.data(), out.size())) return 1;
+            out.clear();
+        }
+        p = h.data + h.stored;
+    }
+    return 0;
+}
+
 // finds the global shader archive in one pak: 1 = read into out, 0 = not in this pak, -1 = can't be read (why says it)
-int FromPak(const wchar_t* path, std::vector<BYTE>& out, std::string& entry, std::string& why)
+int FromPak(const wchar_t* path, ULONGLONG until, std::vector<BYTE>& out, std::string& entry, std::string& why)
 {
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
@@ -102,7 +210,14 @@ int FromPak(const wchar_t* path, std::vector<BYTE>& out, std::string& entry, std
         if (m < 0) break;
         UINT32 ver = *(const UINT32*)(foot + m + 4);
         UINT64 iOff = *(const UINT64*)(foot + m + 8), iSize = *(const UINT64*)(foot + m + 16);
-        if (foot[m - 1]) { why = "the pak's index is encrypted"; result = -1; break; }
+        if (foot[m - 1])
+        {
+            if (ver < 8 || ver > 12 || iOff > size) { why = "the pak's index is encrypted"; result = -1; break; }
+            result = WalkPak(f, iOff, until, out, why);
+            if (result == 1) entry = "the global shader archive (found without the pak's index, which is encrypted)";
+            else if (!result) why = "the pak's index is encrypted, and no global shader archive was found in it";
+            break;
+        }
         if (ver < 6 || ver > 12) { why = "pak version " + std::to_string(ver); result = -1; break; }
         if (iSize > (256u << 20) || iOff > size || iSize > size - iOff) break;
         std::vector<BYTE> idx((size_t)iSize);
@@ -332,12 +447,13 @@ bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::st
     };
     std::stable_sort(paks.begin(), paks.end(), [&](const std::wstring& x, const std::wstring& y) { return patch(x) > patch(y); });
     std::vector<BYTE> a; std::string first;
+    const ULONGLONG until = GetTickCount64() + 30000;            // for paks with an encrypted index, all together
     for (auto& p : paks)
     {
         std::string w, e;
-        int r = FromPak((std::wstring(paksDir) + L"\\" + p).c_str(), a, e, w);
+        int r = FromPak((std::wstring(paksDir) + L"\\" + p).c_str(), until, a, e, w);
         if (r == 1) { where = e; break; }
-        if (r < 0 && first.empty()) first = w;
+        if (first.empty() && !w.empty()) first = w;
     }
     if (a.empty()) { why = first.empty() ? "no global shader archive in the paks" : first; return false; }
 

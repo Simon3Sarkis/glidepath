@@ -15,6 +15,11 @@
 //    [UE.SystemSettings]
 //    r.Some.CVar = 1                         ; one per line, as in Engine.ini
 //
+//  Some Unreal 4 games are built to ignore that Engine.ini (Lies of P: every
+//  player file but GameUserSettings.ini is skipped), but still read
+//  <Project>\Config\UserEngine.ini in the game's own folder, the engine's last
+//  settings layer. [UE] GameFolderFile = 1 writes the same lines there.
+//
 //  Only those keys are touched: every other line of the game's Engine.ini is
 //  kept as it was, and a read-only file stays read-only. Runs under the
 //  loader lock, so it sticks to kernel32 and the CRT (no LoadLibrary, no
@@ -69,7 +74,20 @@ struct Setting { char key[160]; char val[160]; };
 
 bool g_ueForceRemove = false;   // GLIDEPATH 0.7.6: [Glidepath] Enabled = 0 - take Glidepath's lines out, write nothing
 
-void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
+// <Project>\Config, from the exe in <Project>\Binaries\Win64. False when the game isn't laid out like that.
+static bool GameConfigDir(char* dir, size_t n)
+{
+    char exe[MAX_PATH], probe[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
+    if (!len || len >= MAX_PATH) return false;
+    for (int up = 0; up < 3; ++up) { char* sl = strrchr(exe, '\\'); if (!sl) return false; *sl = 0; }
+    if (_snprintf_s(probe, sizeof(probe), _TRUNCATE, "%s\\Content\\Paks", exe) < 0 || GetFileAttributesA(probe) == INVALID_FILE_ATTRIBUTES) return false;
+    return _snprintf_s(dir, n, _TRUNCATE, "%s\\Config", exe) >= 0;
+}
+
+// gameFile: <Project>\Config\UserEngine.ini instead of the player's Engine.ini. cleanOnly: the other file is the one in
+// use now; only take Glidepath's lines out of this one.
+static void ApplyTo(const char* glideIni, char* summary, size_t summaryN, bool gameFile, bool cleanOnly)
 {
     summary[0] = 0;
     // GLIDEPATH 0.6.2: safe mode (safemode.cpp) takes Glidepath's block back out of Engine.ini.
@@ -77,6 +95,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     // written before used to stay in the game's Engine.ini for good. Off is also the default now.
     bool enabled = GetPrivateProfileIntA("UE", "Enabled", 0, glideIni) && !g_ueForceRemove;
     bool removeOnly = !enabled && (g_ueForceRemove || GetPrivateProfileIntA("UE", "RemoveBlock", 1, glideIni));
+    if (cleanOnly) { enabled = false; removeOnly = true; }
     if (!enabled && !removeOnly)
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: off ([UE] Enabled = 0)"); return; }
 
@@ -88,7 +107,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     // %LOCALAPPDATA%\<Project>\Saved\Config, or Saved\Config beside the game (Lies of P). Only a folder that is
     // already there is used - a guessed name would leave a stray folder in LOCALAPPDATA - so a game started for
     // the first time gets its Engine.ini settings from the second launch on.
-    if (!_stricmp(folder, "auto"))
+    if (!_stricmp(folder, "auto") && !gameFile)
     {
         char exe[MAX_PATH], la[MAX_PATH], probe[MAX_PATH];
         DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -125,7 +144,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
         if (!folder[0])
         { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: ConfigFolder = auto: the exe isn't in <Project>\\Binaries\\<platform> - Engine.ini not written"); return; }
     }
-    if (!folder[0])
+    if (!folder[0] && !gameFile)
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: no [UE] ConfigFolder in glidepath.ini - Engine.ini not written"); return; }
 
     // [UE.SystemSettings]: the settings to write
@@ -185,7 +204,8 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     // GLIDEPATH: a ConfigFolder starting with "." is relative to the exe's folder, for
     // games that keep Saved beside the game (Lies of P: ConfigFolder = ..\..)
     char local[MAX_PATH] = "";
-    if (folder[0] == '.')
+    if (gameFile) {}                             // its folder comes from the exe's own path, below
+    else if (folder[0] == '.')
     {
         DWORD n = GetModuleFileNameA(NULL, local, MAX_PATH);
         char* slash = n && n < MAX_PATH ? strrchr(local, '\\') : NULL;
@@ -219,12 +239,16 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
         _snprintf_s(raw, sizeof(raw), _TRUNCATE, "%s\\%s\\Saved\\Config\\Windows", local, folder);
         if (!GetFullPathNameA(raw, MAX_PATH, dir, NULL)) strcpy_s(dir, sizeof(dir), raw);
     }
+    if (gameFile && !GameConfigDir(dir, sizeof(dir)))
+    { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: GameFolderFile = 1: the exe isn't in <Project>\\Binaries\\<platform> of a game with pak files - nothing written"); return; }
+    if (removeOnly && GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES)
+    { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: safe mode - no Glidepath lines to take out (no %s)", dir); return; }
     if (!MakeDirs(dir))
     { _snprintf_s(summary, summaryN, _TRUNCATE, "UE: can't create %s (error %lu)", dir, GetLastError()); return; }
 
     char path[MAX_PATH], tmp[MAX_PATH];
-    _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\Engine.ini", dir);
-    _snprintf_s(tmp, sizeof(tmp), _TRUNCATE, "%s\\Engine.ini.glidepath.tmp", dir);
+    _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\%s", dir, gameFile ? "UserEngine.ini" : "Engine.ini");
+    _snprintf_s(tmp, sizeof(tmp), _TRUNCATE, "%s.glidepath.tmp", path);
 
     // the existing file, if any
     char* old = NULL; long oldN = 0;
@@ -274,7 +298,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
 
     bool inSys = false, wrote = false, inOurBlock = false;
     bool hasEnd = old && strstr(old, MARK_END) != NULL;   // a block written by 0.2.1 or later
-    int kept = 0, replaced = 0, dropped = 0;
+    int kept = 0, replaced = 0, dropped = 0, others = 0;   // others: lines left that say something (not a comment, not [SystemSettings])
     char keptList[700] = "";   // 0.6.9: name them - a cvar left by another tool hung Wukong's GPU (2026-12-06)
     if (old)
     {
@@ -296,6 +320,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
             {
                 inSys = _stricmp(t, "[SystemSettings]") == 0;
                 fprintf(o, "%s\r\n", t);
+                if (!inSys) ++others;
                 if (inSys && !wrote) { writeBlock(); wrote = true; }
                 continue;
             }
@@ -332,6 +357,7 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
                     _snprintf_s(keptList + kl, sizeof(keptList) - kl, _TRUNCATE, "%s%s", kl ? ", " : "", t);
                 }
             }
+            if (t[0] && t[0] != ';') ++others;
             fprintf(o, "%s\r\n", t);
         }
     }
@@ -395,7 +421,8 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
     // the record of what was written, for the next launch (see prev[] above)
     if (side[0])
     {
-        if (removeOnly) DeleteFileA(side);
+        if (cleanOnly) {}                        // it belongs to the file in use
+        else if (removeOnly) DeleteFileA(side);
         else
         {
             FILE* pf = NULL;
@@ -410,6 +437,8 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
 
     if (removeOnly)
     {
+        // a UserEngine.ini that was only there for Glidepath goes, and its folder when nothing else is in it
+        if (gameFile && !others && !ro && DeleteFileA(path)) RemoveDirectoryA(dir);
         _snprintf_s(summary, summaryN, _TRUNCATE, "UE: safe mode - Glidepath's %d line%s taken out of %s", dropped, dropped == 1 ? "" : "s", path);
         return;
     }
@@ -417,4 +446,22 @@ void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
                 "UE: %d setting%s written to %s [SystemSettings]%s (%d other lines kept, %d replaced, %d old Glidepath lines removed)%s%s%s",
                 nSet, nSet == 1 ? "" : "s", path, oldN ? "" : " (new file)", kept, replaced, dropped, ro ? ", still read-only" : "",
                 kept ? " | kept, not from Glidepath: " : "", keptList);
+}
+
+void UeApplyEngineIni(const char* glideIni, char* summary, size_t summaryN)
+{
+    const bool gameFile = GetPrivateProfileIntA("UE", "GameFolderFile", 0, glideIni) != 0;
+    char other[1400] = "", dir[MAX_PATH], file[MAX_PATH];
+    // the file that isn't used (any more): Glidepath's lines from before come out of it
+    if (gameFile)
+    {
+        char folder[128] = "";
+        GetPrivateProfileStringA("UE", "ConfigFolder", "", folder, sizeof(folder), glideIni);
+        Trim(folder);
+        if (folder[0]) ApplyTo(glideIni, other, sizeof(other), false, true);
+    }
+    else if (GetPrivateProfileIntA("UE", "RemoveBlock", 1, glideIni) && GameConfigDir(dir, sizeof(dir)) &&
+             _snprintf_s(file, sizeof(file), _TRUNCATE, "%s\\UserEngine.ini", dir) >= 0 && GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES)
+        ApplyTo(glideIni, other, sizeof(other), true, true);
+    ApplyTo(glideIni, summary, summaryN, gameFile, false);
 }
