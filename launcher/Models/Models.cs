@@ -350,6 +350,7 @@ public class SettingRow : Observable
                  : int.TryParse(v, out int n) && n != 0 ? "1" : "0";
         if (Def.Kind == SettingKind.Choice && Def.Key.Equals("CacheCores", StringComparison.OrdinalIgnoreCase))
             return v.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "auto"
+                 : v.Equals("pin", StringComparison.OrdinalIgnoreCase) ? "pin" : v.Equals("split", StringComparison.OrdinalIgnoreCase) ? "split"   // set by hand in the ini: kept
                  : v == "1" || v.Equals("on", StringComparison.OrdinalIgnoreCase) || v.Equals("true", StringComparison.OrdinalIgnoreCase) ? "1" : "0";
         return v;
     }

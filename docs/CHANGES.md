@@ -7,6 +7,15 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `corepin.cpp`, `[Advanced] CacheCores = pin` (new, per game, not a default): the game is held to the big-cache half of a
+  two-die Ryzen X3D and each busy thread gets a processor of its own there. Found on 2026-12-14: one
+  `SetThreadGroupAffinity` call - Unreal Engine 5 places its threads with it - takes a thread out of the mask `CacheCores`
+  sets, and Windows then lifts the mask for the whole process (Black Myth: Wukong and CONTROL Resonant ran on the other
+  half after a restart). And where the mask does hold, Windows keeps that half parked unless it has decided the program is
+  a game, and packs the game onto a core or two. `tools/corestest` (a small game: a main thread, 10 workers, 40 light
+  threads, 30 s, Windows not in game mode): frames later than their 7 ms - Windows alone 0, `CacheCores = 1` with an engine
+  that stays 2 to 28, `pin` 0 (1 in one of eight runs) with all the work on the big-cache half. Not yet played.
+  The Manager keeps a hand-set `pin` or `split` instead of saving 0.
 - Resident Evil 4 profile: `SuballocateRenderTargets = 2`, `DlssSpares = 1` and `DlssSpareList = 1024 1024 1024 1024 5 2`, the
   setup played on 2026-12-14 with the RE4RS mod. Looking through a sniper scope went from 50-53 ms the first two times and
   24-27 ms after that to 18 and 13 ms, then 10-12 ms, where a frame normally takes 7.

@@ -24,7 +24,7 @@
 #include <algorithm>
 #include <atomic>
 
-static const int WORKERS = 10;
+static const int WORKERS = 10, LIGHT = 40;   // and 40 threads that each do a little now and then, as a game has
 static bool g_group; static int g_own;   // 0 none, 1 mask, 2 ideal, 3 one, 4 pair
 static DWORD_PTR g_big;                   // the big-cache processors
 static HANDLE g_go[WORKERS], g_done[WORKERS];
@@ -55,6 +55,11 @@ static void Place(int index)
         else if (g_own == 4) SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)3 << (bit & ~1)) & g_big);   // both halves of one core
         else SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << bit);
     }
+}
+static DWORD WINAPI Light(LPVOID p)
+{
+    int i = (int)(INT_PTR)p; if (g_group) { GROUP_AFFINITY a = {}; a.Mask = 0xFFFFFFFF; SetThreadGroupAffinity(GetCurrentThread(), &a, NULL); }
+    for (;;) { Sleep(3 + i % 5); volatile double s = 1; for (long long k = 0, n = (long long)(0.08 * g_perMs); k < n; ++k) s = s * 1.0000001 + 1e-9; }
 }
 static DWORD WINAPI Worker(LPVOID p)
 {
@@ -89,14 +94,15 @@ int main(int c, char** v)
     timeBeginPeriod(1);
     g_big = BigCache(); if (!g_big) { printf("all cores share the same size of cache here - nothing to test\n"); return 2; }
     bool mod = GetFileAttributesA(".\\winmm.dll") != INVALID_FILE_ATTRIBUTES;
-    if (mod) { if (!LoadLibraryA(".\\winmm.dll")) { printf("winmm.dll here didn't load\n"); return 1; } Sleep(1500); g_own = 0; }
-    else if (g_own) SetProcessAffinityMask(GetCurrentProcess(), g_big);
+    if (mod) { if (!LoadLibraryA(".\\winmm.dll")) { printf("winmm.dll here didn't load\n"); return 1; } Sleep(1500); }
+    if (g_own) SetProcessAffinityMask(GetCurrentProcess(), g_big);   // with Glidepath beside it too: for telling its own cost apart (CacheCores = 0)
     {   // how fast one core is, measured once on this thread
         volatile double s = 1; double t0 = Now(); long long n = 0;
         while (Now() - t0 < 200) { for (int i = 0; i < 100000; ++i) s = s * 1.0000001 + 1e-9; n += 100000; }
         g_perMs = n / (Now() - t0);
     }
     for (int i = 0; i < WORKERS; ++i) { g_go[i] = CreateEventA(0, 0, 0, 0); g_done[i] = CreateEventA(0, 0, 0, 0); CloseHandle(CreateThread(0, 0, Worker, (LPVOID)(INT_PTR)i, 0, 0)); }
+    for (int i = 0; i < LIGHT; ++i) CloseHandle(CreateThread(0, 0, Light, (LPVOID)(INT_PTR)i, 0, 0));
     Place(0);
     Sleep(300);
     std::vector<double> ft; double t0 = Now();
@@ -106,14 +112,15 @@ int main(int c, char** v)
         for (int i = 0; i < WORKERS; ++i) SetEvent(g_go[i]);
         Spin(3.0);
         WaitForMultipleObjects(WORKERS, g_done, TRUE, INFINITE);
-        double took = Now() - a; if (Now() - t0 > 1000) ft.push_back(took);   // the first second doesn't count
+        double took = Now() - a; if (Now() - t0 > 2000) ft.push_back(took);   // the first two seconds don't count
         while (Now() - a < 7.0) Sleep(1);   // a game at about 140 frames a second
     }
     std::sort(ft.begin(), ft.end());
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     long long b = g_onBig, o = g_onOther; unsigned used = g_used; int n = 0; for (unsigned m = used; m; m &= m - 1) ++n;
-    printf("%s, %s%s | frames %zu: median %.2f ms, 1 in 100 over %.2f, worst %.2f | work on the big-cache half %.0f%%, on %d processors | process mask at the end 0x%llX\n",
-           g_group ? "threads ask for every processor" : "threads ask for nothing", mod ? "Glidepath" : "own: ", mod ? "" : own,
-           ft.size(), ft[ft.size() / 2], ft[(size_t)(ft.size() * 0.99)], ft.back(), 100.0 * b / (double)(b + o ? b + o : 1), n, (unsigned long long)pm);
+    size_t late = 0; for (double x : ft) if (x > 7.0) ++late;   // longer than the 7 ms the game has for a frame
+    printf("%s, %s%s | frames %zu: median %.2f ms, 1 in 100 over %.2f, worst %.2f, %zu too late | work on the big-cache half %.0f%%, on %d processors | process mask at the end 0x%llX\n",
+           g_group ? "threads ask for every processor" : "threads ask for nothing", mod ? "Glidepath + own: " : "own: ", own,
+           ft.size(), ft[ft.size() / 2], ft[(size_t)(ft.size() * 0.99)], ft.back(), late, 100.0 * b / (double)(b + o ? b + o : 1), n, (unsigned long long)pm);
     return 0;
 }

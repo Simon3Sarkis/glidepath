@@ -510,6 +510,19 @@ static const char* DEFAULT_INI =
 "; panel and LowLatency. The memory and shader fixes are DirectX 12 only. 0 = leave them alone.\n"
 "Direct3D11 = 1\n"
 "\n"
+"; (read at launch) For a Ryzen with two sizes of L3 cache (X3D with two dies):\n"
+"; where the game runs. 0 = Windows decides (default). 1 or auto = the game's\n"
+"; processor mask is set to the big-cache half (auto: only on such a processor).\n"
+"; That is all it does: Unreal Engine 5 and some other programs take their\n"
+"; threads out of that mask again, and Windows keeps that half parked unless it\n"
+"; has decided the program is a game - a game held there then runs on a core\n"
+"; or two. pin = the mask is kept (a thread that asks for other processors\n"
+"; stays inside), and each busy thread gets a processor of its own there, so\n"
+"; parking doesn't matter. New in this version and tested with tools/corestest\n"
+"; only: try it per game. split = frame threads on the big-cache half, helpers\n"
+"; on the other.\n"
+"CacheCores = 0\n"
+"\n"
 "; DEVELOPMENT (live). Also suballocate textures the GPU writes itself (UAV).\n"
 "; Off by default: compressed GPU-written textures in reused memory can show\n"
 "; leftover data. 0 = off (default), 1 = on\n"
@@ -862,6 +875,7 @@ static DWORD_PTR g_cacheDieMask    = 0;   // GLIDEPATH 0.6.9: the larger-L3 core
 static DWORD     g_splitMainTid    = 0;
 // GLIDEPATH 0.7.8: the cores without the largest L3 cache, where Glidepath's own searching threads belong whatever
 // [Advanced] CacheCores says; 0 = all cores have the same cache, or more than one processor group
+void CorePinOwnCall(bool on);   // corepin.cpp
 static DWORD_PTR SmallCacheCores()
 {
     DWORD len = 0; DWORD_PTR procMask = 0, sysMask = 0;
@@ -930,7 +944,10 @@ bool GpRunOnSpareCores(int n)
         return SetThreadAffinityMask(GetCurrentThread(), one) != 0;
     InterlockedExchange(&g_spareLent, 1);   // first: a game thread starting right after must already be put back
     GROUP_AFFINITY a = {}; a.Mask = one;
-    return SetThreadGroupAffinity(GetCurrentThread(), &a, NULL) != 0;
+    CorePinOwnCall(true);   // CacheCores = pin keeps such calls inside the game's half: not this one
+    BOOL left = SetThreadGroupAffinity(GetCurrentThread(), &a, NULL);
+    CorePinOwnCall(false);
+    return left != 0;
 }
 // DllMain, on each new thread, before its own code runs. A mask the game chose itself is kept.
 static void PutNewThreadBack()
@@ -1090,13 +1107,18 @@ static DWORD WINAPI SplitAffinityThread(LPVOID)
     return 0;
 }
 
+bool CorePinStart(DWORD_PTR mask, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // corepin.cpp (0.7.10)
+void CorePinOwnCall(bool on);
+bool GpHookCode(void* target, void* detour, void** orig);
+static DWORD_PTR g_pinMask = 0;         // CacheCores = pin: the mask the process got
 static void KeepOnCacheCores(const char* ini)
 {
     char val[32] = "0";
     GetPrivateProfileStringA("Advanced", "CacheCores", "0", val, sizeof(val), ini);
     bool isSplit = _stricmp(val, "split") == 0;
     bool isAuto  = _stricmp(val, "auto") == 0;
-    bool isOn    = isSplit || isAuto || _stricmp(val, "1") == 0 || _stricmp(val, "on") == 0 || _stricmp(val, "true") == 0;
+    bool isPin   = _stricmp(val, "pin") == 0;   // GLIDEPATH 0.7.10: corepin.cpp
+    bool isOn    = isSplit || isAuto || isPin || _stricmp(val, "1") == 0 || _stricmp(val, "on") == 0 || _stricmp(val, "true") == 0;
     if (!isOn) { Log("CPU: CacheCores = 0 - Windows picks the cores"); return; }
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
@@ -1144,6 +1166,7 @@ static void KeepOnCacheCores(const char* ini)
     int n = 0; for (DWORD_PTR m = want; m; m &= m - 1) ++n;
     Log("CPU: game kept on the cores with the larger L3 cache (%lu MB against %lu MB): %d logical processors, mask 0x%llX ([Advanced] CacheCores)",
         bigSize >> 20, smallSize >> 20, n, (unsigned long long)want);
+    if (isPin) g_pinMask = want;   // started once the hooks can be set (InitThread)
 }
 
 // ----------------------------------------------------------------------------
@@ -7426,6 +7449,7 @@ static DWORD WINAPI InitThread(LPVOID)
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
         DlssSpareInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.10: [Fix] DlssSpares - early: it only waits for NVIDIA's library to load
+        if (g_pinMask) CorePinStart(g_pinMask, Log, GpHookCode);   // GLIDEPATH 0.7.10: [Advanced] CacheCores = pin
         {   // GLIDEPATH 0.7.7: [Diagnostics] ShaderCacheLog (Windows' shader cache, D3DSCache.dll)
             char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
             char* sl = strrchr(sd, '\\'); if (sl) sl[1] = 0;
