@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too."
+  "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too. The game's memory library is told to keep unused memory instead of handing it back in the middle of a frame, which caused single long frames."
 }

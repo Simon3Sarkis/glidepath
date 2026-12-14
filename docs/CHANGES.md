@@ -7,6 +7,11 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- CONTROL Resonant profile: `[Environment] MIMALLOC_PURGE_DELAY = -1`, and stand-in shaders on. The game's memory library
+  (mimalloc) hands unused memory back to Windows on the thread that happens to free it, the drawing or the main thread:
+  `VirtualFree(MEM_DECOMMIT)` for 6-9 ms, a single 21-26 ms frame in a 9-10 ms game, three times in each of two play runs.
+  With the switch, played on 2026-12-14: no such call in any report, and no frame over 17 ms in 100 s of play (1 in 100
+  over 13 ms). `[Fix] DeferVirtualFree` doesn't cover it: it only moves `MEM_RELEASE`.
 - `corepin.cpp`, `[Advanced] CacheCores = pin` (new, per game, not a default): the game is held to the big-cache half of a
   two-die Ryzen X3D and each busy thread gets a processor of its own there. Found on 2026-12-14: one
   `SetThreadGroupAffinity` call - Unreal Engine 5 places its threads with it - takes a thread out of the mask `CacheCores`
