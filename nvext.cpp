@@ -141,16 +141,19 @@ void NvExtAdd(NvExt& e, const void* code, size_t n)
     size_t size = U32(c + 24); UINT32 parts = U32(c + 28);
     if (size > n || size < 32 || parts > (size - 32) / 4) return;
     NvExt f;
-    for (UINT32 i = 0; i < parts && !f.state; ++i)
-    {
-        size_t o = U32(c + 32 + i * 4);
-        if (o > size || size - o < 8) return;
-        size_t sz = U32(c + o + 4);
-        if (sz > size - o - 8) return;
-        const BYTE* d = c + o + 8;
-        if (memcmp(c + o, "RDAT", 4) == 0) f.state = FindInRdat(d, sz, f.slot, f.space);
-        else if (memcmp(c + o, "PSV0", 4) == 0) f.state = FindInPsv(d, sz, c, size, f.slot, f.space);
-    }
+    // The part with names (RDAT) first, whatever the order in the file: a list without names (PSV0) that can't say
+    // which binding it is must not end the search before the part that can.
+    for (int pass = 0; pass < 2 && !f.state; ++pass)
+        for (UINT32 i = 0; i < parts && !f.state; ++i)
+        {
+            size_t o = U32(c + 32 + i * 4);
+            if (o > size || size - o < 8) return;
+            size_t sz = U32(c + o + 4);
+            if (sz > size - o - 8) return;
+            const BYTE* d = c + o + 8;
+            if (pass == 0) { if (memcmp(c + o, "RDAT", 4) == 0) f.state = FindInRdat(d, sz, f.slot, f.space); }
+            else if (memcmp(c + o, "PSV0", 4) == 0) f.state = FindInPsv(d, sz, c, size, f.slot, f.space);
+        }
     NvExtMerge(e, f);
 }
 
@@ -171,13 +174,17 @@ static PFN_NvSlot SlotCall()
     return fn;
 }
 
+// The driver turned the switch down once (a device it doesn't know as its own, a card it isn't driving): from then on
+// such pipelines are left to the game's own thread, where the game has set it.
+static volatile LONG s_slotFails;
+
 NvExtScope::NvExtScope(ID3D12Device* d, const NvExt& e) : dev(d), ok(true), on(false)
 {
     if (!e.state) return;
     PFN_NvSlot fn = SlotCall();
     if (!fn) return;
     int r = -1;
-    if (e.state > 0) { r = fn(dev, e.slot, e.space); on = r == 0; }
+    if (e.state > 0) { r = fn(dev, e.slot, e.space); on = r == 0; if (!on) InterlockedExchange(&s_slotFails, 1); }
     ok = on;
     static volatile LONG said, left;
     if (on) { if (InterlockedIncrement(&said) == 1 && s_log) s_log("SHADERS: some of this game's shaders use NVIDIA's extensions (u%u, space%u) - switched on for the ones Glidepath builds", e.slot, e.space); }
@@ -187,4 +194,8 @@ NvExtScope::NvExtScope(ID3D12Device* d, const NvExt& e) : dev(d), ok(true), on(f
 NvExtScope::~NvExtScope() { if (on) SlotCall()(dev, ~0u, 0); }
 
 // For the game's own threads: trying the switch there would turn off the one the game has just set.
-bool NvExtKnown(const NvExt& e) { return e.state >= 0 || !SlotCall(); }
+bool NvExtKnown(const NvExt& e)
+{
+    if (!SlotCall() || !e.state) return true;
+    return e.state > 0 && !s_slotFails;
+}

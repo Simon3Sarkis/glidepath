@@ -95,7 +95,8 @@ public static class SettingCatalog
             "change resolution, or enter a new area. That can cost 50-150 ms in one frame.\n\n" +
             "With this on, those buffers come from the pool too, and Glidepath prepares each one before the game " +
             "uses it.\n\nTurn it off if you see flicker, black areas or garbage on screen.",
-            SettingKind.Toggle, "0",
+            SettingKind.Choice, "0",
+            Options: new[] { new SettingOption("0", "Off"), new SettingOption("1", "On"), new SettingOption("2", "On, cleared first") },
             Hint: "Fixes the hitch when opening menus or entering areas. Turn off if you see flicker or black areas."),
         new(GMemory, "Fix", "SuballocateNotResident", "Also cover memory the game loads later",
             "Some engines (such as Remedy's Northlight in Control and Alan Wake 2) create almost every resource " +

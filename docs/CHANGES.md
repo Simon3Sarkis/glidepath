@@ -7,6 +7,18 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `glidepath.cpp`, pooled render targets: a batch keeps its targets alive until the graphics card has run their
+  initialization. They were let go as soon as the batch was handed in; with `SuballocateRenderTargets = 2` (new in this
+  version, never released) a game that destroyed a target in that moment hung the graphics card - `tools/rtzerotest` with
+  hold -1 shows it within three bursts. With 1 the same test ran fine before and after. Only one device's targets are
+  pooled now (a second card's stay with the game), and `glidepath.default.ini` documents the option.
+- `nvext.cpp`, `pso.cpp`: when the driver turns down the switch for NVIDIA's shader extensions on a background thread, the
+  stand-in's pipeline is not built at all (what it draws stays hidden) and later ones are left to the game's thread; it
+  was built without the extension, which compiles wrong with no error. A shader's named binding list is read before the
+  unnamed one, whatever their order in the file.
+- `pso.cpp`: eight instead of four different functions per command list call can be hooked before stand-ins give up.
+- Manager: "Also cover full-screen images" has three choices, so a profile's `SuballocateRenderTargets = 2` is shown and kept
+  (it was read as "on" and saved as 1).
 - `dlssspare.cpp`, `[Fix] DlssSpares`: DLSS instances for small extra views are made at launch and handed over when asked
   for. Resident Evil 4 with the RE4RS upscaler mod makes a 1024x1024 DLSS instance the first time you look through a
   sniper scope and another on leaving it, on the drawing thread: about 25 ms of a 44 ms frame each time (2026-12-14).

@@ -8,6 +8,8 @@
 //
 // hold: how many earlier bursts stay alive (0 = each is let go before the next, so memory is reused from the second on;
 // 3 = the first four bursts each need memory nobody has used yet, like a game's first looks through the scope).
+// hold -1: every burst is destroyed right after the submission that follows it, without waiting for the graphics card -
+// a game that makes targets and drops them at once. Nothing is read back then; the device has to stay fine.
 // Per burst: the creates, the game's next submission (the mod initializes the targets in it) and the wait for the
 // graphics card to finish it.
 // Last line: "bursts N | avg / median / worst ms | M of K targets didn't start empty". Exit code 0 = device fine.
@@ -26,7 +28,7 @@ struct T { UINT w, h, n, mips; DXGI_FORMAT res, view, copy; UINT bpp, flags; D3D
 int main(int c, char** v)
 {
     setvbuf(stdout, 0, _IONBF, 0); QueryPerformanceFrequency(&F);
-    int secs = c > 1 ? atoi(v[1]) : 20; size_t hold = c > 2 ? atoi(v[2]) : 0; bool dbg = c > 3;
+    int secs = c > 1 ? atoi(v[1]) : 20; int holdArg = c > 2 ? atoi(v[2]) : 0; const bool quick = holdArg < 0; size_t hold = quick ? 0 : (size_t)holdArg; bool dbg = c > 3;
     if (!LoadLibraryA(".\\winmm.dll")) { printf("no winmm.dll here\n"); return 1; }
     Sleep(2000);
     if (dbg) { ID3D12Debug* d = 0; if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&d)))) d->EnableDebugLayer(); else printf("no debug layer\n"); }
@@ -85,7 +87,15 @@ int main(int c, char** v)
         double t = Now() - a;
         // the game's next submission: an empty list. The mod puts the targets' initialization in front of it.
         al2->Reset(); cl2->Reset(al2, 0); cl2->Close(); ID3D12CommandList* L2 = cl2;
-        double s0 = Now(); Q->ExecuteCommandLists(1, &L2); double s1 = Now(); Done(); double s2 = Now();
+        double s0 = Now(); Q->ExecuteCommandLists(1, &L2); double s1 = Now();
+        if (quick)
+        {   // gone before the graphics card has run their initialization
+            for (auto x : r) x->Release();
+            printf("  burst %d at %.0f ms: creates %.2f ms, destroyed at once\n", rounds, a - t0, t); if (rounds) B.push_back(t); rounds++;
+            for (int f = 0; f < 6; f++) sc->Present(1, 0);
+            next = Now() + 150; continue;
+        }
+        Done(); double s2 = Now();
         if (rounds > (int)hold) { B.push_back(t); FR.push_back(s2 - a); }
         printf("  burst %d at %.0f ms: creates %.2f ms, submit %.2f ms, graphics card done after %.2f ms | in all %.2f ms%s\n", rounds, a - t0, t, s1 - s0, s2 - s1, s2 - a,
                rounds <= (int)hold ? " (new memory)" : "");

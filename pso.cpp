@@ -1747,10 +1747,18 @@ static DWORD WINAPI AsyncWorker(LPVOID param)
         ID3D12PipelineState* real = NULL;
         HRESULT hr;
         {
-            NvExtScope ext(s_dev, a->nv);   // 0.7.10: checked before the stand-in was made
-            PsoBgBuildBegin();
-            hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
-            PsoBgBuildEnd();
+            // 0.7.10: checked before the stand-in was made - that the register is known. Whether the driver takes the
+            // switch on this thread is only known here: if it doesn't, nothing is built. Built without it, the shader would
+            // be compiled wrong with no error (the GPU hang in Wukong); what it draws stays hidden instead, and the next
+            // such pipeline is left to the game's thread (NvExtKnown).
+            NvExtScope ext(s_dev, a->nv);
+            if (ext.ok)
+            {
+                PsoBgBuildBegin();
+                hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
+                PsoBgBuildEnd();
+            }
+            else hr = E_FAIL;
         }
         if (SUCCEEDED(hr) && real)
         {
@@ -1880,8 +1888,8 @@ typedef void (STDMETHODCALLTYPE* PFN_ExecInd)(CL*, ID3D12CommandSignature*, UINT
 typedef void (STDMETHODCALLTYPE* PFN_Mesh)(CL*, UINT, UINT, UINT);
 typedef void (STDMETHODCALLTYPE* PFN_Dispatch)(CL*, UINT, UINT, UINT);
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CCL)(ID3D12Device*, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**);
-static const int MAX_CL_HOOKS = 4;
-// MinHook code-hook slots per command-list method (up to 4 unique D3D12Core target functions per method).
+static const int MAX_CL_HOOKS = 8;
+// MinHook code-hook slots per command-list method (up to 8 different target functions per method; 4 until 0.7.10).
 // Code-hooking the underlying D3D12Core entry points ensures even wrapper mods / saved function pointers /
 // CreateCommandList1 lists cannot bypass stand-in unwrapping.
 static void*          s_tClose[MAX_CL_HOOKS];     static PFN_Close      o_mClose[MAX_CL_HOOKS];     static int s_nClose;
@@ -1996,15 +2004,15 @@ template <int I> static void    STDMETHODCALLTYPE h_MExecInd(CL* l, ID3D12Comman
 template <int I> static void    STDMETHODCALLTYPE h_MDispatch(CL* l, UINT x, UINT y, UINT z) { DoDispatch(l, x, y, z, o_mDispatch[I]); }
 template <int I> static void    STDMETHODCALLTYPE h_MMesh(CL* l, UINT x, UINT y, UINT z) { DoMesh(l, x, y, z, o_mMesh[I]); }
 
-static void* const DET_SETPSO[4]   = { (void*)h_MSetPSO<0>,   (void*)h_MSetPSO<1>,   (void*)h_MSetPSO<2>,   (void*)h_MSetPSO<3> };
-static void* const DET_RESET[4]    = { (void*)h_MReset<0>,    (void*)h_MReset<1>,    (void*)h_MReset<2>,    (void*)h_MReset<3> };
-static void* const DET_CLEAR[4]    = { (void*)h_MClear<0>,    (void*)h_MClear<1>,    (void*)h_MClear<2>,    (void*)h_MClear<3> };
-static void* const DET_CLOSE[4]    = { (void*)h_MClose<0>,    (void*)h_MClose<1>,    (void*)h_MClose<2>,    (void*)h_MClose<3> };
-static void* const DET_DRAW[4]     = { (void*)h_MDraw<0>,     (void*)h_MDraw<1>,     (void*)h_MDraw<2>,     (void*)h_MDraw<3> };
-static void* const DET_DRAWIDX[4]  = { (void*)h_MDrawIdx<0>,  (void*)h_MDrawIdx<1>,  (void*)h_MDrawIdx<2>,  (void*)h_MDrawIdx<3> };
-static void* const DET_EXECIND[4]  = { (void*)h_MExecInd<0>,  (void*)h_MExecInd<1>,  (void*)h_MExecInd<2>,  (void*)h_MExecInd<3> };
-static void* const DET_DISPATCH[4] = { (void*)h_MDispatch<0>, (void*)h_MDispatch<1>, (void*)h_MDispatch<2>, (void*)h_MDispatch<3> };
-static void* const DET_MESH[4]     = { (void*)h_MMesh<0>,     (void*)h_MMesh<1>,     (void*)h_MMesh<2>,     (void*)h_MMesh<3> };
+static void* const DET_SETPSO[MAX_CL_HOOKS] = { (void*)h_MSetPSO<0>, (void*)h_MSetPSO<1>, (void*)h_MSetPSO<2>, (void*)h_MSetPSO<3>, (void*)h_MSetPSO<4>, (void*)h_MSetPSO<5>, (void*)h_MSetPSO<6>, (void*)h_MSetPSO<7> };
+static void* const DET_RESET[MAX_CL_HOOKS] = { (void*)h_MReset<0>, (void*)h_MReset<1>, (void*)h_MReset<2>, (void*)h_MReset<3>, (void*)h_MReset<4>, (void*)h_MReset<5>, (void*)h_MReset<6>, (void*)h_MReset<7> };
+static void* const DET_CLEAR[MAX_CL_HOOKS] = { (void*)h_MClear<0>, (void*)h_MClear<1>, (void*)h_MClear<2>, (void*)h_MClear<3>, (void*)h_MClear<4>, (void*)h_MClear<5>, (void*)h_MClear<6>, (void*)h_MClear<7> };
+static void* const DET_CLOSE[MAX_CL_HOOKS] = { (void*)h_MClose<0>, (void*)h_MClose<1>, (void*)h_MClose<2>, (void*)h_MClose<3>, (void*)h_MClose<4>, (void*)h_MClose<5>, (void*)h_MClose<6>, (void*)h_MClose<7> };
+static void* const DET_DRAW[MAX_CL_HOOKS] = { (void*)h_MDraw<0>, (void*)h_MDraw<1>, (void*)h_MDraw<2>, (void*)h_MDraw<3>, (void*)h_MDraw<4>, (void*)h_MDraw<5>, (void*)h_MDraw<6>, (void*)h_MDraw<7> };
+static void* const DET_DRAWIDX[MAX_CL_HOOKS] = { (void*)h_MDrawIdx<0>, (void*)h_MDrawIdx<1>, (void*)h_MDrawIdx<2>, (void*)h_MDrawIdx<3>, (void*)h_MDrawIdx<4>, (void*)h_MDrawIdx<5>, (void*)h_MDrawIdx<6>, (void*)h_MDrawIdx<7> };
+static void* const DET_EXECIND[MAX_CL_HOOKS] = { (void*)h_MExecInd<0>, (void*)h_MExecInd<1>, (void*)h_MExecInd<2>, (void*)h_MExecInd<3>, (void*)h_MExecInd<4>, (void*)h_MExecInd<5>, (void*)h_MExecInd<6>, (void*)h_MExecInd<7> };
+static void* const DET_DISPATCH[MAX_CL_HOOKS] = { (void*)h_MDispatch<0>, (void*)h_MDispatch<1>, (void*)h_MDispatch<2>, (void*)h_MDispatch<3>, (void*)h_MDispatch<4>, (void*)h_MDispatch<5>, (void*)h_MDispatch<6>, (void*)h_MDispatch<7> };
+static void* const DET_MESH[MAX_CL_HOOKS] = { (void*)h_MMesh<0>, (void*)h_MMesh<1>, (void*)h_MMesh<2>, (void*)h_MMesh<3>, (void*)h_MMesh<4>, (void*)h_MMesh<5>, (void*)h_MMesh<6>, (void*)h_MMesh<7> };
 
 static void    STDMETHODCALLTYPE h_LSetPSO(CL* l, ID3D12PipelineState* p) { DoSetPSO(l, p, LO(l).SetPSO); }
 static HRESULT STDMETHODCALLTYPE h_LReset(CL* l, ID3D12CommandAllocator* al, ID3D12PipelineState* p) { return DoReset(l, al, p, LO(l).Reset); }

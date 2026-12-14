@@ -398,6 +398,17 @@ static const char* DEFAULT_INI =
 "; too. 1 = on, 0 = off (default)\n"
 "FreshGpuWrittenTextures = 0\n"
 "\n"
+"; (read at launch) Also take render targets and depth buffers (the screen-sized\n"
+"; images a game re-creates when its render size changes, a menu opens or a new\n"
+"; view appears) into the pool; Glidepath initializes each before the game's\n"
+"; next commands. 1 = they are discarded, as Direct3D asks: what a new one holds\n"
+"; is undefined, so a game that counts on an empty image may show an older\n"
+"; picture. 2 = a target the game asked for zero-filled is also cleared to\n"
+"; zero, as the game's own request would have given it (Resident Evil 4's sniper\n"
+"; scope: ~42 targets at once). Turn it off if you see flicker or black areas.\n"
+"; 0 = off (default)\n"
+"SuballocateRenderTargets = 0\n"
+"\n"
 "; (read at launch) DLSS instances for small extra views are made ahead. A game\n"
 "; or an upscaler mod makes a DLSS instance for each view it upscales; one for a\n"
 "; view that first appears in the middle of play - the picture in a sniper scope\n"
@@ -3130,7 +3141,13 @@ static void RtInitQueue(void* object, D3D12_RESOURCE_STATES state, const D3D12_R
 // submission from a queue that can't discard (compute, copy) goes to the mod's own queue
 // and is waited for. First version waited every time: 1,426 waits, 2 ms each, in a
 // 165 s Khazan session (2026-12-01).
-struct RtCtx { ID3D12CommandAllocator* alloc; ID3D12GraphicsCommandList* list; UINT64 value; };
+// held: the targets of the batch, kept alive until the graphics card has run it (0.7.10). Until then they were let go
+// right after the batch was handed in: a game that destroyed one in that moment would have had it cleared after its end.
+struct RtCtx { ID3D12CommandAllocator* alloc; ID3D12GraphicsCommandList* list; UINT64 value; ID3D12Resource** held; LONG nHeld; };
+// The one device whose targets are pooled: the queue, fence, lists and descriptor heaps below are made on it, and a
+// target of another device (a second card, an independent device) can't be initialized with them - it stays with the game.
+static ID3D12Device* volatile g_rtDev;
+static ID3D12DescriptorHeap* g_rtvHeap; static ID3D12DescriptorHeap* g_dsvHeap;
 static RtCtx g_rtCtx[16];
 static int   g_rtCtxN;
 static ID3D12CommandQueue* g_rtLastQueue;   // where the last batch went
@@ -3162,7 +3179,6 @@ static void RtGpuWait(ID3D12CommandQueue* q)
 
 // Every mip and slice of a target to zero (SuballocateRenderTargets = 2). Recording a clear copies the descriptor, so one
 // of each kind is enough. false = no descriptors: the caller has already discarded it.
-static ID3D12DescriptorHeap* g_rtvHeap; static ID3D12DescriptorHeap* g_dsvHeap;
 static volatile LONG g_rtZeroed;
 static bool RtZero(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const RtInit& r)
 {
@@ -3196,20 +3212,53 @@ static bool RtZero(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const RtIni
     return true;
 }
 
+// Under g_rtLock: the batches the graphics card has finished give up their targets. What they held goes to "out" and is
+// released by the caller after the lock (a last reference frees pool pages).
+struct RtHeld { ID3D12Resource** res; LONG n; };
+static int RtCollectDone(UINT64 done, RtHeld out[17], int have)
+{
+    for (int i = 0; i < g_rtCtxN && have < 17; ++i)
+        if (g_rtCtx[i].held && g_rtCtx[i].value <= done) { out[have++] = { g_rtCtx[i].held, g_rtCtx[i].nHeld }; g_rtCtx[i].held = NULL; g_rtCtx[i].nHeld = 0; }
+    return have;
+}
+static void RtReleaseHeld(RtHeld* h, int n)
+{
+    for (int i = 0; i < n; ++i) { for (LONG k = 0; k < h[i].n; ++k) h[i].res[k]->Release(); free(h[i].res); }
+}
 static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
 {
     if (t_rtFlushing) return;
+    RtHeld fin[17]; int nFin = 0;   // what finished batches held: released after the lock
     AcquireSRWLockExclusive(&g_rtLock);
     LONG n = g_rtQueued;
     // an earlier batch still running on another queue: GPU-wait on this queue (no CPU stall)
     if (g_rtInFlight && g_rtFence)
     {
-        if (g_rtFence->GetCompletedValue() >= g_rtFenceValue) { InterlockedExchange(&g_rtInFlight, 0); g_rtWaitedN = 0; }
-        else if (g_rtLastQueue != q) RtGpuWait(q);
+        UINT64 reached = g_rtFence->GetCompletedValue();
+        nFin = RtCollectDone(reached, fin, nFin);
+        if (reached >= g_rtFenceValue) { InterlockedExchange(&g_rtInFlight, 0); g_rtWaitedN = 0; }
+        else if (g_rtLastQueue != q)
+        {
+            ID3D12Device* qd = NULL;   // a queue of another device can't wait on this one's fence
+            if (SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&qd))) && qd)
+            {
+                bool same = qd == g_rtDev;
+                if (!same && g_rtDev)
+                {   // the same object under another interface pointer is still the same device
+                    IUnknown* a = NULL; IUnknown* b = NULL;
+                    qd->QueryInterface(IID_PPV_ARGS(&a)); ((ID3D12Device*)g_rtDev)->QueryInterface(IID_PPV_ARGS(&b));
+                    same = a && a == b;
+                    if (a) a->Release(); if (b) b->Release();
+                }
+                if (same) RtGpuWait(q);
+                qd->Release();
+            }
+        }
     }
     if (n > 0)
     {
         LONGLONG t0 = Now();
+        bool kept = false;
         ID3D12Device* dev = NULL;
         g_rtQueue[0].res->GetDevice(IID_PPV_ARGS(&dev));
         bool ok = dev != NULL;
@@ -3242,6 +3291,7 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
         if (ok)
         {
             UINT64 done = g_rtFence->GetCompletedValue();
+            nFin = RtCollectDone(done, fin, nFin);
             for (int i = 0; i < g_rtCtxN && !c; ++i) if (g_rtCtx[i].value <= done) c = &g_rtCtx[i];
             if (c) ok = SUCCEEDED(c->alloc->Reset()) && SUCCEEDED(c->list->Reset(c->alloc, NULL));
             else if (g_rtCtxN < 16)
@@ -3257,6 +3307,7 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
                 for (int i = 1; i < g_rtCtxN; ++i) if (g_rtCtx[i].value < g_rtCtx[oldest].value) oldest = i;
                 g_rtFence->SetEventOnCompletion(g_rtCtx[oldest].value, g_rtEvent);
                 WaitForSingleObject(g_rtEvent, 5000);
+                nFin = RtCollectDone(g_rtCtx[oldest].value, fin, nFin);
                 c = &g_rtCtx[oldest];
                 ok = SUCCEEDED(c->alloc->Reset()) && SUCCEEDED(c->list->Reset(c->alloc, NULL));
             }
@@ -3282,19 +3333,24 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
             target->Signal(g_rtFence, ++g_rtFenceValue);
             t_rtFlushing = false;
             c->value = g_rtFenceValue;
+            // the batch keeps its targets until the graphics card has run it
+            if (c->held) { if (nFin < 17) fin[nFin++] = { c->held, c->nHeld }; c->held = NULL; c->nHeld = 0; }   // only after a timed-out wait
+            c->held = (ID3D12Resource**)malloc(sizeof(ID3D12Resource*) * n);
+            if (c->held) { for (LONG i = 0; i < n; ++i) c->held[i] = g_rtQueue[i].res; c->nHeld = n; kept = true; }
             g_rtLastQueue = target;
             g_rtWaitedN = 0;
             InterlockedExchange(&g_rtInFlight, 1);
             if (target != q) RtGpuWait(q);             // GPU-side sync on the game's queue (no CPU stall)
         }
         else if (!g_rtDropped) Log("RT: couldn't initialize pooled render targets - set SuballocateRenderTargets = 0 if anything looks wrong");
-        for (LONG i = 0; i < n; ++i) g_rtQueue[i].res->Release();
+        if (!kept) for (LONG i = 0; i < n; ++i) g_rtQueue[i].res->Release();
         InterlockedExchange(&g_rtQueued, 0);
         if (dev) dev->Release();
         InterlockedIncrement(&g_rtFlushes);
         InterlockedAdd64(&g_rtFlushTicks, Now() - t0);
     }
     ReleaseSRWLockExclusive(&g_rtLock);
+    RtReleaseHeld(fin, nFin);
 }
 
 enum SkipWhy { SK_CLEAR, SK_NODE, SK_HEAPFLAGS, SK_MSAA, SK_RTDS, SK_UAVTEX, SK_HOSTKIND, SK_HEAPTYPE, SK_TOOBIG, SK_INFO, SK_COUNT };
@@ -3319,6 +3375,11 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
               !(rd->Flags & ~(RTDS | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) &&
               (hf == D3D12_HEAP_FLAG_NONE || hf == D3D12_HEAP_FLAG_CREATE_NOT_ZEROED);
     if (rt && g_rtPool == 2 && hf == D3D12_HEAP_FLAG_NONE && RtClearFormat(rd, cv) == DXGI_FORMAT_UNKNOWN) rt = false;   // can't be made empty: the game's own way
+    if (rt)
+    {   // the first pooled target decides the device (0.7.10)
+        ID3D12Device* first = (ID3D12Device*)InterlockedCompareExchangePointer((PVOID volatile*)&g_rtDev, d, NULL);
+        if (first && first != d) rt = false;
+    }
     if (rt) hf = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;   // the DEFAULT pool: its content is discarded before use anyway
     // GLIDEPATH 0.7.8: [Fix] FreshGpuWrittenTextures - GPU-written textures asked for without the zero-fill. In reused
     // memory their compression data can be an earlier resource's leftovers, so they go to the ZEROED pool, whose pages
