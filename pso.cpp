@@ -2413,10 +2413,18 @@ static int s_aheadLiveOnly = 0;           // 1 when running live recipe-less com
 static volatile LONG s_liveStarted = 0;
 struct ComputeLayout { std::string prefix; std::string suffix; int hits = 0; bool ready = false; bool conflict = false; bool locked = false; };
 struct PendingGuess { std::string dg; std::vector<BYTE> code; UINT64 shape = 0; };
-// GLIDEPATH 0.6.9: compute layouts by resource 'shape' (ShaderStageAndCbs). Each shape keeps up
-// to four templates with their hit counts; the most-seen one is used once it has two hits and
-// the others together have no more than a quarter of that (plugin shaders with their own root
-// signatures land in Unreal's shapes now and then - 17 of 24,804 in Wukong).
+// GLIDEPATH 0.6.9: compute layouts by resource 'shape' (ShaderStageAndCbs). Each shape keeps
+// templates with their hit counts; the most-seen one is used once it has two hits and no other
+// has more than a quarter of that (plugin shaders with their own root signatures land in
+// Unreal's shapes now and then - 17 of 24,804 in Wukong).
+// GLIDEPATH 0.7.10: it kept four templates and compared the best with all the others together.
+// Wukong's upscaler makes its pipelines first, each with a root signature of its own: six of
+// them in one shape and seven in another filled the four places before the engine's own layout
+// came (200 pipelines of it), so those two shapes never got a layout and 789 of the file's
+// shaders waited for their exact bindings - five were compiled on the RHI thread in play
+// (2026-12-14, 13-15 ms each). Now SHAPE_CANDS places, a new template takes the place of a
+// one-off when they are full, and the best is compared with the next best.
+static const size_t SHAPE_CANDS = 16;
 struct ShapeCand { std::string prefix, suffix; int hits = 0; };
 struct ShapeLayout { std::vector<ShapeCand> c; int total = 0; bool ready = false; };
 static std::unordered_map<UINT64, ShapeLayout> s_shapeLayouts;                  // (s_aheadLock)
@@ -4650,16 +4658,23 @@ static void AheadLearnCompute(const std::string& key, const BYTE* cs, size_t csL
                 ShapeLayout& sl = it != s_shapeLayouts.end() ? it->second : s_shapeLayouts[shape];
                 ShapeCand* hit = NULL;
                 for (auto& c : sl.c) if (c.prefix == prefix && c.suffix == suffix) { hit = &c; break; }
-                if (!hit && sl.c.size() < 4) { sl.c.push_back({ prefix, suffix, 0 }); hit = &sl.c.back(); }
+                if (!hit && sl.c.size() < SHAPE_CANDS) { sl.c.push_back({ prefix, suffix, 0 }); hit = &sl.c.back(); }
+                else if (!hit)
+                {
+                    const ShapeCand* best = ShapeBest(sl); ShapeCand* low = NULL;
+                    for (auto& c : sl.c) if (&c != best && (!low || c.hits < low->hits)) low = &c;
+                    if (low && low->hits <= 1) { low->prefix = prefix; low->suffix = suffix; low->hits = 0; hit = low; }
+                }
                 if (hit)
                 {
                     ++hit->hits; ++sl.total; ++s_liveShapeTotalHits;
                     const ShapeCand* b = ShapeBest(sl);
-                    int others = sl.total - b->hits;
+                    int others = sl.total - b->hits, second = 0;
+                    for (auto& c : sl.c) if (&c != b && c.hits > second) second = c.hits;
                     if (b == hit && hit->hits == 2) ++s_liveShapeConfirmed;
                     if (b != hit) ++s_liveShapeOutliers;
                     bool trusted = s_liveShapeConfirmed >= 2 && s_liveShapeOutliers * 8 <= s_liveShapeTotalHits;
-                    bool ready = others * 4 <= b->hits && (b->hits >= 2 || (trusted && others == 0));
+                    bool ready = second * 4 <= b->hits && (b->hits >= 2 || (trusted && others == 0));
                     if (ready && !sl.ready) { ++s_liveShapeLayouts; sl.ready = true; AheadFlushShapeWaitLocked(shape, *b, flushed); }
                     else if (!ready && sl.ready) { --s_liveShapeLayouts; sl.ready = false; }
                     if (hit->hits == 2 && s_liveShapeConfirmed == 2 && trusted)

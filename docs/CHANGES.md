@@ -7,6 +7,16 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `pso.cpp`, compute build-ahead by shape: a shape kept four layouts and the most-seen one had to outweigh all the
+  others together. Black Myth: Wukong's upscaler makes its compute pipelines in the first three seconds, each with a root
+  signature of its own; six of them in one shape and seven in another filled the four places before the engine's own
+  layout came, so those two shapes never got a layout and 789 of the file's 10,852 shaders waited for their exact
+  bindings. Second cold run (2026-12-14, with `AheadDuringCompile`): the only compute pipelines still compiled on the
+  RHI thread in play were five of that shape (13-15 ms each, one of them marked by the player). Now a shape keeps 16
+  layouts, a new one takes the place of a one-off when they are full, and the most-seen is compared with the next one.
+  Replay of that run's recording: file shaders left waiting 393 -> 136, none queued with a wrong layout.
+  `tools/shapetest` (a plugin's pipelines first, then the engine's, then 200 file shaders asked on the drawing thread):
+  6 plugin pipelines - waited for 199 of 200 before, 0 now; 3 plugin pipelines - 0 before too. Not yet played.
 - `pso.cpp`, `[Shaders] AheadDuringCompile = 1` (new, per game, off by default), for games with a shader compile screen
   of their own. Black Myth: Wukong, first launch with every cache empty (2026-12-14): the game compiles 56,000 pipelines
   on low-priority threads for three minutes, and the build-ahead of its compute pipelines stood back for every one of
