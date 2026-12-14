@@ -7,6 +7,12 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `nvext.cpp`: shaders that use NVIDIA's extensions are built right in the background. The game tells the driver which
+  register they use just before it creates a pipeline; Glidepath built its own copies (preload, stand-ins, repairs) without
+  that, and the driver compiled them wrong without an error. Black Myth: Wukong hung the graphics card as the world appeared,
+  from the second launch on (2026-12-14; not yet played with the fix). In every release since 0.7.4. Glidepath now reads the
+  register from the shader, so existing recordings keep working. CONTROL Resonant, The Witcher 3 and Phantom Blade Zero have
+  such shaders too. Until the update, `[Shaders] RayTracing = 0` avoids it in Wukong. Test: `tools/nvexttest`.
 - The Medium gets a tested setup: played on 2026-12-13 with ray tracing on and every shader cache emptied; in a minute
   and a half of play six frames over 20 ms, the longest 28.5 ms. One shot still drops from 115 to 59 fps for 1.5 s: a ray tracing
   pass that takes 12.7 ms on the graphics card there instead of 5.3. New for it, all off by default:

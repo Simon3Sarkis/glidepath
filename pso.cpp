@@ -43,6 +43,7 @@
 #include <string>
 #include <vector>
 #include "uearchive.h"
+#include "nvext.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
@@ -543,6 +544,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
     names.reserve(64);
     shaderCopies.reserve(8);
     size_t off = 0;
+    NvExt nv;   // 0.7.10: NVIDIA's shader extensions (nvext.cpp)
     for (size_t q = 0; q + 8 <= key.size(); )
     {
         UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
@@ -589,6 +591,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
                     for (auto& g : *t_gameShaders) if (g.digest == dg && g.n == n) { b = { (const BYTE*)g.p, n }; ++t_fromGame; break; }
                 if (!b.p || b.n != n) { *why = "shader"; return E_FAIL; }
                 sb.pShaderBytecode = b.p; sb.BytecodeLength = b.n;
+                NvExtAdd(nv, b.p, b.n);
             }
             memcpy(in, &sb, sizeof(sb));
             break;
@@ -635,6 +638,8 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
     D3D12_PIPELINE_STATE_STREAM_DESC sd = { total, w };
     *why = "driver";
     if (t_capture) t_capture->assign((const char*)w, total);
+    NvExtScope ext(s_dev, nv);
+    if (!ext.ok) { *why = "NVIDIA shader extensions - left to the game"; return E_INVALIDARG; }
     PsoBgBuildBegin();
     HRESULT hr = s_oCPS(s_dev, &sd, IID_PPV_ARGS(out));
     PsoBgBuildEnd();
@@ -1132,6 +1137,7 @@ struct AsyncPso final : ID3D12PipelineState
     HANDLE done = CreateEventA(NULL, TRUE, FALSE, NULL);
     std::string key;
     LONGLONG made = 0;
+    NvExt nv;                                    // 0.7.10: NVIDIA's shader extensions, if its shaders use them
     // the stream, copied with everything it points at (the game's may be gone)
     std::vector<UINT64> stream; size_t size = 0;
     std::deque<std::vector<BYTE>> blobs;
@@ -1739,9 +1745,13 @@ static DWORD WINAPI AsyncWorker(LPVOID param)
 
         D3D12_PIPELINE_STATE_STREAM_DESC sd = { a->size, a->stream.data() };
         ID3D12PipelineState* real = NULL;
-        PsoBgBuildBegin();
-        HRESULT hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
-        PsoBgBuildEnd();
+        HRESULT hr;
+        {
+            NvExtScope ext(s_dev, a->nv);   // 0.7.10: checked before the stand-in was made
+            PsoBgBuildBegin();
+            hr = s_aOrig(s_dev, &sd, IID_PPV_ARGS(&real));
+            PsoBgBuildEnd();
+        }
         if (SUCCEEDED(hr) && real)
         {
             // Replay all deferred SetPrivateData and SetPrivateDataInterface entries onto real
@@ -5077,7 +5087,10 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         }
         a = new AsyncPso();
         a->bg = bgStand;
-        if (CopyStream(desc, a, bgStand))
+        for (auto& s : shaders) NvExtAdd(a->nv, s.p, s.n);
+        // 0.7.10: the game switched NVIDIA's extensions on for this thread only, so the worker has to do it again. Where
+        // that isn't possible the pipeline is made here, the normal way.
+        if (CopyStream(desc, a, bgStand) && NvExtKnown(a->nv))
         {
             a->key = key;
             if (a->bg) { a->bytes = a->size; for (auto& bl : a->blobs) a->bytes += bl.size(); }

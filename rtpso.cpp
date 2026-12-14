@@ -59,6 +59,7 @@
 #include <algorithm>
 #include <emmintrin.h>
 #include <intrin.h>
+#include "nvext.h"
 
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
 typedef HRESULT (STDMETHODCALLTYPE* PFN_ATSO)(ID3D12Device*, const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID, void**);
@@ -79,6 +80,9 @@ static PFN_Log s_log = NULL;
 static const GUID GUID_GpRootSigHash = { 0x7c1f4e2a, 0x6b1d, 0x4c0e, { 0x9a, 0x51, 0x3f, 0x22, 0x8d, 0x41, 0x0b, 0x77 } };
 // and this module puts the hash of a state object's key on each state object
 static const GUID GUID_GpRtKey = { 0x2d8b5c61, 0x93a4, 0x4f17, { 0xb0, 0x2e, 0x6c, 0x15, 0x7a, 0x9e, 0x44, 0xd3 } };
+
+// 0.7.10: what NVIDIA's shader extensions need (NvExt), on each state object that has them, for the pipelines built from it
+static const GUID GUID_GpNvExt = { 0x5b1e07d4, 0x2c8f, 0x4a63, { 0x8d, 0x19, 0xe2, 0x70, 0x3a, 0xb5, 0x96, 0x0c } };
 
 static const char FILE_MAGIC[8] = { 'G', 'P', 'R', 'T', 'S', 'O', '0', '1' };
 
@@ -535,7 +539,29 @@ static bool BuildDesc(const std::string& key, Built& b)
     return true;
 }
 
-static void Tag(ID3D12StateObject* o, const std::string& kh) { if (o) o->SetPrivateData(GUID_GpRtKey, 16, kh.data()); }
+static void Tag(ID3D12StateObject* o, const std::string& kh, const NvExt& nv)
+{
+    if (!o) return;
+    o->SetPrivateData(GUID_GpRtKey, 16, kh.data());
+    if (nv.state) o->SetPrivateData(GUID_GpNvExt, sizeof(nv), &nv);
+}
+
+// 0.7.10: the NVIDIA shader extensions a description needs: its own libraries', and those of the collections and the
+// pipeline it builds on (nvext.cpp - without the switch the driver builds such shaders wrong, with no error)
+static NvExt NvOf(const D3D12_STATE_OBJECT_DESC* d, ID3D12StateObject* parent)
+{
+    NvExt e;
+    auto from = [&](ID3D12StateObject* o) { NvExt x; UINT n = sizeof(x); if (o && SUCCEEDED(o->GetPrivateData(GUID_GpNvExt, &n, &x)) && n == sizeof(x)) NvExtMerge(e, x); };
+    from(parent);
+    for (UINT i = 0; d && i < d->NumSubobjects; ++i)
+    {
+        const D3D12_STATE_SUBOBJECT& so = d->pSubobjects[i];
+        if (so.Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY)
+        { const D3D12_SHADER_BYTECODE& c = ((const D3D12_DXIL_LIBRARY_DESC*)so.pDesc)->DXILLibrary; NvExtAdd(e, c.pShaderBytecode, c.BytecodeLength); }
+        else if (so.Type == D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION) from(((const D3D12_EXISTING_COLLECTION_DESC*)so.pDesc)->pExistingCollection);
+    }
+    return e;
+}
 
 // 0.7.4 diagnostics: a state object's description as one line (what each subobject holds)
 static void Describe(const D3D12_STATE_OBJECT_DESC* d, std::string& out)
@@ -585,17 +611,29 @@ static bool PreloadOne(const std::string& key, const std::string& kh)
     Built b;
     ID3D12StateObject* o = NULL;
     HRESULT hr = E_FAIL;
+    NvExt nv;
     if (BuildDesc(key, b))
     {
-        if (b.parent.empty()) { PsoBgBuildBegin(); hr = s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); }
+        if (b.parent.empty())
+        {
+            nv = NvOf(&b.desc, NULL);
+            NvExtScope ext(s_dev, nv);
+            if (ext.ok) { PsoBgBuildBegin(); hr = s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); }
+        }
         else if (s_oATSO)
         {
             ID3D12StateObject* parent = WaitReady(b.parent);
-            if (parent) { PsoBgBuildBegin(); hr = s_oATSO(s_dev, &b.desc, parent, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); parent->Release(); }
+            if (parent)
+            {
+                nv = NvOf(&b.desc, parent);
+                NvExtScope ext(s_dev, nv);
+                if (ext.ok) { PsoBgBuildBegin(); hr = s_oATSO(s_dev, &b.desc, parent, IID_PPV_ARGS(&o)); PsoBgBuildEnd(); }
+                parent->Release();
+            }
         }
     }
     if (FAILED(hr)) o = NULL;
-    Tag(o, kh);
+    Tag(o, kh, nv);
     AcquireSRWLockExclusive(&s_lock);
     Held& h = s_held[kh];
     h.obj = o; h.state = o ? ST_READY : ST_FAILED;
@@ -649,14 +687,20 @@ static void RepairOne(const std::string& key, UINT64 only)
         InterlockedIncrement(&s_repProbes);
         Built b;
         ID3D12StateObject* o = NULL;
+        NvExt nv;
         if (!BuildDesc(nk, b)) { o = NULL; InterlockedIncrement(&s_repDescFail); }
         else
         {
-            PsoBgBuildBegin();
-            if (FAILED(s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)))) o = NULL;
-            PsoBgBuildEnd();
+            nv = NvOf(&b.desc, NULL);
+            NvExtScope ext(s_dev, nv);
+            if (ext.ok)
+            {
+                PsoBgBuildBegin();
+                if (FAILED(s_oCSO(s_dev, &b.desc, IID_PPV_ARGS(&o)))) o = NULL;
+                PsoBgBuildEnd();
+            }
         }
-        Tag(o, kh);
+        Tag(o, kh, nv);
         AcquireSRWLockExclusive(&s_lock);
         if (o) { Held& h = s_held[kh]; h.obj = o; h.state = ST_READY; s_repairedKh.insert(kh); s_fix[pair] = y; LearnGlobal(y); }
         else if (fresh) s_held.erase(kh);   // a root signature that didn't fit: leave no trace
@@ -1034,6 +1078,7 @@ static void WaitLoaded() { if (s_loaded) WaitForSingleObject(s_loaded, INFINITE)
 void RtPsoInit(const char* ini, const char* dir, PFN_Log log)
 {
     s_log = log;
+    NvExtInit(log);
     s_on = GetPrivateProfileIntA("Shaders", "RayTracing", 1, ini) ? 1 : 0;
     s_threads = GetPrivateProfileIntA("Shaders", "RayTracingThreads", 0, ini);
     s_repair = GetPrivateProfileIntA("Shaders", "RayTracingRepair", 1, ini) ? 1 : 0;
@@ -1195,7 +1240,7 @@ HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12Sta
                  o ? " - made" : SUCCEEDED(hr) ? " - succeeded with no state object" : " - failed (passed through unchanged; more are only counted)", what.c_str());
         }
     }
-    Tag(o, kh);
+    if (o) Tag(o, kh, NvOf(desc, parent));
     AcquireSRWLockExclusive(&s_lock);
     Held& h = s_held[kh];
     h.obj = o; h.state = o ? ST_READY : ST_FAILED;
