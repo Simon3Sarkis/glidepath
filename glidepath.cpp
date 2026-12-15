@@ -1934,9 +1934,11 @@ static PsoAcc g_pso;
 // which thread, and for stream calls the stream's size (a compute pipeline's is a few dozen bytes, a graphics one's
 // several hundred). Wukong's worst gameplay hitch was one CreatePipelineState on the RHI thread, stuck ~230 ms in
 // the driver's shader cache while a worker compiled a ray tracing pipeline.
+const char* PsoTakeAheadNote();   // pso.cpp, 0.8.1: " | build-ahead: ..." for a compute pipeline, or ""
 static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
 {
     double ms = Ms(Now() - t0);
+    const char* note = PsoTakeAheadNote();   // taken every call, so a fast one leaves nothing behind for the next
     if (g_cfg.logging < 2) return;
     // 0.8.0: a thread at normal priority or above may be one a frame waits for: its builds get a line from 10 ms and are
     // counted apart. Wukong's compile screen (56,000 builds on background threads) used up all 2000 lines before play.
@@ -1948,8 +1950,8 @@ static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
     { WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof(name), NULL, NULL); LocalFree(w); }
     // 0.7.2: "ended at" is the hitch log's clock (HITCH .. at N ms), so slow builds line up with hitches
     double at = Ms(Now() - g_qpc0);
-    if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes | ended at %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes, at);
-    else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | ended at %.1f ms", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, at);
+    if (streamBytes) Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | stream %zu bytes | ended at %.1f ms%s", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, streamBytes, at, note);
+    else Log("PIPELINE: %s kept %s (thread %lu) waiting %.1f ms - no stand-in | ended at %.1f ms%s", call, name[0] ? name : "a thread", GetCurrentThreadId(), ms, at, note);
 }
 
 // GLIDEPATH 0.7.2: every pipeline build of 2 ms or more (start, end, thread, background or not) in a ring, and the

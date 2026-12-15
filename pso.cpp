@@ -512,6 +512,7 @@ static thread_local std::string* t_capture = NULL;
 static thread_local const std::vector<ShaderRef>* t_gameShaders = NULL;
 static thread_local int t_fromGame = 0;
 static thread_local bool t_wentToDriver = false;
+static thread_local const char* t_aheadNote = "";   // 0.8.1: why the compute build-ahead didn't have it (PIPELINE line)
 static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, const char** why)
 {
     // pass 1: the stream's size
@@ -4914,6 +4915,7 @@ PFN_CPS PsoOrigCPS() { return s_oCPS; }
 // [Diagnostics] CacheKeyLog real-call test: did the last PsoCreateStream on this thread hand the game's own call to the
 // driver (not served from the hold or a stand-in)? Cleared by reading.
 bool PsoTakeWentToDriver() { bool v = t_wentToDriver; t_wentToDriver = false; return v; }
+const char* PsoTakeAheadNote() { const char* v = t_aheadNote; t_aheadNote = ""; return v ? v : ""; }   // 0.8.1
 ID3D12RootSignature* PsoRootSigObject(UINT64 h) { return RootSigFor(h); }
 PFN_CRS PsoOrigCRS() { return s_oCRS; }
 ID3D12Device* PsoMainDevice() { return s_dev; }
@@ -5282,6 +5284,9 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         InterlockedIncrement(&s_gameCompiling);
         if (!lowPrio) InterlockedIncrement(&s_gameCompilingFg); else InterlockedIncrement(&s_gameBgCompiles);
         t_wentToDriver = true;   // [Diagnostics] CacheKeyLog real-call test
+        // 0.8.1: a compute pipeline the game compiles itself: why the build-ahead didn't have it, for the PIPELINE line.
+        // Witchfire run 2 (2026-12-14): one compute pipeline held the RHI thread 21 ms in play and nothing said why.
+        t_aheadNote = AheadComputeNote(key);
         LARGE_INTEGER g0 = {}, g1;
         if (gfxAhead) QueryPerformanceCounter(&g0);
         hr = orig(d, desc, riid, pp);

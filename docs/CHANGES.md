@@ -7,6 +7,10 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- The log line for a pipeline a game thread had to wait for now says, for a compute pipeline, why it wasn't built
+  ahead: shader not found in memory yet, queued but not built yet, built with another layout, or no layout known
+  (Witchfire run 2: one compute pipeline held the RHI thread 21 ms in play and nothing said why). Offline test
+  `shapetest` with Witchfire's settings: the reasons show; with time to build ahead nothing waits. Log only.
 - `[Advanced] CacheCores` is never switched on for the player any more: the Manager's "Tune for my PC", its
   suggestions and the stutter analysis no longer offer it, and every game profile has `CacheCores = 0` (13 had `auto`).
   Windows' Game Bar already keeps games on the V-Cache cores; the setting stays in the Manager for anyone who wants it
