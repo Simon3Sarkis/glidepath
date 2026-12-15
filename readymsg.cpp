@@ -15,6 +15,8 @@
 //  covers it; borderless and windowed ones don't.
 //
 //  Off by default. 1 = on, 2 = also while another program is in front (tests).
+//  0.8.1: with [Shaders] PreloadMessageGame = 1 also while the game compiles its own pipelines (its menu precompile,
+//  Witchfire): "Preparing shaders..." without a percentage, since how many are left isn't known.
 // ============================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -131,13 +133,15 @@ static void Run()
         bool want = !IsIconic(game) && (s_mode == 2 || GpGameHasFocus()) && GetWindowRect(game, &r) && r.bottom > r.top;
         if (want)
         {
-            int pct = st == 2 ? 100 : (int)(share * 100.0);
+            int pct = st == 2 ? 100 : share < 0 ? -1 : (int)(share * 100.0);   // -1: how much is left isn't known (0.8.1)
             if (st != 2 && pct > 99) pct = 99;
             if (pct != lastPct || st != lastState || memcmp(&r, &last, sizeof(r)))
             {
                 char t[64];
                 if (st == 2 && lastState != 2) RLOG("READY MESSAGE: \"Ready to play\" %.0f s after the shader work began", secs);
-                if (st == 2) strcpy_s(t, "Ready to play"); else _snprintf_s(t, sizeof(t), _TRUNCATE, "Preparing shaders %d%%", pct);
+                if (st == 2) strcpy_s(t, "Ready to play");
+                else if (pct < 0) strcpy_s(t, "Preparing shaders...");
+                else _snprintf_s(t, sizeof(t), _TRUNCATE, "Preparing shaders %d%%", pct);
                 if (!Paint(w, t, st == 2 ? 1.0 : share, r)) { RLOG("READY MESSAGE: couldn't be drawn (error %lu)", GetLastError()); break; }
                 lastPct = pct; lastState = st; last = r;
             }

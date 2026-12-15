@@ -168,8 +168,7 @@ public static class OptimizerService
                 if (int.TryParse(Get(ini, "Shaders", key), out int n) && n > third)
                     Want("Shaders", key, "0", $"{hw.LogicalProcessors} CPU threads: automatic leaves the game enough of them for {label}");
         }
-        if (hw.IsDualCcdX3D && Get(ini, "Advanced", "CacheCores") == "0")
-            Want("Advanced", "CacheCores", "auto", $"{hw.CpuName.Replace(" Processor", "")} has two dies: games run fastest on the one with the extra cache");
+        // CacheCores: never switched on here (user, 2026-12-14) - only by hand.
         if (Get(ini, "Shaders", "Async") == "1" && int.TryParse(Get(ini, "Shaders", "AsyncMaxQueue"), out int aq) && aq > 256)
             Want("Shaders", "AsyncMaxQueue", "256", "keeps loading bursts compiling normally instead of building a multi-second stand-in backlog");
 

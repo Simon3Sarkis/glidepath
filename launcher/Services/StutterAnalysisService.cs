@@ -261,15 +261,7 @@ public static class StutterAnalysisService
                 game.VerdictText = "Mostly in the game's own code. In Unreal Engine games part of it is level streaming and memory clean-up, which the Streaming and memory clean-up settings can spread over more frames.";
             }
         }
-        if (hw.IsDualCcdX3D && Get(ini, "Advanced", "CacheCores") == "0")
-        {
-            game.Changes.Add(new("Advanced", "CacheCores", "auto", "runs the game on the die with the extra cache, where game code runs fastest"));
-            if (game.Verdict == FixVerdict.CannotFix)
-            {
-                game.Verdict = FixVerdict.MayHelp;
-                game.VerdictText = "This is in the game's own code, so it can't be removed from outside. One thing can make that code run faster on this PC: keeping the game on the processor die with the extra cache.";
-            }
-        }
+        // CacheCores is no longer suggested (user, 2026-12-14): Windows' Game Bar already does it; only by hand.
 
         if (log.Causes.Count > 0)
             r.Groups.AddRange(CauseGroups(log, ini, isUe, shaders, memory, driver, loading, afterLoad, game));   // 0.7.7: Diagnose named each one

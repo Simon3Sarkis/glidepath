@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing."
+  "notes": "Installs as version.dll."
 }

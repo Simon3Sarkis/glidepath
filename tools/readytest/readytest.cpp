@@ -40,6 +40,8 @@ int main()
     Shot(w, "busy.bmp");
     focus = 0; Wait(600); Check("hidden while another program is in front", !IsWindowVisible(w));
     focus = 1; sh = 0.999; Wait(600); Check("back again", IsWindowVisible(w) != 0);
+    sh = -1; Wait(600); Check("game compiling, amount unknown (0.8.1): still shown", IsWindowVisible(w) != 0); Shot(w, "unknown.bmp");
+    sh = 0.5; Wait(600); Check("and back to a percentage", IsWindowVisible(w) != 0);
     SetWindowPos(game, 0, 200, 120, 1200, 700, SWP_NOACTIVATE | SWP_NOZORDER); Wait(600); GetWindowRect(w, &r); GetWindowRect(game, &g);
     Check("follows the game's window", abs((r.left + r.right) - (g.left + g.right)) <= 2);
     DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS); for (int i = 0; i < 40; ++i) { sh = i / 40.0; Wait(60); } Wait(300);

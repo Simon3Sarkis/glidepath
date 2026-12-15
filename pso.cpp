@@ -262,6 +262,7 @@ static volatile LONG   s_gameCompiling = 0;        // game threads currently ins
 static volatile LONG   s_gameCompilingFg = 0;      // 0.7.7: those of them at normal priority or above (a frame may wait on them)
 static volatile LONG   s_gameBgCompiles = 0;       // 0.8.0: pipelines the game compiled on low-priority threads so far (its compile screen)
 static int             s_aheadDuring = 0;          // 0.8.0: [Shaders] AheadDuringCompile
+static int             s_msgGame = 0;              // 0.8.1: [Shaders] PreloadMessageGame
 static int             s_aheadDuringThreads = 0;   //         build threads for it ([Shaders] AheadThreads; 0 = as before)
 // 0.8.0: what the build-ahead stands back for. Before, any pipeline the game was compiling; with AheadDuringCompile
 // only one on a thread a frame may wait for. Wukong's first launch compiles 56,000 pipelines on low-priority threads
@@ -3026,32 +3027,46 @@ static void AheadFound(const ScoutHit& h)
 // GLIDEPATH 0.8.0: for readymsg.cpp, with [Shaders] AheadDuringCompile = 1: the preload of recorded pipelines, the
 // compute build-ahead and the game's own compile screen as one piece of work. 0 nothing yet, 1 busy, 2 done, 3 stopped.
 // Without the option it is PsoPreloadProgress, as before. Called from the message's thread only.
+// GLIDEPATH 0.8.1: [Shaders] PreloadMessageGame = 1 - also busy while the game compiles 40 or more pipelines a second
+// itself, on any thread (stand-ins included). Witchfire (UE 4.27, cold run 2026-12-14) compiled ~300 a second of its
+// shipped pipeline cache on its high-priority task threads for 70 s in the main menu, which the 0.8.0 count (low-
+// priority threads only, and only with AheadDuringCompile) didn't see. How many it has left can't be known: *share is
+// then -1 and the message shows no percentage.
 int PsoPreloadProgress(double* share, double* secs);
 int PsoReadyProgress(double* share, double* secs)
 {
     int st = PsoPreloadProgress(share, secs);
-    if (!s_aheadDuring || !s_ahead || !s_freq) return st;
-    static LONGLONG first, quiet, rateAt; static LONG rateBg; static bool screen;
+    const bool aheadOn = s_aheadDuring && s_ahead;
+    if ((!aheadOn && !s_msgGame) || !s_freq) return st;
+    static LONGLONG first, quiet, rateAt; static LONG rateBg, rateAll; static bool screen, gameBusy, said;
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
-    AcquireSRWLockShared(&s_abLock);
-    double left = (double)(s_guessQueue.size() + s_abQueue.size());
-    ReleaseSRWLockShared(&s_abLock);
-    left += s_aheadActive > 0 ? s_aheadActive : 0;
-    double done = (double)s_guessBuilt + s_guessFailed + s_guessHad + s_aheadBuilt + s_aheadHad + s_aheadFailed;
-    if (!rateAt) { rateAt = now.QuadPart; rateBg = s_gameBgCompiles; }
+    double left = 0, done = 0;
+    if (aheadOn)
+    {
+        AcquireSRWLockShared(&s_abLock);
+        left = (double)(s_guessQueue.size() + s_abQueue.size());
+        ReleaseSRWLockShared(&s_abLock);
+        left += s_aheadActive > 0 ? s_aheadActive : 0;
+        done = (double)s_guessBuilt + s_guessFailed + s_guessHad + s_aheadBuilt + s_aheadHad + s_aheadFailed;
+    }
+    const LONG all = s_compiled + s_aMade;                 // the game's own: compiled by the driver, or given a stand-in
+    if (!rateAt) { rateAt = now.QuadPart; rateBg = s_gameBgCompiles; rateAll = all; }
     else if (Secs(now.QuadPart - rateAt) >= 0.5)
     {   // the game's compile screen: 40 or more of its own background compiles per second
+        const double dt = Secs(now.QuadPart - rateAt);
         LONG bg = s_gameBgCompiles;
-        screen = (bg - rateBg) / Secs(now.QuadPart - rateAt) >= 40.0;
-        rateAt = now.QuadPart; rateBg = bg;
+        screen = aheadOn && (bg - rateBg) / dt >= 40.0;
+        gameBusy = s_msgGame && (all - rateAll) / dt >= 40.0;
+        if (gameBusy && !said) { said = true; PLOG("SHADERS: the game is compiling %.0f pipelines a second itself - the shader message counts it", (all - rateAll) / dt); }
+        rateAt = now.QuadPart; rateBg = bg; rateAll = all;
     }
-    bool busy = st == 1 || left > 0 || screen;
+    bool busy = st == 1 || left > 0 || screen || gameBusy;
     if (busy)
     {
         if (!first) first = now.QuadPart;
         quiet = 0;
         double pre = st == 1 ? (double)s_preTotal : 0, preDone = st == 1 ? *share * pre : 0;
-        *share = done + left + pre > 0 ? (done + preDone) / (done + left + pre) : 0;
+        *share = gameBusy ? -1.0 : done + left + pre > 0 ? (done + preDone) / (done + left + pre) : 0;
         *secs = Secs(now.QuadPart - first);
         return 1;
     }
@@ -4740,6 +4755,8 @@ static void AheadInit(const char* ini, const char* dir)
         }
     }
     s_aheadDuring = GetPrivateProfileIntA("Shaders", "AheadDuringCompile", 0, ini) == 1 ? 1 : 0;
+    s_msgGame = GetPrivateProfileIntA("Shaders", "PreloadMessageGame", 0, ini) == 1 ? 1 : 0;
+    if (s_msgGame) PLOG("SHADERS: PreloadMessageGame = 1 - the shader message also counts the pipelines the game itself compiles");
     s_aheadDuringThreads = GetPrivateProfileIntA("Shaders", "AheadThreads", 0, ini);
     if (s_aheadDuringThreads < 0 || s_aheadDuringThreads > 16) s_aheadDuringThreads = 0;
     if (s_aheadDuring) PLOG("AHEAD: AheadDuringCompile = 1 - the build-ahead keeps going while the game compiles on background threads%s", s_aheadDuringThreads > 4 ? ", on more threads" : "");

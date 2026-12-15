@@ -7,6 +7,18 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `[Advanced] CacheCores` is never switched on for the player any more: the Manager's "Tune for my PC", its
+  suggestions and the stutter analysis no longer offer it, and every game profile has `CacheCores = 0` (13 had `auto`).
+  Windows' Game Bar already keeps games on the V-Cache cores; the setting stays in the Manager for anyone who wants it
+  by hand. Profiles only change what a new install or "Apply" writes: games already set up keep their own file.
+- `pso.cpp` / `readymsg.cpp`, `[Shaders] PreloadMessageGame = 1` (new, off by default, needs `PreloadMessage = 1`):
+  the shader message also shows while the game compiles 40 or more pipelines a second itself, on any thread, stand-ins
+  included - "Preparing shaders..." without a percentage (how many are left can't be known), then "Ready to play".
+  Witchfire (UE 4.27), cold first launch 2026-12-14: the main menu compiled the game's shipped pipeline cache, about
+  31,000 requests in 70 s, on its high-priority task threads, with frames of 0.1-1.7 s; 0.8.0 only counted a game's
+  compiles on low-priority threads and only with `AheadDuringCompile`. `tools/readytest` has the no-percentage case.
+  Not yet played.
+
 - `profiles/Townfall` (Silent Hill: Townfall, UE 5.6): two engine settings in `[UE.SystemSettings]`, both profiles.
   `r.pso.PrecompileThreadPoolThreadPriority=4`: on a cold first launch (2026-12-14) the drops the player marked when a
   new area streamed in were 16-26 pipeline builds at once on the game's own `PSOPrecompilePool` (24 threads = 75% of a

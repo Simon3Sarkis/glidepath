@@ -100,8 +100,8 @@ public static class AutoTuneService
         if (Get("FrameRate", "MaxFps") == "0")
             Try("Cap just under the refresh rate", "Frames stay inside the monitor's refresh window, which evens out pacing with G-Sync / FreeSync.",
                 ("FrameRate", "AutoCap", "1"));
-        if (hw.IsDualCcdX3D)
-            Try("Keep the game on the V-Cache cores", "Games run fastest on the die with the extra cache.", ("Advanced", "CacheCores", "auto"));
+        // CacheCores is never tuned on (user, 2026-12-14): Windows' Game Bar already places games on the V-Cache cores;
+        // the player turns it on by hand if they want it.
         Try("Finer Windows timer", "Waits in the game end closer to when they should.", ("FrameRate", "TimerResolution", "1"));
         return list;
     }
