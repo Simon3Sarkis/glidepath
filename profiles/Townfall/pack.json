@@ -6,7 +6,7 @@
   "title": "Tested setup",
   "author": "Simon3Sarkis",
   "created": "2026-12-08",
-  "glidepathVersion": "0.7.0",
+  "glidepathVersion": "0.8.0",
   "settings": "Townfall.ini",
   "recipe": null,
   "extras": [],
@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Graphics memory pooling (including screen buffers) and Unreal streaming settings."
+  "notes": "Graphics memory pooling (including screen buffers), Unreal streaming settings, the game's shader-compile threads at the lowest priority and the garbage collection after an area streams out spread over several frames (fewer drops when a new area loads; cold runs 2026-12-14)."
 }

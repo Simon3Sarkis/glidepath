@@ -188,7 +188,7 @@
       ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling (including screen buffers) and Unreal streaming settings.",
+      "notes": "Graphics memory pooling (including screen buffers), Unreal streaming settings, shader-compile threads at the lowest priority and garbage collection spread over frames.",
       "pack": "Townfall"
     },
     {

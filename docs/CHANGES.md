@@ -5,6 +5,23 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
+## Next version
+
+- `profiles/Townfall` (Silent Hill: Townfall, UE 5.6): two engine settings in `[UE.SystemSettings]`, both profiles.
+  `r.pso.PrecompileThreadPoolThreadPriority=4`: on a cold first launch (2026-12-14) the drops the player marked when a
+  new area streamed in were 16-26 pipeline builds at once on the game's own `PSOPrecompilePool` (24 threads = 75% of a
+  32-thread CPU), with the game using 20-30 of 32 processors in those frames against about 8 normally. The pool runs at
+  below-normal priority (default 2, read in `FPSOPrecacheThreadPool::Get` when the pool is first made), the same as
+  the engine's background workers that run render and physics tasks; at 4 (lowest) those tasks go first. Second cold
+  run: frames of 17 ms or more 22 -> 12 a minute, 14 ms or more 55 -> 41; no marked drop held a shader build.
+  `gc.AllowIncrementalReachability=1`: one of the two drops marked in that run was the garbage collection the engine
+  forces right after a level streams out (`FLevelStreamingGCHelper::PrepareStreamedOutLevelForGC`, a ~21 ms frame);
+  1 spreads its reachability pass over several frames (default 0, experimental in the engine). Played once with it
+  on, no crash. Still left: navmesh tiles rebuilt when an area streams in (`FRecastTileGenerator`) and a 0.2-0.27 s
+  freeze about 10 s after a level load (game thread waiting on its tick tasks, cause not known yet).
+  Townfall reads the Engine.ini Glidepath writes (the BLAS budget of 50,000 triangles shows in every run) even though
+  the file is gone after the game exits.
+
 ## 0.8.0
 
 - `glidepath.cpp`, the log: a line logged while the game runs is no longer written to disk by the thread that logs it.
