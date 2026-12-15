@@ -6,7 +6,7 @@
   "title": "Tested setup",
   "author": "Simon3Sarkis",
   "created": "2026-12-08",
-  "glidepathVersion": "0.7.8",
+  "glidepathVersion": "0.8.0",
   "settings": "BlackMythWukong.ini",
   "recipe": null,
   "extras": [
@@ -56,6 +56,6 @@
       "notes": "With the C# fixes."
     }
   ],
-  "notes": "Pools the game's mid-play GPU and system-memory allocations, batches its ray tracing builds, spreads level streaming over more frames and preloads shaders. The game builds its own shaders at startup, so this pack has no shader recipe. A few 17-25 ms frames remain where big areas stream in.",
+  "notes": "Pools the game's mid-play GPU and system-memory allocations, batches its ray tracing builds, spreads level streaming over more frames and preloads shaders. The game builds its own shaders at startup, so this pack has no shader recipe. Still left: small hitches of 14-20 ms about once a second at 100 fps, and a few frames of 20-40 ms when a new area, a cutscene or a menu starts.",
   "exeSize": 728458376
 }

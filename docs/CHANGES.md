@@ -5,7 +5,7 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
-## Next version
+## 0.8.0
 
 - `glidepath.cpp`, the log: a line logged while the game runs is no longer written to disk by the thread that logs it.
   It waits in memory and a writer thread puts it in the file within 50 ms; at exit, when a crash is noted and before

@@ -1,4 +1,4 @@
-// GLIDEPATH 0.7.10: [Fix] SkyRecaptureOnChange - The Medium (UE 4.25): no new picture of the sky while the sky is the same.
+// GLIDEPATH 0.8.0: [Fix] SkyRecaptureOnChange - The Medium (UE 4.25): no new picture of the sky while the sky is the same.
 //
 // The game's sky light takes its light from a picture of the sky: the scene drawn six times into a small cube map, with
 // the render thread waiting for the GPU after every face and again for the two results. The game's atmosphere controller

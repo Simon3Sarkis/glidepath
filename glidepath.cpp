@@ -134,7 +134,7 @@ static char g_safeIni[MAX_PATH] = "";  // safe mode: the copy of glidepath.ini t
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.7.9";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.8.0";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -1227,7 +1227,7 @@ static DWORD WINAPI SplitAffinityThread(LPVOID)
     return 0;
 }
 
-bool CorePinStart(DWORD_PTR mask, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // corepin.cpp (0.7.10)
+bool CorePinStart(DWORD_PTR mask, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // corepin.cpp (0.8.0)
 void CorePinOwnCall(bool on);
 bool GpHookCode(void* target, void* detour, void** orig);
 static DWORD_PTR g_pinMask = 0;         // CacheCores = pin: the mask the process got
@@ -1237,7 +1237,7 @@ static void KeepOnCacheCores(const char* ini)
     GetPrivateProfileStringA("Advanced", "CacheCores", "0", val, sizeof(val), ini);
     bool isSplit = _stricmp(val, "split") == 0;
     bool isAuto  = _stricmp(val, "auto") == 0;
-    bool isPin   = _stricmp(val, "pin") == 0;   // GLIDEPATH 0.7.10: corepin.cpp
+    bool isPin   = _stricmp(val, "pin") == 0;   // GLIDEPATH 0.8.0: corepin.cpp
     bool isOn    = isSplit || isAuto || isPin || _stricmp(val, "1") == 0 || _stricmp(val, "on") == 0 || _stricmp(val, "true") == 0;
     if (!isOn) { Log("CPU: CacheCores = 0 - Windows picks the cores"); return; }
     DWORD len = 0;
@@ -1818,9 +1818,9 @@ void FuncTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(
 void SweepLogInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // sweeplog.cpp (0.7.4)
 void GcPurgeInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // gcpurge.cpp (0.7.5)
 void SkyLightInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skylight.cpp (0.7.9)
-void SkyTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skytimer.cpp (0.7.10)
-void DlssSpareInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // dlssspare.cpp (0.7.10)
-void ReflSpreadInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // reflspread.cpp (0.7.10)
+void SkyTimerInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));    // skytimer.cpp (0.8.0)
+void DlssSpareInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));   // dlssspare.cpp (0.8.0)
+void ReflSpreadInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));  // reflspread.cpp (0.8.0)
 void RtKeepInit(const char* ini, void (*log)(const char*, ...), bool (*hook)(void*, void*, void**));      // rtkeep.cpp (0.7.9)
 extern __declspec(thread) int t_skyCapture;                                                                  // skylight.cpp: this thread reads a sky light capture back
 void SkyLightBuffer(const D3D12_HEAP_PROPERTIES* hp, void* obj);                                          // skylight.cpp
@@ -1931,7 +1931,7 @@ static void PsoSlow(LONGLONG t0, const char* call, SIZE_T streamBytes)
 {
     double ms = Ms(Now() - t0);
     if (g_cfg.logging < 2) return;
-    // 0.7.10: a thread at normal priority or above may be one a frame waits for: its builds get a line from 10 ms and are
+    // 0.8.0: a thread at normal priority or above may be one a frame waits for: its builds get a line from 10 ms and are
     // counted apart. Wukong's compile screen (56,000 builds on background threads) used up all 2000 lines before play.
     bool fg = GetThreadPriority(GetCurrentThread()) >= THREAD_PRIORITY_NORMAL;
     if (ms < (fg ? 10.0 : 30.0)) return;
@@ -2830,7 +2830,7 @@ static bool SubAllocFrom(SubPool& p, UINT n, SubSlot& out, ID3D12Heap*& heap)
     return ok;
 }
 
-// GLIDEPATH 0.7.10: one named texture may take up to a whole DEFAULT block (reflspread.cpp: The Medium's store of reflection
+// GLIDEPATH 0.8.0: one named texture may take up to a whole DEFAULT block (reflspread.cpp: The Medium's store of reflection
 // captures, made again at 89, 133 and 200 MB in play; each committed create waited 3-8 ms for its memory). Set by its caller
 // around the create, on the creating thread. Once there was one, an empty block is kept ready for the next.
 static thread_local bool t_wholeBlock;
@@ -3237,7 +3237,7 @@ static bool RtPoolOn()
     }
     return g_rtPool > 0;
 }
-// GLIDEPATH 0.7.10: SuballocateRenderTargets = 2. A target the game asked for zero-filled (no CREATE_NOT_ZEROED) starts
+// GLIDEPATH 0.8.0: SuballocateRenderTargets = 2. A target the game asked for zero-filled (no CREATE_NOT_ZEROED) starts
 // empty in the pool too: cleared to zero instead of only discarded, which would leave an older picture in it. RE4 makes
 // ~42 such targets each time the player looks through a sniper scope (12 ms of a 25 ms frame, 2026-12-14).
 // The typed format to clear it through; DXGI_FORMAT_UNKNOWN = can't be cleared, so it stays with the game.
@@ -3288,7 +3288,7 @@ static void RtInitQueue(void* object, D3D12_RESOURCE_STATES state, const D3D12_R
 // submission from a queue that can't discard (compute, copy) goes to the mod's own queue
 // and is waited for. First version waited every time: 1,426 waits, 2 ms each, in a
 // 165 s Khazan session (2026-12-01).
-// held: the targets of the batch, kept alive until the graphics card has run it (0.7.10). Until then they were let go
+// held: the targets of the batch, kept alive until the graphics card has run it (0.8.0). Until then they were let go
 // right after the batch was handed in: a game that destroyed one in that moment would have had it cleared after its end.
 struct RtCtx { ID3D12CommandAllocator* alloc; ID3D12GraphicsCommandList* list; UINT64 value; ID3D12Resource** held; LONG nHeld; };
 // The one device whose targets are pooled: the queue, fence, lists and descriptor heaps below are made on it, and a
@@ -3523,7 +3523,7 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
               (hf == D3D12_HEAP_FLAG_NONE || hf == D3D12_HEAP_FLAG_CREATE_NOT_ZEROED);
     if (rt && g_rtPool == 2 && hf == D3D12_HEAP_FLAG_NONE && RtClearFormat(rd, cv) == DXGI_FORMAT_UNKNOWN) rt = false;   // can't be made empty: the game's own way
     if (rt)
-    {   // the first pooled target decides the device (0.7.10)
+    {   // the first pooled target decides the device (0.8.0)
         ID3D12Device* first = (ID3D12Device*)InterlockedCompareExchangePointer((PVOID volatile*)&g_rtDev, d, NULL);
         if (first && first != d) rt = false;
     }
@@ -3535,7 +3535,7 @@ static SubPool* SubEligible(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3
                     hp->Type == D3D12_HEAP_TYPE_DEFAULT && rd->Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS &&
                     rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
     if (freshUav) hf = D3D12_HEAP_FLAG_NONE;
-    // GLIDEPATH 0.7.10: the texture of GpWholeBlockTexture. The engine only reads the parts it has filled, so not zeroed.
+    // GLIDEPATH 0.8.0: the texture of GpWholeBlockTexture. The engine only reads the parts it has filled, so not zeroed.
     const bool whole = t_wholeBlock && hp->Type == D3D12_HEAP_TYPE_DEFAULT && rd->Flags == D3D12_RESOURCE_FLAG_NONE && rd->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     if (t_wholeBlock && !whole) return NULL;
     if (whole) hf = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
@@ -7574,8 +7574,8 @@ static DWORD WINAPI InitThread(LPVOID)
         DeviceIoInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.6.8: [Fix] CacheDeviceNames, [Diagnostics] SlowCalls
         DriverHeapInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.6.8: [Fix] DriverHeaps
         RtNoWaitInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.6: [Shaders] RayTracingNoWait
-        DlssSpareInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.10: [Fix] DlssSpares - early: it only waits for NVIDIA's library to load
-        if (g_pinMask) CorePinStart(g_pinMask, Log, GpHookCode);   // GLIDEPATH 0.7.10: [Advanced] CacheCores = pin
+        DlssSpareInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.8.0: [Fix] DlssSpares - early: it only waits for NVIDIA's library to load
+        if (g_pinMask) CorePinStart(g_pinMask, Log, GpHookCode);   // GLIDEPATH 0.8.0: [Advanced] CacheCores = pin
         {   // GLIDEPATH 0.7.7: [Diagnostics] ShaderCacheLog (Windows' shader cache, D3DSCache.dll)
             char sd[MAX_PATH]; strncpy_s(sd, sizeof(sd), g_files.iniPath, _TRUNCATE);
             char* sl = strrchr(sd, '\\'); if (sl) sl[1] = 0;
@@ -7648,8 +7648,8 @@ static DWORD WINAPI InitThread(LPVOID)
         FuncTimerInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.2: [Diagnostics] TimeFunctions
         SweepLogInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.4: [Diagnostics] SweepLog
         SkyLightInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.9: [Fix] SkyLightNoWait
-        SkyTimerInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.7.10: [Fix] SkyRecaptureOnChange
-        ReflSpreadInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.7.10: [Fix] ReflectionUploadsPerFrame
+        SkyTimerInit(g_files.iniPath, Log, GpHookCode);    // GLIDEPATH 0.8.0: [Fix] SkyRecaptureOnChange
+        ReflSpreadInit(g_files.iniPath, Log, GpHookCode);  // GLIDEPATH 0.8.0: [Fix] ReflectionUploadsPerFrame
         RtKeepInit(g_files.iniPath, Log, GpHookCode);      // GLIDEPATH 0.7.9: [Shaders] RayTracingKeepPipeline
         WidgetLogInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.7.5: [Diagnostics] WidgetLog
         GcPurgeInit(g_files.iniPath, Log, GpHookCode);     // GLIDEPATH 0.7.5: [Fix] GcIncrementalPurge (0.7.8: after the widgets, it asks them if they need it)

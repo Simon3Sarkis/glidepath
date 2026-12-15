@@ -904,7 +904,7 @@ static DWORD WINAPI AheadThread(LPVOID)
 // Launched as background tasks instead, they still build at full speed on the background workers, but
 // the foreground workers stay free and every worker takes the frame's work first. With
 // RayTracingNoWait = 1 the game draws on meanwhile; the new effects show up when their builds finish.
-// GLIDEPATH 0.7.10: the same for engines that build them as task-graph tasks (Unreal Engine 5.0: Black Myth: Wukong, cold run 2026-12-14: both foreground workers
+// GLIDEPATH 0.8.0: the same for engines that build them as task-graph tasks (Unreal Engine 5.0: Black Myth: Wukong, cold run 2026-12-14: both foreground workers
 // and every background one inside the driver's ray tracing compiler for 30-80 ms, the render thread waiting for a
 // worker, 34 and 46 ms frames). That engine has the D3D12 names only inside its error-check texts, and each collection
 // build is a task-graph task of a type of its own. The task's setup (TGraphTask<FShaderCompileTask>::Setup, one

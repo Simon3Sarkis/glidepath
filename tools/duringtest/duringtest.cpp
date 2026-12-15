@@ -1,6 +1,6 @@
 // ============================================================================
 //  duringtest - does the compute build-ahead get done during a game's own
-//  shader compile screen? ([Shaders] AheadDuringCompile, 0.7.10)
+//  shader compile screen? ([Shaders] AheadDuringCompile, 0.8.0)
 // ----------------------------------------------------------------------------
 //  A small "game" like Black Myth: Wukong's first launch (2026-12-14): it makes
 //  a few compute pipelines (Glidepath learns their layout), then compiles

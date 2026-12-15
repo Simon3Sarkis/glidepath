@@ -260,10 +260,10 @@ void PsoDeviceCreateEnd()
 }
 static volatile LONG   s_gameCompiling = 0;        // game threads currently inside synchronous driver PSO compile
 static volatile LONG   s_gameCompilingFg = 0;      // 0.7.7: those of them at normal priority or above (a frame may wait on them)
-static volatile LONG   s_gameBgCompiles = 0;       // 0.7.10: pipelines the game compiled on low-priority threads so far (its compile screen)
-static int             s_aheadDuring = 0;          // 0.7.10: [Shaders] AheadDuringCompile
+static volatile LONG   s_gameBgCompiles = 0;       // 0.8.0: pipelines the game compiled on low-priority threads so far (its compile screen)
+static int             s_aheadDuring = 0;          // 0.8.0: [Shaders] AheadDuringCompile
 static int             s_aheadDuringThreads = 0;   //         build threads for it ([Shaders] AheadThreads; 0 = as before)
-// 0.7.10: what the build-ahead stands back for. Before, any pipeline the game was compiling; with AheadDuringCompile
+// 0.8.0: what the build-ahead stands back for. Before, any pipeline the game was compiling; with AheadDuringCompile
 // only one on a thread a frame may wait for. Wukong's first launch compiles 56,000 pipelines on low-priority threads
 // for 3 minutes: the build-ahead of its compute shaders stood still for all of it (3,000 of 10,457 done at 176 s),
 // was still busy 30 s into play, and the game compiled the missing ones on its drawing thread (26-30 ms each).
@@ -554,7 +554,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
     names.reserve(64);
     shaderCopies.reserve(8);
     size_t off = 0;
-    NvExt nv;   // 0.7.10: NVIDIA's shader extensions (nvext.cpp)
+    NvExt nv;   // 0.8.0: NVIDIA's shader extensions (nvext.cpp)
     for (size_t q = 0; q + 8 <= key.size(); )
     {
         UINT type = *(const UINT*)&key[q]; UINT32 len = *(const UINT32*)&key[q + 4];
@@ -1147,7 +1147,7 @@ struct AsyncPso final : ID3D12PipelineState
     HANDLE done = CreateEventA(NULL, TRUE, FALSE, NULL);
     std::string key;
     LONGLONG made = 0;
-    NvExt nv;                                    // 0.7.10: NVIDIA's shader extensions, if its shaders use them
+    NvExt nv;                                    // 0.8.0: NVIDIA's shader extensions, if its shaders use them
     // the stream, copied with everything it points at (the game's may be gone)
     std::vector<UINT64> stream; size_t size = 0;
     std::deque<std::vector<BYTE>> blobs;
@@ -1305,7 +1305,7 @@ struct AsyncPso final : ID3D12PipelineState
 };
 
 static bool IsProxy(const void* p) { return p && s_proxyVt && *(void* const*)p == s_proxyVt; }
-// GLIDEPATH 0.7.10: how many stand-ins are still being built (skytimer.cpp asks: what waits for one isn't drawn)
+// GLIDEPATH 0.8.0: how many stand-ins are still being built (skytimer.cpp asks: what waits for one isn't drawn)
 int PsoStandInsBuilding()
 {
     AcquireSRWLockShared(&s_lock);
@@ -1757,7 +1757,7 @@ static DWORD WINAPI AsyncWorker(LPVOID param)
         ID3D12PipelineState* real = NULL;
         HRESULT hr;
         {
-            // 0.7.10: checked before the stand-in was made - that the register is known. Whether the driver takes the
+            // 0.8.0: checked before the stand-in was made - that the register is known. Whether the driver takes the
             // switch on this thread is only known here: if it doesn't, nothing is built. Built without it, the shader would
             // be compiled wrong with no error (the GPU hang in Wukong); what it draws stays hidden instead, and the next
             // such pipeline is left to the game's thread (NvExtKnown).
@@ -1899,7 +1899,7 @@ typedef void (STDMETHODCALLTYPE* PFN_Mesh)(CL*, UINT, UINT, UINT);
 typedef void (STDMETHODCALLTYPE* PFN_Dispatch)(CL*, UINT, UINT, UINT);
 typedef HRESULT (STDMETHODCALLTYPE* PFN_CCL)(ID3D12Device*, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**);
 static const int MAX_CL_HOOKS = 8;
-// MinHook code-hook slots per command-list method (up to 8 different target functions per method; 4 until 0.7.10).
+// MinHook code-hook slots per command-list method (up to 8 different target functions per method; 4 until 0.8.0).
 // Code-hooking the underlying D3D12Core entry points ensures even wrapper mods / saved function pointers /
 // CreateCommandList1 lists cannot bypass stand-in unwrapping.
 static void*          s_tClose[MAX_CL_HOOKS];     static PFN_Close      o_mClose[MAX_CL_HOOKS];     static int s_nClose;
@@ -2417,7 +2417,7 @@ struct PendingGuess { std::string dg; std::vector<BYTE> code; UINT64 shape = 0; 
 // templates with their hit counts; the most-seen one is used once it has two hits and no other
 // has more than a quarter of that (plugin shaders with their own root signatures land in
 // Unreal's shapes now and then - 17 of 24,804 in Wukong).
-// GLIDEPATH 0.7.10: it kept four templates and compared the best with all the others together.
+// GLIDEPATH 0.8.0: it kept four templates and compared the best with all the others together.
 // Wukong's upscaler makes its pipelines first, each with a root signature of its own: six of
 // them in one shape and seven in another filled the four places before the engine's own layout
 // came (200 pipelines of it), so those two shapes never got a layout and 789 of the file's
@@ -3023,7 +3023,7 @@ static void AheadFound(const ScoutHit& h)
     WakeAllConditionVariable(&s_abCv);
 }
 
-// GLIDEPATH 0.7.10: for readymsg.cpp, with [Shaders] AheadDuringCompile = 1: the preload of recorded pipelines, the
+// GLIDEPATH 0.8.0: for readymsg.cpp, with [Shaders] AheadDuringCompile = 1: the preload of recorded pipelines, the
 // compute build-ahead and the game's own compile screen as one piece of work. 0 nothing yet, 1 busy, 2 done, 3 stopped.
 // Without the option it is PsoPreloadProgress, as before. Called from the message's thread only.
 int PsoPreloadProgress(double* share, double* secs);
@@ -4434,7 +4434,7 @@ static void AheadStartLive()
     { LARGE_INTEGER n; QueryPerformanceCounter(&n); s_aheadT0 = n.QuadPart; }
     ReleaseSRWLockExclusive(&s_aheadLock);
     int buildThreads = AutoThreads(4, 2, 4);   // guesses are capped at 4 concurrent workers
-    if (s_aheadDuring && s_aheadDuringThreads > buildThreads) buildThreads = s_aheadDuringThreads;   // 0.7.10: more of them during the game's compile screen
+    if (s_aheadDuring && s_aheadDuringThreads > buildThreads) buildThreads = s_aheadDuringThreads;   // 0.8.0: more of them during the game's compile screen
     else s_aheadDuringThreads = 0;
     int scanThreads = s_aheadScanThreads > 0 ? s_aheadScanThreads : AutoThreads(4, 4, 4);
     if (scanThreads > 4) scanThreads = 4;
@@ -5212,7 +5212,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         a = new AsyncPso();
         a->bg = bgStand;
         for (auto& s : shaders) NvExtAdd(a->nv, s.p, s.n);
-        // 0.7.10: the game switched NVIDIA's extensions on for this thread only, so the worker has to do it again. Where
+        // 0.8.0: the game switched NVIDIA's extensions on for this thread only, so the worker has to do it again. Where
         // that isn't possible the pipeline is made here, the normal way.
         if (CopyStream(desc, a, bgStand) && NvExtKnown(a->nv))
         {

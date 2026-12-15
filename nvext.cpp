@@ -1,5 +1,5 @@
 // ============================================================================
-//  nvext.cpp - GLIDEPATH 0.7.10: NVIDIA's shader extensions in pipelines
+//  nvext.cpp - GLIDEPATH 0.8.0: NVIDIA's shader extensions in pipelines
 //  Glidepath builds itself
 // ----------------------------------------------------------------------------
 //  A shader that uses NVIDIA's HLSL extensions (shader execution reordering,

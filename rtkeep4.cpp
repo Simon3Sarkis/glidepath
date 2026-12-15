@@ -1,5 +1,5 @@
 // ============================================================================
-//  rtkeep4.cpp - GLIDEPATH 0.7.10: [Shaders] RayTracingKeepPipeline, Unreal Engine 4
+//  rtkeep4.cpp - GLIDEPATH 0.8.0: [Shaders] RayTracingKeepPipeline, Unreal Engine 4
 // ----------------------------------------------------------------------------
 //  The Medium (Unreal Engine 4.25 Plus), 2026-12-13, run 3, mark 4: a 44 ms
 //  frame that waited for one new material's ray tracing shader, although the

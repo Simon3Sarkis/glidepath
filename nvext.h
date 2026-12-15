@@ -1,4 +1,4 @@
-// GLIDEPATH 0.7.10: NVIDIA's shader extensions in pipelines Glidepath builds itself (nvext.cpp)
+// GLIDEPATH 0.8.0: NVIDIA's shader extensions in pipelines Glidepath builds itself (nvext.cpp)
 #pragma once
 #include <windows.h>
 #include <d3d12.h>

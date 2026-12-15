@@ -1,4 +1,4 @@
-// GLIDEPATH 0.7.10: [Advanced] CacheCores = pin - the game stays on the big-cache half of the processor, and its busy
+// GLIDEPATH 0.8.0: [Advanced] CacheCores = pin - the game stays on the big-cache half of the processor, and its busy
 // threads each get a processor of their own there.
 //
 // CacheCores = 1 / auto gives the process a processor mask and leaves the rest to Windows. On 2026-12-14 that turned out

@@ -1,4 +1,4 @@
-// GLIDEPATH 0.7.10: [Fix] DlssSpares - DLSS instances for small extra views are made ahead, not when the view first appears.
+// GLIDEPATH 0.8.0: [Fix] DlssSpares - DLSS instances for small extra views are made ahead, not when the view first appears.
 //
 // Resident Evil 4 with the RE4RS upscaler mod (2026-12-14): the picture in a sniper scope is a 1024x1024 view of its own.
 // The mod makes a DLSS instance for it the first time the player looks through the scope and one more on leaving it:

@@ -6,7 +6,7 @@
   "title": "Tested setup",
   "author": "Simon3Sarkis",
   "created": "2026-12-08",
-  "glidepathVersion": "0.7.0",
+  "glidepathVersion": "0.8.0",
   "settings": "ControlResonant.ini",
   "recipe": null,
   "extras": [],

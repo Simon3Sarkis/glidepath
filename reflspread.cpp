@@ -1,5 +1,5 @@
 // ============================================================================
-//  reflspread.cpp - GLIDEPATH 0.7.10: [Fix] ReflectionUploadsPerFrame
+//  reflspread.cpp - GLIDEPATH 0.8.0: [Fix] ReflectionUploadsPerFrame
 // ----------------------------------------------------------------------------
 //  The Medium (Unreal Engine 4.25 Plus), 2026-12-13, run 3, marks 1 and 3:
 //  22-25 ms frames (10 ms is normal there) while a new area loads. In each one

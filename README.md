@@ -8,35 +8,29 @@ This is a separate fork, not Ishimura Patch and not an official version of it.
 Glidepath reduces **stutter in DirectX 12 PC games**. It comes with a Windows app that finds your
 games and sets everything up.
 
-- **Traversal stutter**: hitches while you move through the world, when a game asks for a lot of
-  new graphics memory at once.
-- **Shader stutter**: hitches the first time something new appears, while a shader is built.
-
 **[Download the latest version](https://github.com/Simon3Sarkis/glidepath/releases/latest)** ·
+[What's new](https://github.com/Simon3Sarkis/glidepath/releases) ·
 [Supported games](docs/SUPPORTED_GAMES.md) · [Install](#install) · [Guides](#guides)
+
+It works on the two kinds of stutter most games have:
+
+- **Shader stutter**: a hitch the first time something new appears, while its shader is built.
+- **Traversal stutter**: hitches while you move through the world, when the game asks for a lot of
+  new graphics memory at once.
 
 ## Supported games
 
-**15 games** have their own tested setup:
+**16 games** have their own tested setup.
 
-| ✅ Smooth | 🟡 Better, some hitches left |
-|---|---|
-| RESIDENT EVIL 4 (Remake) | Silent Hill: Townfall |
-| FINAL FANTASY VII REBIRTH | CONTROL Resonant |
-| Stellar Blade | |
-| High on Life | |
-| WILD HEARTS | |
-| S.T.A.L.K.E.R. 2: Heart of Chornobyl | |
-| The First Berserker: Khazan | |
-| Cronos: The New Dawn | |
-| Black Myth: Wukong | |
-| Alan Wake 2 | |
-| Lies of P | |
-| STAR WARS Galactic Racer | |
-| Senua's Saga: Hellblade II | |
+**✅ Smooth (14):** RESIDENT EVIL 4 (Remake) · FINAL FANTASY VII REBIRTH · Stellar Blade ·
+High on Life · WILD HEARTS · S.T.A.L.K.E.R. 2: Heart of Chornobyl · The First Berserker: Khazan ·
+Cronos: The New Dawn · Alan Wake 2 · Lies of P · The Medium · CONTROL Resonant ·
+STAR WARS Galactic Racer · Senua's Saga: Hellblade II
 
-➡️ **[See the test notes for each game](docs/SUPPORTED_GAMES.md)**: how it was tested, what still
-hitches, and what to know before you play.
+**🟡 Better, some stutters left (2):** Black Myth: Wukong · Silent Hill: Townfall
+
+➡️ **[Test notes for each game](docs/SUPPORTED_GAMES.md)**: how it was tested, what still stutters,
+and what to know before you play.
 
 Other DirectX 12 games get a general setup. DirectX 11 games get the frame rate tools only, not the
 stutter fixes.
@@ -53,8 +47,7 @@ Each game starts with its **Essentials (recommended)** setup. Later versions ins
 inside the app.
 
 **To remove it**, open the game's **⋯** menu and click **Uninstall Glidepath**. Only Glidepath's own
-files are removed. The shaders it remembered are kept for next time; **Clear everything** in the same
-menu deletes those too.
+files are removed. **Clear everything** in the same menu also deletes the shaders it remembered.
 
 <details>
 <summary>Install without the Manager</summary>
@@ -66,8 +59,9 @@ menu deletes those too.
 
 </details>
 
-> Glidepath doesn't change the game's program or data files. It loads next to the game as a DLL, and
-> some Unreal Engine setups add lines to the game's `Engine.ini`, which uninstalling takes out again.
+> Glidepath doesn't change the game's program or data files. It loads next to the game as a DLL. Some
+> Unreal Engine setups add lines to the game's `Engine.ini`; uninstalling takes them out again.
+>
 > Don't use it in games with anti-cheat or in online modes that forbid mods.
 
 ## What it does
@@ -92,7 +86,8 @@ In-game keys: **F7** benchmark · **F8** mark a stutter · **F10** stats panel (
 | [Glidepath Manager](docs/MANAGER.md) | Everything the app can do, and sharing setups |
 | [How it works](docs/HOW_IT_WORKS.md) | Each fix explained, with its setting |
 | [Building](docs/BUILDING.md) | Build it from source |
-| [Changes from Ishimura Patch](docs/CHANGES.md) | What was added, by version |
+| [Release notes](https://github.com/Simon3Sarkis/glidepath/releases) | What's new and what's fixed in each version |
+| [Changes from Ishimura Patch](docs/CHANGES.md) | The technical list of what was added, by version |
 
 **Something wrong?** [Open an issue](https://github.com/Simon3Sarkis/glidepath/issues) and attach
 the zip from **Export report** in the Manager. Your Windows user name is taken out of it.

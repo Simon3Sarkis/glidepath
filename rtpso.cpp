@@ -81,7 +81,7 @@ static const GUID GUID_GpRootSigHash = { 0x7c1f4e2a, 0x6b1d, 0x4c0e, { 0x9a, 0x5
 // and this module puts the hash of a state object's key on each state object
 static const GUID GUID_GpRtKey = { 0x2d8b5c61, 0x93a4, 0x4f17, { 0xb0, 0x2e, 0x6c, 0x15, 0x7a, 0x9e, 0x44, 0xd3 } };
 
-// 0.7.10: what NVIDIA's shader extensions need (NvExt), on each state object that has them, for the pipelines built from it
+// 0.8.0: what NVIDIA's shader extensions need (NvExt), on each state object that has them, for the pipelines built from it
 static const GUID GUID_GpNvExt = { 0x5b1e07d4, 0x2c8f, 0x4a63, { 0x8d, 0x19, 0xe2, 0x70, 0x3a, 0xb5, 0x96, 0x0c } };
 
 static const char FILE_MAGIC[8] = { 'G', 'P', 'R', 'T', 'S', 'O', '0', '1' };
@@ -546,7 +546,7 @@ static void Tag(ID3D12StateObject* o, const std::string& kh, const NvExt& nv)
     if (nv.state) o->SetPrivateData(GUID_GpNvExt, sizeof(nv), &nv);
 }
 
-// 0.7.10: the NVIDIA shader extensions a description needs: its own libraries', and those of the collections and the
+// 0.8.0: the NVIDIA shader extensions a description needs: its own libraries', and those of the collections and the
 // pipeline it builds on (nvext.cpp - without the switch the driver builds such shaders wrong, with no error)
 static NvExt NvOf(const D3D12_STATE_OBJECT_DESC* d, ID3D12StateObject* parent)
 {

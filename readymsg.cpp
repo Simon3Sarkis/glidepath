@@ -26,7 +26,7 @@
 #pragma comment(lib, "user32.lib")
 
 typedef void (*PFN_Log)(const char*, ...);
-int  PsoReadyProgress(double* share, double* secs);     // pso.cpp: 0 not started, 1 busy, 2 done, 3 stopped (0.7.10: with
+int  PsoReadyProgress(double* share, double* secs);     // pso.cpp: 0 not started, 1 busy, 2 done, 3 stopped (0.8.0: with
                                                         // AheadDuringCompile also the compute build-ahead and the game's compile screen)
 bool GpGameHasFocus();                                  // glidepath.cpp
 HWND PacingGameWindow();                                // pacing.cpp: the window the game presents to

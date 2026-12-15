@@ -1,4 +1,4 @@
-// GLIDEPATH 0.7.10: finding a game's own code by its bytes ("48 8B ?? ..." - ?? is any byte), only in executable pages
+// GLIDEPATH 0.8.0: finding a game's own code by its bytes ("48 8B ?? ..." - ?? is any byte), only in executable pages
 // that can be read. rtkeep4.cpp and reflspread.cpp.
 #pragma once
 #include <windows.h>
