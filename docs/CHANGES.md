@@ -7,6 +7,14 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- `glidepath.cpp`, the log: a line logged while the game runs is no longer written to disk by the thread that logs it.
+  It waits in memory and a writer thread puts it in the file within 50 ms; at exit, when a crash is noted and before
+  the log is read back (F8 capture, crash file) everything waiting is written first. Black Myth: Wukong, 2026-12-14,
+  with the GPU diagnostics on (about 200 lines a second): 39 frames of 14-20 ms in five minutes of play each held one
+  write of 4-8 ms on the RHI thread (`h_Present` > `OnFrame` > `Log` > `fflush` > `WriteFile`) - small hitches of
+  Glidepath's own making. `[Advanced] LogDirect = 1` brings the old way back. Checked with `listtabletest_sys` and a
+  line per frame (1,759 frames): 1,977 lines with the writer thread, 1,976 straight to disk, all in time order, the
+  last line there at exit; `shapetest` with Wukong's settings and `cleartest` unchanged. Not yet played.
 - `mono.cpp`, `[Mono] GcLog = N` (new, off by default): a "MONO GC:" line for every collection of Mono's garbage
   collector that takes N ms or more - when, which thread, which generation, Mono's own reason ("Nursery full",
   "Minor allowance" = a major collection starts, "Finish concurrent collection", "user request") - and a summary per

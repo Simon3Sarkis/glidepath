@@ -739,6 +739,16 @@ struct LogState
     char*  head = NULL;
     size_t headLen = 0, headCap = 0;
     bool   headDone = false;
+    // GLIDEPATH: lines logged while the game runs wait here for the log writer thread (LogWriter), so the thread that
+    // logs never touches the disk. Black Myth: Wukong, 2026-12-14, with the GPU diagnostics on (about 200 lines a
+    // second): 39 frames of 14-20 ms in five minutes of play held one write of 4-8 ms on the RHI thread
+    // (h_Present > OnFrame > Log > fflush > WriteFile) - hitches of our own making. Records: u32 length, u32 stamp
+    // prefix length, text. `cs` guards the file, `qcs` the queue; when both are held, `cs` is taken first.
+    LazyCs qcs;
+    char*  q = NULL;   size_t qLen = 0, qCap = 0;
+    char*  alt = NULL; size_t altCap = 0;          // the buffer the writer hands back (under cs)
+    volatile LONG async = 0;                         // 1 while LogWriter takes the lines
+    volatile LONG exiting = 0, dead = 0;
 };
 static LogState g_log;
 #ifndef LOG_SEGMENT_MB
@@ -795,6 +805,126 @@ static void LogRoll()
 }
 
 
+// Under the log lock: one line (it ends with a newline) into the file.
+static void LogWriteNow(const char* text, size_t len, int pre)
+{
+    if (!g_log.file)
+    {
+        char prev[MAX_PATH];   // the last launch's, if it rolled
+        PreviousLogPath(prev, sizeof(prev));
+        DeleteFileA(prev);
+        // GLIDEPATH 0.4: the last launch's log is kept as glidepath.last-launch.log, so a
+        // quick relaunch doesn't lose the session that mattered
+        char last[MAX_PATH];
+        strncpy_s(last, sizeof(last), g_files.logPath, _TRUNCATE);
+        if (char* dot = strrchr(last, '.')) _snprintf_s(dot, last + sizeof(last) - dot, _TRUNCATE, ".last-launch.log");
+        MoveFileExA(g_files.logPath, last, MOVEFILE_REPLACE_EXISTING);
+        g_log.file = _fsopen(g_files.logPath, "w", _SH_DENYWR);
+    }
+    if (g_log.file)
+    {
+        fwrite(text, 1, len, g_log.file);
+        g_log.bytes += (long)len;
+        if (!g_log.headDone || strncmp(text + pre, "setup:", 6) == 0) LogKeepHead(text, len);
+        if (!g_log.headDone && strstr(text + pre, "--- glidepath init done ---")) g_log.headDone = true;
+        if (g_log.bytes > LOG_SEGMENT_BYTES && g_log.bytes >= g_log.rollRetryAt) LogRoll();
+    }
+}
+
+// Under the queue lock. false = the queue is full (32 MB waiting: the writer is stuck or far behind) or out of memory:
+// the caller writes the line itself.
+static bool LogQueue(const char* text, size_t len, int pre)
+{
+    static const size_t LOG_QUEUE_MAX = 32u << 20;
+    size_t need = g_log.qLen + 8 + len;
+    if (need > LOG_QUEUE_MAX) return false;
+    if (need > g_log.qCap)
+    {
+        size_t cap = g_log.qCap ? g_log.qCap : (256u << 10);
+        while (cap < need) cap *= 2;
+        char* p = (char*)realloc(g_log.q, cap);
+        if (!p) return false;
+        g_log.q = p; g_log.qCap = cap;
+    }
+    UINT n = (UINT)len, pr = (UINT)pre;
+    memcpy(g_log.q + g_log.qLen, &n, 4); memcpy(g_log.q + g_log.qLen + 4, &pr, 4);
+    memcpy(g_log.q + g_log.qLen + 8, text, len);
+    g_log.qLen = need;
+    return true;
+}
+
+// The log lock. While the process ends, another thread may have been stopped holding it: then wait a little, give up
+// and stop logging, so the exit never hangs on a log line.
+static bool LogEnterFile()
+{
+    if (g_log.dead) return false;
+    EnsureCs(g_log.cs);
+    if (!g_log.exiting) { EnterCriticalSection(&g_log.cs.cs); return true; }
+    for (int i = 0; i < 200; ++i)
+    {
+        if (TryEnterCriticalSection(&g_log.cs.cs)) return true;
+        Sleep(1);
+    }
+    InterlockedExchange(&g_log.dead, 1);
+    return false;
+}
+
+// Under the log lock: every waiting line into the file, in the order it was logged.
+static void LogDrainLocked()
+{
+    if (!g_log.qLen) return;
+    EnsureCs(g_log.qcs);
+    EnterCriticalSection(&g_log.qcs.cs);
+    char* b = g_log.q; size_t n = g_log.qLen, cap = g_log.qCap;
+    g_log.q = g_log.alt; g_log.qCap = g_log.altCap; g_log.qLen = 0;
+    g_log.alt = NULL; g_log.altCap = 0;
+    LeaveCriticalSection(&g_log.qcs.cs);
+    for (size_t at = 0; at + 8 <= n; )
+    {
+        UINT len, pre; memcpy(&len, b + at, 4); memcpy(&pre, b + at + 4, 4);
+        if (at + 8 + len > n) break;
+        LogWriteNow(b + at + 8, len, (int)pre);
+        at += 8 + len;
+    }
+    g_log.alt = b; g_log.altCap = cap;   // kept for the next swap: no allocation per batch
+}
+
+// Everything logged so far is in the file when this returns (before the log is read back, and when a crash is noted).
+static void LogFlush()
+{
+    if (!LogEnterFile()) return;
+    LogDrainLocked();
+    if (g_log.file) fflush(g_log.file);
+    LeaveCriticalSection(&g_log.cs.cs);
+}
+
+// The process is ending: lines go straight to the file again, on the thread that logs them. The writer thread is about
+// to be stopped with every other thread, and what it had not written yet is written here.
+static void LogGoDirect()
+{
+    EnsureCs(g_log.qcs);
+    EnterCriticalSection(&g_log.qcs.cs);
+    InterlockedExchange(&g_log.async, 0);
+    LeaveCriticalSection(&g_log.qcs.cs);
+    LogFlush();
+    InterlockedExchange(&g_log.exiting, 1);
+}
+
+static DWORD WINAPI LogWriter(LPVOID)
+{
+    EnsureCs(g_log.cs); EnsureCs(g_log.qcs);
+    InterlockedExchange(&g_log.async, 1);
+    for (;;)
+    {
+        Sleep(50);
+        if (!g_log.async) { Sleep(500); continue; }   // the process is ending (LogGoDirect)
+        if (!g_log.qLen) continue;
+        EnterCriticalSection(&g_log.cs.cs);
+        if (g_log.async) { LogDrainLocked(); if (g_log.file) fflush(g_log.file); }
+        LeaveCriticalSection(&g_log.cs.cs);
+    }
+}
+
 // stampTicks < 0: stamp with now. Stamps are written at Logging 3 only.
 static void LogWriteAt(LONGLONG stampTicks, const char* fmt, va_list ap)
 {
@@ -820,31 +950,21 @@ static void LogWriteAt(LONGLONG stampTicks, const char* fmt, va_list ap)
     size_t len = (size_t)pre + body;
     text[len++] = '\n';
 
-    EnsureCs(g_log.cs);
-    EnterCriticalSection(&g_log.cs.cs);
-    if (!g_log.file)
+    bool queued = false;
+    if (g_log.async)
     {
-        char prev[MAX_PATH];   // the last launch's, if it rolled
-        PreviousLogPath(prev, sizeof(prev));
-        DeleteFileA(prev);
-        // GLIDEPATH 0.4: the last launch's log is kept as glidepath.last-launch.log, so a
-        // quick relaunch doesn't lose the session that mattered
-        char last[MAX_PATH];
-        strncpy_s(last, sizeof(last), g_files.logPath, _TRUNCATE);
-        if (char* dot = strrchr(last, '.')) _snprintf_s(dot, last + sizeof(last) - dot, _TRUNCATE, ".last-launch.log");
-        MoveFileExA(g_files.logPath, last, MOVEFILE_REPLACE_EXISTING);
-        g_log.file = _fsopen(g_files.logPath, "w", _SH_DENYWR);
+        EnsureCs(g_log.qcs);
+        EnterCriticalSection(&g_log.qcs.cs);
+        queued = g_log.async && LogQueue(text, len, pre);   // asked again under the lock: exit switches it off there
+        LeaveCriticalSection(&g_log.qcs.cs);
     }
-    if (g_log.file)
+    if (!queued && LogEnterFile())
     {
-        fwrite(text, 1, len, g_log.file);
-        g_log.bytes += (long)len;
-        if (!g_log.headDone || strncmp(text + pre, "setup:", 6) == 0) LogKeepHead(text, len);
-        if (!g_log.headDone && strstr(text + pre, "--- glidepath init done ---")) g_log.headDone = true;
-        if (g_log.bytes > LOG_SEGMENT_BYTES && g_log.bytes >= g_log.rollRetryAt) LogRoll();
+        LogDrainLocked();            // lines still waiting come first
+        LogWriteNow(text, len, pre);
         if (g_log.file) fflush(g_log.file);
+        LeaveCriticalSection(&g_log.cs.cs);
     }
-    LeaveCriticalSection(&g_log.cs.cs);
     if (text != stack) free(text);
 }
 static void Log(const char* fmt, ...)
@@ -4815,7 +4935,7 @@ static PFN_NtTerminateProcess o_NtTerminateProcess = NULL;
 void HitchRecorderExit();   // sampler.cpp
 static LONG NTAPI h_NtTerminateProcess(HANDLE h, LONG status)
 {
-    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { HitchRecorderExit(); VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); DirectViewsEnd(); SafeModeNoteExit((DWORD)status); }
+    if (!h || h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) { LogGoDirect(); HitchRecorderExit(); VfDisable(); LoaderConsoleDump(); BenchExit(); PreloadExit(); RtExit(); DirectViewsEnd(); SafeModeNoteExit((DWORD)status); }
     return o_NtTerminateProcess(h, status);
 }
 
@@ -5807,6 +5927,7 @@ static void WriteCrashFileBody(HRESULT reason, const char* seenBy)
     fputc('\n', f);
 
     // the end of the log
+    LogFlush();
     FILE* in = _fsopen(g_files.logPath, "rb", _SH_DENYNO);
     if (in)
     {
@@ -6454,6 +6575,7 @@ static void CaptureCopy(FILE* out, char* text, double from, bool* header, bool* 
 static DWORD WINAPI CaptureLog(LPVOID param)
 {
     double stampNow = *(double*)&param;
+    LogFlush();
     FILE* in = _fsopen(g_files.logPath, "rb", _SH_DENYNO);
     if (!in) { InterlockedExchange(&g_captureBusy, 0); return 0; }
     fseek(in, 0, SEEK_END);
@@ -7541,6 +7663,9 @@ static DWORD WINAPI InitThread(LPVOID)
     Log("--- glidepath init done ---");
 
     HANDLE t;
+    // [Advanced] LogDirect = 1: every line straight to the file on the thread that logs it, as before
+    if (g_cfg.logging && !GetPrivateProfileIntA("Advanced", "LogDirect", 0, g_files.iniPath))
+        if ((t = CreateThread(NULL, 0, LogWriter, NULL, 0, NULL))) CloseHandle(t);
     if ((t = CreateThread(NULL, 0, FallbackThread, NULL, 0, NULL))) CloseHandle(t);
     if ((t = CreateThread(NULL, 0, QueueStatsThread, NULL, 0, NULL))) CloseHandle(t);
     if (g_cfg.logging >= 3 && g_ring)
