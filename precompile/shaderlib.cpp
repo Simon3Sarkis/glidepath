@@ -532,6 +532,13 @@ static DXGI_FORMAT VecFmt(UINT ctype, BYTE mask)
 }
 struct Shader { std::vector<BYTE> code; int freq; };
 // shader kind from the DXIL program header (the engine's own numbering changes between versions)
+// raw DXIL program kind (0 PS, 1 VS, 2 GS, 3 HS, 4 DS, 5 CS, 6 library = ray tracing, 13 MS, 14 AS); -1 = no DXIL part
+static int DxilRawKind(const BYTE* p, size_t n)
+{
+    UINT32 sz = 0; const BYTE* d = Part(p, n, "DXIL", sz);
+    if (!d || sz < 4) return -1;
+    return (int)(*(const UINT32*)d >> 16);
+}
 static int DxilKind(const BYTE* p, size_t n)
 {
     UINT32 sz = 0; const BYTE* d = Part(p, n, "DXIL", sz);
@@ -790,6 +797,7 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
     // shared vertex shaders by output interface, for pixel shaders with no partner in their own map
     std::unordered_map<UINT64, std::shared_ptr<Shader>> vsByOut;   // key = hash of output key list
     std::vector<std::pair<std::vector<UINT64>, std::shared_ptr<Shader>>> vsOutList;
+    size_t skippedByKind[17] = {};   // by raw DXIL kind, 16 = none/unknown
     size_t shadersDone = 0, jobsTotal = 0, skippedKinds = 0, noDxil = 0, skippedDone = 0, lonelyPs = 0, groupFail = 0;
     size_t nCs = 0, nPair = 0, nVsOnly = 0, nPsBorrow = 0, vsForGs = 0;
     bool doneChecked = false, doneValid = true;
@@ -883,7 +891,7 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                 for (auto& e : vsOutList) if (std::includes(e.first.begin(), e.first.end(), in.begin(), in.end())) { v = e.second.get(); break; }
                 if (v) { if (addJob(v, x)) { ++nPsBorrow; jobs.back().borrowed = true; } } else ++lonelyPs;
             }
-            else ++skippedKinds;     // mesh / amplification / geometry / ray tracing: not yet
+            else { ++skippedKinds; int rk = DxilRawKind(x->code.data(), x->code.size()); ++skippedByKind[(rk < 0 || rk > 15) ? 16 : rk]; }     // mesh / amplification / geometry / ray tracing: not yet
         }
         // the driver cache may have been cleared since the done list was written: time a few "done" jobs once
         if (!doneChecked && getenv("GP_TRUST_DONE")) doneChecked = true;   // measurement aid: build only what the done list lacks
@@ -980,6 +988,12 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
     }
     printf("SUMMARY pairs %zu, compute %zu, vertex-only %zu, pixel with a borrowed vertex shader %zu | already done %zu | pixel shaders with no partner %zu (geometry-shader passes), vertex shaders for geometry shaders %zu, other kinds not built yet %zu, for another GPU's wave size %zu, no DXIL %zu, groups unreadable %zu, root signatures failed %zu\n",
         nPair, nCs, nVsOnly, nPsBorrow, skippedDone, lonelyPs, vsForGs, skippedKinds, otherGpu, noDxil, groupFail, c.rsFailed.load());
+    {
+        static const char* kn[17] = { "pixel", "vertex", "geometry", "hull", "domain", "compute", "ray tracing library", "raygen", "intersection", "any-hit", "closest-hit", "miss", "callable", "mesh", "amplification", "kind15", "no DXIL" };
+        printf("NOT BUILT by kind:");
+        for (int k = 0; k < 17; ++k) if (skippedByKind[k]) printf(" %s %zu", kn[k], skippedByKind[k]);
+        printf("\n");
+    }
     printf("DONE %zu %zu %zu %lld\n", c.built.load(), c.failed.load(), jobsTotal, (long long)(NowMs() - t0));
     fflush(stdout);
     for (auto& kv : c.rs) if (kv.second) kv.second->Release();
