@@ -30,6 +30,29 @@ public class IniService
         return dict;
     }
 
+    // 0.8.1 (user, 2026-12-15): the stutter recorder and its logs are heavy and only for finding the cause of a stutter.
+    // Turning "Diagnose stutters" off turns all of them off, not just Diagnose: a HitchRecorder, GpuTimer or ExceptionLog
+    // line left on from a test kept sampling every thread and timing the GPU in 43 installed games.
+    static readonly string[] RecorderKeys = { "HitchRecorder", "WaitWho", "Timeline", "GpuTimer", "GpuListOps", "ExceptionLog" };
+
+    static IEnumerable<(string Section, string Key, string Value)> WithRecorderOff(string iniPath, GameEntry game,
+        IEnumerable<(string Section, string Key, string Value)> changes)
+    {
+        var list = changes.ToList();
+        static bool Is(string a, string b) => string.Equals(a.Trim(), b, StringComparison.OrdinalIgnoreCase);
+        if (!list.Any(c => Is(c.Section, "Diagnostics") && Is(c.Key, "Diagnose") && c.Value.Trim() == "0")) return list;
+        var cur = Read(iniPath);
+        bool testing = StutterTestService.Active(game) != null;   // a stutter test needs its recorder until it ends
+        foreach (string key in RecorderKeys)
+        {
+            if (testing && key == "HitchRecorder") continue;
+            if (list.Any(c => Is(c.Section, "Diagnostics") && Is(c.Key, key))) continue;
+            if (cur.TryGetValue("Diagnostics:" + key, out var v) && v.Length > 0 && v != "0")
+                list.Add(("Diagnostics", key, "0"));
+        }
+        return list;
+    }
+
     /// <summary>
     /// Writes only the given values. An existing key keeps its place and the comments around it;
     /// a missing one is added at the end of its section (or a new section). Line endings are kept.
@@ -37,6 +60,7 @@ public class IniService
     public void Write(GameEntry game, IEnumerable<(string Section, string Key, string Value)> changes)
     {
         string iniPath = IniPath(game);
+        changes = WithRecorderOff(iniPath, game, changes);
         if (!File.Exists(iniPath))
         {
             string template = TemplateFor(game, null);
