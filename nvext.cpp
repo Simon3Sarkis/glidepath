@@ -127,6 +127,28 @@ static int FindInPsv(const BYTE* d, size_t n, const BYTE* all, size_t allN, UINT
     return 1;
 }
 
+// Older SM 5.0 / 5.1 DXBC resource table (RDEF): every binding carries its name.
+static int FindInRdef(const BYTE* d, size_t n, UINT& slot, UINT& space)
+{
+    if (n < 28) return 0;
+    UINT32 count = U32(d + 8), off = U32(d + 12);
+    UINT16 minor = d[16], major = d[17];
+    size_t stride = (major > 5 || (major == 5 && minor >= 1)) ? 40 : 32;   // RD11 (SM 5.1) adds Space and ID
+    if (!count || off > n || count > (n - off) / stride) return 0;
+    for (UINT32 i = 0; i < count; ++i)
+    {
+        const BYTE* r = d + off + i * stride;
+        size_t name = U32(r);
+        UINT32 type = U32(r + 4);   // D3D_SIT_UAV_* = 4, 6, 8, 10, 11
+        if (type != 4 && type != 6 && type != 8 && type != 10 && type != 11) continue;
+        if (name >= n || n - name < NAME_N + 1 || memcmp(d + name, NAME, NAME_N + 1) != 0) continue;
+        slot = U32(r + 16);
+        space = stride == 40 ? U32(r + 32) : 0;
+        return 1;
+    }
+    return 0;
+}
+
 void NvExtMerge(NvExt& e, const NvExt& o)
 {
     if (!o.state || e.state < 0) return;
@@ -141,7 +163,7 @@ void NvExtAdd(NvExt& e, const void* code, size_t n)
     size_t size = U32(c + 24); UINT32 parts = U32(c + 28);
     if (size > n || size < 32 || parts > (size - 32) / 4) return;
     NvExt f;
-    // The part with names (RDAT) first, whatever the order in the file: a list without names (PSV0) that can't say
+    // The parts with names (RDAT, RDEF) first, whatever the order in the file: a list without names (PSV0) that can't say
     // which binding it is must not end the search before the part that can.
     for (int pass = 0; pass < 2 && !f.state; ++pass)
         for (UINT32 i = 0; i < parts && !f.state; ++i)
@@ -151,7 +173,11 @@ void NvExtAdd(NvExt& e, const void* code, size_t n)
             size_t sz = U32(c + o + 4);
             if (sz > size - o - 8) return;
             const BYTE* d = c + o + 8;
-            if (pass == 0) { if (memcmp(c + o, "RDAT", 4) == 0) f.state = FindInRdat(d, sz, f.slot, f.space); }
+            if (pass == 0)
+            {
+                if (memcmp(c + o, "RDAT", 4) == 0) f.state = FindInRdat(d, sz, f.slot, f.space);
+                else if (memcmp(c + o, "RDEF", 4) == 0) f.state = FindInRdef(d, sz, f.slot, f.space);
+            }
             else if (memcmp(c + o, "PSV0", 4) == 0) f.state = FindInPsv(d, sz, c, size, f.slot, f.space);
         }
     NvExtMerge(e, f);

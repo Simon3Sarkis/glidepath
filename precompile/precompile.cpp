@@ -34,6 +34,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <atomic>
+#include "nvext.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -189,6 +190,7 @@ static HRESULT BuildOne(WorkCtx& ctx, const std::string& key)
     std::vector<std::vector<D3D12_VIEW_INSTANCE_LOCATION>> views;
     names.reserve(64);
     size_t off = 0;
+    NvExt nv;
 
     for (size_t q = 0; q + 8 <= key.size(); )
     {
@@ -229,6 +231,7 @@ static HRESULT BuildOne(WorkCtx& ctx, const std::string& key)
                 if (it == ctx.shaders.end() || !it->second.p || it->second.n != n) return E_FAIL;
                 sb.pShaderBytecode = it->second.p;
                 sb.BytecodeLength = n;
+                NvExtAdd(nv, sb.pShaderBytecode, sb.BytecodeLength);
             }
             memcpy(in, &sb, sizeof(sb));
             break;
@@ -274,6 +277,8 @@ static HRESULT BuildOne(WorkCtx& ctx, const std::string& key)
 
     D3D12_PIPELINE_STATE_STREAM_DESC sd = { total, w };
     ID3D12PipelineState* pso = NULL;
+    NvExtScope ext(ctx.dev, nv);
+    if (!ext.ok) return E_INVALIDARG;
     HRESULT hr = ctx.dev->CreatePipelineState(&sd, IID_PPV_ARGS(&pso));
     if (SUCCEEDED(hr) && pso) pso->Release();   // driver disk cache is now warm; free RAM immediately
     return hr;

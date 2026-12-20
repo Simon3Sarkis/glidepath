@@ -40,6 +40,8 @@
 #include <float.h>
 #include <functional>
 #include <memory>
+#include <climits>
+#include "nvext.h"
 
 namespace shaderlib {
 
@@ -330,12 +332,13 @@ static bool ReadChunk(const Toc& t, UINT32 entry, std::vector<BYTE>& out, std::s
 // ---------------------------------------------------------------------------
 // Unreal shader library (FIoStoreShaderCodeArchive)
 // ---------------------------------------------------------------------------
-enum Freq { F_VS = 0, F_MS = 1, F_AS = 2, F_PS = 3, F_GS = 4, F_CS = 5 };
+enum Freq { F_VS = 0, F_MS = 1, F_AS = 2, F_PS = 3, F_GS = 4, F_CS = 5, F_RT = 6 };
 struct LibGroup { UINT32 io, n, usz, csz; };
 struct Library
 {
     UINT32 version = 0;
     std::vector<std::pair<UINT32, UINT32>> maps;     // shader index list offset, count
+    std::vector<UINT64> sha64;                       // first 8 bytes of each shader's 20-byte FSHAHash
     std::vector<UINT64> entries;                     // per shader
     std::vector<std::string> groupIds;               // 12-byte chunk ids
     std::vector<LibGroup> groups;
@@ -353,7 +356,9 @@ static bool ParseLibrary(const std::vector<BYTE>& d, Library& L)
     Rd r{ d.data(), d.size() };
     L.version = r.Get<UINT32>();
     INT32 c = r.Count(20); r.o += 20ull * c;                 // shader map hashes
-    c = r.Count(20); L.shaders = c; r.o += 20ull * c;        // shader hashes
+    c = r.Count(20); L.shaders = c;                          // shader hashes (20-byte FSHAHash)
+    L.sha64.reserve(c > 0 ? c : 0);
+    for (INT32 i = 0; i < c; ++i) { UINT64 h = 0; memcpy(&h, d.data() + r.o, 8); L.sha64.push_back(h); r.o += 20; }
     c = r.Count(12); for (INT32 i = 0; i < c; ++i) { L.groupIds.push_back(std::string((const char*)d.data() + r.o, 12)); r.o += 12; }
     c = r.Count(8); for (INT32 i = 0; i < c; ++i) { UINT32 a = r.Get<UINT32>(), b = r.Get<UINT32>(); L.maps.push_back({ a, b }); }
     c = r.Count(8); for (INT32 i = 0; i < c; ++i) L.entries.push_back(r.Get<UINT64>());
@@ -530,7 +535,7 @@ static DXGI_FORMAT VecFmt(UINT ctype, BYTE mask)
         { DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT } };
     return f[ctype == 1 ? 0 : ctype == 2 ? 1 : 2][n - 1];
 }
-struct Shader { std::vector<BYTE> code; int freq; };
+struct Shader { std::vector<BYTE> code; int freq = -1; int rawKind = -1; UINT64 sha64 = 0; };
 // shader kind from the DXIL program header (the engine's own numbering changes between versions)
 // raw DXIL program kind (0 PS, 1 VS, 2 GS, 3 HS, 4 DS, 5 CS, 6 library = ray tracing, 13 MS, 14 AS); -1 = no DXIL part
 static int DxilRawKind(const BYTE* p, size_t n)
@@ -543,7 +548,12 @@ static int DxilKind(const BYTE* p, size_t n)
 {
     UINT32 sz = 0; const BYTE* d = Part(p, n, "DXIL", sz);
     if (!d || sz < 4) return -1;
-    switch (*(const UINT32*)d >> 16) { case 0: return F_PS; case 1: return F_VS; case 2: return F_GS; case 5: return F_CS; case 13: return F_MS; case 14: return F_AS; default: return -1; }
+    switch (*(const UINT32*)d >> 16) { case 0: return F_PS; case 1: return F_VS; case 2: return F_GS; case 5: return F_CS; case 6: return F_RT; case 13: return F_MS; case 14: return F_AS; default: return -1; }
+}
+static bool IsSm5Dxbc(const BYTE* p, size_t n)
+{
+    UINT32 sz = 0;
+    return Part(p, n, "SHEX", sz) != NULL || Part(p, n, "SHDR", sz) != NULL;
 }
 // wave size the shader was written for (SM 6.6 [WaveSize]); 0 = any. PSV0 runtime info: stage union (16 bytes), then min / max lanes
 static void WaveLanes(const Shader& s, UINT32& lo, UINT32& hi)
@@ -555,18 +565,18 @@ static void WaveLanes(const Shader& s, UINT32& lo, UINT32& hi)
     if (rti < 24 || 4ull + 24 > sz) return;
     lo = *(const UINT32*)(d + 4 + 16); hi = *(const UINT32*)(d + 4 + 20);
 }
-struct Job { const Shader* a; const Shader* b; UINT64 hash; bool wasDone; bool borrowed = false; };
-static bool pairedKind(const Job& j) { return !j.borrowed; }   // compute: a only; graphics: a = VS, b = PS (either may be NULL, not both)
+struct Job { const Shader* a; const Shader* b; const Shader* amp; UINT64 hash; bool wasDone; bool borrowed = false; };
+static bool pairedKind(const Job& j) { return !j.borrowed; }   // compute/RT: a only; graphics/mesh: a = VS/MS, b = PS, amp = optional AS
 struct Ctx
 {
     ID3D12Device2* dev = NULL;
+    ID3D12Device5* dev5 = NULL;
     std::mutex rsLock;
     std::unordered_map<std::string, ID3D12RootSignature*> rs;
     std::atomic<size_t> built{ 0 }, failed{ 0 }, rsFailed{ 0 };
 };
-static ID3D12RootSignature* RootSig(Ctx& c, const std::vector<Stage>& st)
+static ID3D12RootSignature* RootSigFromBlob(Ctx& c, const std::string& blob)
 {
-    std::string blob = RuleRootSignature(st);
     if (blob.empty()) return NULL;
     { std::lock_guard<std::mutex> g(c.rsLock); auto it = c.rs.find(blob); if (it != c.rs.end()) return it->second; }
     ID3D12RootSignature* r = NULL;
@@ -576,13 +586,371 @@ static ID3D12RootSignature* RootSig(Ctx& c, const std::vector<Stage>& st)
     if (!ins.second && r) { r->Release(); r = ins.first->second; }
     return r;
 }
+static ID3D12RootSignature* RootSig(Ctx& c, const std::vector<Stage>& st)
+{
+    return RootSigFromBlob(c, RuleRootSignature(st));
+}
+
+template <class T> struct alignas(void*) StreamSub { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type; T inner; };
+
+static HRESULT BuildMeshPso(Ctx& c, ID3D12RootSignature* rs, const Shader* amp, const Shader* ms, const Shader* ps)
+{
+    struct alignas(void*) MeshStream
+    {
+        StreamSub<ID3D12RootSignature*> rs;
+        StreamSub<D3D12_SHADER_BYTECODE> as;
+        StreamSub<D3D12_SHADER_BYTECODE> ms;
+        StreamSub<D3D12_SHADER_BYTECODE> ps;
+        StreamSub<D3D12_RT_FORMAT_ARRAY> rtv;
+        StreamSub<DXGI_FORMAT> dsv;
+        StreamSub<D3D12_DEPTH_STENCIL_DESC> ds;
+        StreamSub<D3D12_RASTERIZER_DESC> rast;
+        StreamSub<D3D12_BLEND_DESC> blend;
+        StreamSub<UINT> mask;
+        StreamSub<DXGI_SAMPLE_DESC> samp;
+    } s = {};
+    s.rs = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, rs };
+    s.as = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS, amp ? D3D12_SHADER_BYTECODE{ amp->code.data(), amp->code.size() } : D3D12_SHADER_BYTECODE{} };
+    s.ms = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, { ms->code.data(), ms->code.size() } };
+    s.ps = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps ? D3D12_SHADER_BYTECODE{ ps->code.data(), ps->code.size() } : D3D12_SHADER_BYTECODE{} };
+    s.rtv.type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
+    if (ps)
+    {
+        std::vector<SigEl> outs; Sig(ps->code.data(), ps->code.size(), "OSG1", outs);
+        UINT nrt = 0;
+        for (auto& e : outs) if (e.sysval == 64 && e.reg < 8)
+        {
+            nrt = std::max(nrt, e.reg + 1);
+            s.rtv.inner.RTFormats[e.reg] = e.ctype == 1 ? DXGI_FORMAT_R32G32B32A32_UINT : e.ctype == 2 ? DXGI_FORMAT_R32G32B32A32_SINT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
+        for (UINT k = 0; k < nrt; ++k) if (s.rtv.inner.RTFormats[k] == DXGI_FORMAT_UNKNOWN) s.rtv.inner.RTFormats[k] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        s.rtv.inner.NumRenderTargets = nrt;
+    }
+    s.dsv = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT };
+    s.ds.type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL;
+    s.ds.inner.DepthEnable = TRUE; s.ds.inner.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; s.ds.inner.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+    s.rast.type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER;
+    s.rast.inner.FillMode = D3D12_FILL_MODE_SOLID; s.rast.inner.CullMode = D3D12_CULL_MODE_BACK; s.rast.inner.DepthClipEnable = TRUE;
+    s.blend.type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND;
+    for (int k = 0; k < 8; ++k) s.blend.inner.RenderTarget[k].RenderTargetWriteMask = 0xF;
+    s.mask = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, 0xFFFFFFFFu };
+    s.samp = { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, { 1, 0 } };
+    D3D12_PIPELINE_STATE_STREAM_DESC sd = { sizeof(s), &s };
+    ID3D12PipelineState* pso = NULL;
+    HRESULT hr = c.dev->CreatePipelineState(&sd, IID_PPV_ARGS(&pso));
+    if (pso) pso->Release();
+    return hr;
+}
+
+// ---------------------------------------------------------------------------
+// Unreal Engine 5 DXR Ray Tracing library -> D3D12_STATE_OBJECT_TYPE_COLLECTION
+// ---------------------------------------------------------------------------
+// shader hash -> job hash parts
+static UINT64 CodeHash(const std::vector<BYTE>& c) { static const BYTE z[16] = {}; return (c.size() >= 20 && memcmp(c.data() + 4, z, 16)) ? *(const UINT64*)(c.data() + 4) ^ *(const UINT64*)(c.data() + 12) : Fnv(c.data(), c.size()); }
+
+static UINT32 RdU32(const BYTE* p) { UINT32 v; memcpy(&v, p, 4); return v; }
+struct RtFunc { std::wstring rawName, exportName; UINT32 kind = 0, payload = 0, attr = 0; };
+struct RtSpaceUse { int srv = 0, uav = 0, cb = 0, smp = 0; bool srvUnb = false, uavUnb = false, smpUnb = false; };
+
+static HRESULT BuildRtCollection(Ctx& c, const Shader& s, const NvExt& nv)
+{
+    if (!c.dev5) return E_NOINTERFACE;
+    UINT32 rdatSz = 0; const BYTE* d = Part(s.code.data(), s.code.size(), "RDAT", rdatSz);
+    if (!d || rdatSz < 8) return E_FAIL;
+    UINT32 parts = RdU32(d + 4);
+    if (parts > 64 || 8 + (size_t)parts * 4 > rdatSz) return E_FAIL;
+    const BYTE *str = NULL, *res = NULL, *fn = NULL;
+    size_t strN = 0, resN = 0, fnN = 0;
+    for (UINT32 i = 0; i < parts; ++i)
+    {
+        size_t o = RdU32(d + 8 + i * 4);
+        if (o > rdatSz || rdatSz - o < 8) return E_FAIL;
+        UINT32 ty = RdU32(d + o), sz = RdU32(d + o + 4);
+        if (sz > rdatSz - o - 8) return E_FAIL;
+        if (ty == 1) { str = d + o + 8; strN = sz; }
+        else if (ty == 3) { res = d + o + 8; resN = sz; }
+        else if (ty == 4) { fn = d + o + 8; fnN = sz; }
+    }
+    if (!str || !fn || fnN < 8) return E_FAIL;
+    size_t fnCnt = RdU32(fn), fnStride = RdU32(fn + 4);
+    if (!fnCnt || fnStride < 28 || fnCnt > (fnN - 8) / fnStride) return E_FAIL;
+
+    bool bindless = false;
+    UINT32 fsz = 0; const BYTE* sfi = Part(s.code.data(), s.code.size(), "SFI0", fsz);
+    if (sfi && fsz >= 8 && (*(const UINT64*)sfi & 0x6000000ull)) bindless = true;
+
+    std::vector<RtFunc> funcs;
+    UINT32 maxPayload = 64, maxAttr = 8;
+    bool hasRayGen = false, hasNonRayGen = false;
+    UINT64 id64 = s.sha64 ? s.sha64 : CodeHash(s.code);
+    for (size_t i = 0; i < fnCnt; ++i)
+    {
+        const BYTE* r = fn + 8 + i * fnStride;
+        UINT32 mOff = RdU32(r), uOff = RdU32(r + 4), kind = RdU32(r + 16);
+        if (kind < 7 || kind > 12) continue;   // 7 RayGen, 8 Intersection, 9 AnyHit, 10 ClosestHit, 11 Miss, 12 Callable
+        if (fnStride >= 36 && (RdU32(r + 28) & 0x6000000u)) bindless = true;
+        UINT32 nameOff = (uOff && uOff < strN && str[uOff]) ? uOff : mOff;
+        if (nameOff >= strN || !str[nameOff]) continue;
+        size_t nl = strnlen((const char*)str + nameOff, strN - nameOff);
+        std::string nm((const char*)str + nameOff, nl);
+        RtFunc rf;
+        rf.rawName.assign(nm.begin(), nm.end());
+        rf.kind = kind;
+        rf.payload = RdU32(r + 20);
+        rf.attr = RdU32(r + 24);
+        maxPayload = std::max(maxPayload, rf.payload);
+        maxAttr = std::max(maxAttr, rf.attr);
+        const wchar_t* pfx = kind == 7 ? L"RayGen" : kind == 8 ? L"IS" : kind == 9 ? L"AHS" : kind == 10 ? L"CHS" : kind == 11 ? L"Miss" : L"Callable";
+        wchar_t buf[64];
+        if (funcs.empty()) swprintf_s(buf, L"%s_%016llx", pfx, (unsigned long long)id64);
+        else swprintf_s(buf, L"%s_%016llx_%zu", pfx, (unsigned long long)id64, funcs.size());
+        // If two exports are CHS + AHS (UE5's standard pair), neither collides without suffix:
+        if (funcs.size() == 1 && funcs[0].kind != kind) swprintf_s(buf, L"%s_%016llx", pfx, (unsigned long long)id64);
+        rf.exportName = buf;
+        if (kind == 7) hasRayGen = true; else hasNonRayGen = true;
+        funcs.push_back(std::move(rf));
+    }
+    if (funcs.empty()) return E_FAIL;
+
+    // Resource bindings by register space (0=SRV, 1=UAV, 2=CBV, 3=Sampler in RDAT)
+    std::unordered_map<UINT, RtSpaceUse> spUse;
+    bool hasRootUav999 = false;
+    UINT cb2Count = 0;
+    if (res && resN >= 8)
+    {
+        size_t rc = RdU32(res), rsStride = RdU32(res + 4);
+        if (rsStride >= 24 && rc <= (resN - 8) / rsStride)
+        {
+            for (size_t i = 0; i < rc; ++i)
+            {
+                const BYTE* r = res + 8 + i * rsStride;
+                UINT cls = RdU32(r), sp = RdU32(r + 12), lo = RdU32(r + 16), hi = RdU32(r + 20);
+                if (nv.state > 0 && cls == 1 && sp == nv.space && lo <= nv.slot && (hi >= nv.slot || hi == 0xFFFFFFFFu)) continue;   // g_NvidiaExt
+                if (sp == 1000 && cls == 3) continue;   // static samplers
+                if (sp == 999 && cls == 1) { hasRootUav999 = true; continue; }
+                bool unb = (hi == 0xFFFFFFFFu);
+                int top = unb ? (int)lo + 1 : (int)hi + 1;
+                RtSpaceUse& u = spUse[sp];
+                if (cls == 0) { u.srv = std::max(u.srv, top); if (unb) u.srvUnb = true; }
+                else if (cls == 1) { u.uav = std::max(u.uav, top); if (unb) u.uavUnb = true; }
+                else if (cls == 2) { u.cb = std::max(u.cb, top); if (sp == 2) cb2Count = std::max<UINT>(cb2Count, (UINT)top); }
+                else if (cls == 3) { u.smp = std::max(u.smp, top); if (unb) u.smpUnb = true; }
+            }
+        }
+    }
+
+    // UE5 RayGen libraries without space 1 bind space 0 in the Global Root Signature; HitGroup/Miss/Callable bind space 1 globally and space 0+2 locally.
+    const bool rayGenGlobal0 = hasRayGen && !hasNonRayGen;
+
+    static const D3D12_STATIC_SAMPLER_DESC statics[6] = {
+        UeStatic(0, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
+        UeStatic(1, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
+        UeStatic(2, D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
+        UeStatic(3, D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
+        UeStatic(4, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
+        UeStatic(5, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP) };
+
+    auto serializeRs = [](const std::vector<D3D12_ROOT_PARAMETER1>& ps, UINT nStatics, const D3D12_STATIC_SAMPLER_DESC* st, UINT flags) -> std::string {
+        D3D12_VERSIONED_ROOT_SIGNATURE_DESC vd = {}; vd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+        vd.Desc_1_1 = { (UINT)ps.size(), ps.empty() ? NULL : ps.data(), nStatics, st, (D3D12_ROOT_SIGNATURE_FLAGS)flags };
+        ID3DBlob *blob = NULL, *err = NULL;
+        if (FAILED(D3D12SerializeVersionedRootSignature(&vd, &blob, &err)) || !blob) { if (err) err->Release(); return std::string(); }
+        std::string out((const char*)blob->GetBufferPointer(), blob->GetBufferSize());
+        blob->Release();
+        return out;
+    };
+
+    // Global Root Signature
+    D3D12_DESCRIPTOR_RANGE1 grg[64]; UINT ngrg = 0;
+    std::vector<D3D12_ROOT_PARAMETER1> gps;
+    auto gtable = [&](D3D12_DESCRIPTOR_RANGE_TYPE t, UINT n, UINT base, UINT sp, UINT fl) {
+        if (ngrg >= 64) return;
+        grg[ngrg] = { t, n, base, sp, (D3D12_DESCRIPTOR_RANGE_FLAGS)fl, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+        D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p.DescriptorTable = { 1, &grg[ngrg++] }; gps.push_back(p);
+    };
+    auto addSpaceToGlobal = [&](UINT sp, const RtSpaceUse& u, bool alwaysFullUe) {
+        if (alwaysFullUe || u.srv) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, u.srvUnb ? UINT_MAX : std::max<UINT>(64, u.srv), 0, sp, 5);
+        if (u.cb > 16) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, (UINT)(u.cb - 16), 16, sp, 4);
+        if (alwaysFullUe || u.smp) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, u.smpUnb ? UINT_MAX : std::max<UINT>(bindless ? 32 : 16, u.smp), 0, sp, 1);
+        if (alwaysFullUe || u.uav) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, u.uavUnb ? UINT_MAX : std::max<UINT>(16, u.uav), 0, sp, 3);
+        int ncb = alwaysFullUe ? std::max(16, std::min(u.cb, 16)) : std::min(u.cb, 16);
+        for (int r = 0; r < ncb; ++r)
+        {
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.Descriptor = { (UINT)r, sp, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; gps.push_back(p);
+        }
+    };
+    // Always include UE5's space 1 global layout when non-RayGen or space 1 is present
+    if (!rayGenGlobal0 || spUse.count(1)) addSpaceToGlobal(1, spUse[1], true);
+    if (rayGenGlobal0 && spUse.count(0)) addSpaceToGlobal(0, spUse[0], false);
+    if (spUse.count(4))
+    {
+        const RtSpaceUse& u4 = spUse[4];
+        if (u4.srv) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, u4.srvUnb ? UINT_MAX : std::max<UINT>(16, u4.srv), 0, 4, 5);
+        if (u4.smp) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, u4.smpUnb ? UINT_MAX : std::max<UINT>(16, u4.smp), 0, 4, 1);
+        if (u4.uav) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, u4.uavUnb ? UINT_MAX : std::max<UINT>(16, u4.uav), 0, 4, 3);
+        int n4 = std::max(4, std::min(u4.cb, 16));
+        for (int r = 0; r < n4; ++r)
+        {
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.Descriptor = { (UINT)r, 4, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; gps.push_back(p);
+        }
+        if (u4.cb > 16) gtable(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, (UINT)(u4.cb - 16), 16, 4, 4);
+    }
+    for (auto& kv : spUse)
+    {
+        UINT sp = kv.first;
+        if (sp == 0 || sp == 1 || sp == 2 || sp == 4) continue;
+        addSpaceToGlobal(sp, kv.second, false);
+    }
+    if (rayGenGlobal0 && spUse.count(2)) addSpaceToGlobal(2, spUse[2], false);
+    if (hasRootUav999 || !rayGenGlobal0)
+    {
+        D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p.Descriptor = { 0, 999, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE }; gps.push_back(p);
+    }
+    UINT gFlags = bindless ? (D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) : 0;
+    ID3D12RootSignature* globalRs = RootSigFromBlob(c, serializeRs(gps, 6, statics, gFlags));
+    if (!globalRs) { ++c.rsFailed; return E_FAIL; }
+
+    // Local Root Signature (for HitGroup / Miss / Callable)
+    ID3D12RootSignature* localRs = NULL;
+    if (hasNonRayGen)
+    {
+        D3D12_DESCRIPTOR_RANGE1 lrg[16]; UINT nlrg = 0;
+        std::vector<D3D12_ROOT_PARAMETER1> lps;
+        auto ltable = [&](D3D12_DESCRIPTOR_RANGE_TYPE t, UINT n, UINT base, UINT sp, UINT fl) {
+            if (nlrg >= 16) return;
+            lrg[nlrg] = { t, n, base, sp, (D3D12_DESCRIPTOR_RANGE_FLAGS)fl, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.DescriptorTable = { 1, &lrg[nlrg++] }; lps.push_back(p);
+        };
+        const RtSpaceUse& u2 = spUse[2];
+        int n2srv = (!bindless && u2.srv <= 2) ? (bindless ? 0 : 2) : std::min(u2.srv, 4);
+        for (int r = 0; r < n2srv; ++r)
+        {
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.Descriptor = { (UINT)r, 2, D3D12_ROOT_DESCRIPTOR_FLAG_NONE }; lps.push_back(p);
+        }
+        if (u2.srv > 4) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, u2.srvUnb ? UINT_MAX : (UINT)(u2.srv - 4), 4, 2, 5);
+        if (u2.uav) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, u2.uavUnb ? UINT_MAX : (UINT)u2.uav, 0, 2, 3);
+        if (u2.smp) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, u2.smpUnb ? UINT_MAX : (UINT)u2.smp, 0, 2, 1);
+        // FHitGroupSystemRootConstants at b0, space 2 (8 dwords covers both UE 5.0/5.1's 6 dwords and UE 5.3+'s 8 dwords)
+        {
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.Constants = { 0, 2, 8 }; lps.push_back(p);
+        }
+        for (UINT r = 1; r < cb2Count && r < 8; ++r)
+        {
+            D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            p.Descriptor = { r, 2, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; lps.push_back(p);
+        }
+        if (spUse.count(0))
+        {
+            const RtSpaceUse& u0 = spUse[0];
+            if (u0.srv) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, u0.srvUnb ? UINT_MAX : (UINT)u0.srv, 0, 0, 5);
+            const int maxInlineCb = 8;   // stay well under D3D12's local root signature size cap
+            if (u0.cb > maxInlineCb) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, (UINT)(u0.cb - maxInlineCb), maxInlineCb, 0, 4);
+            if (u0.smp) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, u0.smpUnb ? UINT_MAX : (UINT)u0.smp, 0, 0, 1);
+            if (u0.uav) ltable(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, u0.uavUnb ? UINT_MAX : (UINT)u0.uav, 0, 0, 3);
+            for (int r = 0; r < std::min(u0.cb, maxInlineCb); ++r)
+            {
+                D3D12_ROOT_PARAMETER1 p = {}; p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+                p.Descriptor = { (UINT)r, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC }; lps.push_back(p);
+            }
+        }
+        localRs = RootSigFromBlob(c, serializeRs(lps, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE));
+        if (!localRs) { ++c.rsFailed; return E_FAIL; }
+    }
+
+    // Assemble D3D12_STATE_OBJECT_TYPE_COLLECTION matching UE5's layout
+    std::vector<D3D12_EXPORT_DESC> exports(funcs.size());
+    std::vector<LPCWSTR> allExp(funcs.size()), localExp;
+    LPCWSTR chsExp = NULL, ahsExp = NULL, isExp = NULL;
+    for (size_t i = 0; i < funcs.size(); ++i)
+    {
+        exports[i] = { funcs[i].exportName.c_str(), funcs[i].rawName.c_str(), D3D12_EXPORT_FLAG_NONE };
+        allExp[i] = funcs[i].exportName.c_str();
+        if (funcs[i].kind != 7) localExp.push_back(funcs[i].exportName.c_str());
+        if (funcs[i].kind == 10 && !chsExp) chsExp = funcs[i].exportName.c_str();
+        else if (funcs[i].kind == 9 && !ahsExp) ahsExp = funcs[i].exportName.c_str();
+        else if (funcs[i].kind == 8 && !isExp) isExp = funcs[i].exportName.c_str();
+    }
+
+    D3D12_STATE_SUBOBJECT subs[12] = {};
+    UINT ns = 0;
+    D3D12_DXIL_LIBRARY_DESC libDesc = { { s.code.data(), s.code.size() }, (UINT)exports.size(), exports.data() };
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &libDesc };
+
+    D3D12_RAYTRACING_SHADER_CONFIG shCfg = { maxPayload, maxAttr };
+    UINT shCfgIdx = ns;
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &shCfg };
+
+    D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION shAssoc = { &subs[shCfgIdx], (UINT)allExp.size(), allExp.data() };
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION, &shAssoc };
+
+    wchar_t hgName[64]; swprintf_s(hgName, L"HitGroup_%016llx", (unsigned long long)id64);
+    D3D12_HIT_GROUP_DESC hgDesc = {};
+    if (chsExp || ahsExp || isExp)
+    {
+        hgDesc.HitGroupExport = hgName;
+        hgDesc.Type = isExp ? D3D12_HIT_GROUP_TYPE_PROCEDURAL_PRIMITIVE : D3D12_HIT_GROUP_TYPE_TRIANGLES;
+        hgDesc.AnyHitShaderImport = ahsExp;
+        hgDesc.ClosestHitShaderImport = chsExp;
+        hgDesc.IntersectionShaderImport = isExp;
+        subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hgDesc };
+    }
+
+    D3D12_RAYTRACING_PIPELINE_CONFIG pipeCfg = { 1 };
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pipeCfg };
+
+    D3D12_STATE_OBJECT_CONFIG soCfg = { D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS };
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &soCfg };
+
+    D3D12_GLOBAL_ROOT_SIGNATURE grsDesc = { globalRs };
+    subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &grsDesc };
+
+    D3D12_LOCAL_ROOT_SIGNATURE lrsDesc = { localRs };
+    D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION lrsAssoc = {};
+    if (localRs && !localExp.empty())
+    {
+        UINT lrsIdx = ns;
+        subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE, &lrsDesc };
+        lrsAssoc = { &subs[lrsIdx], (UINT)localExp.size(), localExp.data() };
+        subs[ns++] = { D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION, &lrsAssoc };
+    }
+
+    D3D12_STATE_OBJECT_DESC soDesc = { D3D12_STATE_OBJECT_TYPE_COLLECTION, ns, subs };
+    ID3D12StateObject* so = NULL;
+    HRESULT hr = c.dev5->CreateStateObject(&soDesc, IID_PPV_ARGS(&so));
+    if (so) so->Release();
+    return hr;
+}
+
 static HRESULT Build(Ctx& c, const Job& j)
 {
+    NvExt nv;
+    if (j.amp) NvExtAdd(nv, j.amp->code.data(), j.amp->code.size());
+    if (j.a) NvExtAdd(nv, j.a->code.data(), j.a->code.size());
+    if (j.b) NvExtAdd(nv, j.b->code.data(), j.b->code.size());
+
+    NvExtScope ext(c.dev, nv);
+    if (!ext.ok) return E_INVALIDARG;
+
+    if (j.a && j.a->freq == F_RT)
+        return BuildRtCollection(c, *j.a, nv);
+
     std::vector<Stage> st;
+    if (j.amp) st.push_back({ j.amp->freq, j.amp->code.data(), j.amp->code.size() });
     if (j.a) st.push_back({ j.a->freq, j.a->code.data(), j.a->code.size() });
     if (j.b) st.push_back({ j.b->freq, j.b->code.data(), j.b->code.size() });
     ID3D12RootSignature* rs = RootSig(c, st);
     if (!rs) { ++c.rsFailed; return E_FAIL; }
+
+    if (j.a && j.a->freq == F_MS)
+        return BuildMeshPso(c, rs, j.amp, j.a, j.b);
+
     ID3D12PipelineState* pso = NULL; HRESULT hr;
     if (j.a && j.a->freq == F_CS)
     {
@@ -742,9 +1110,6 @@ static bool FindOodle(const std::wstring& exe, const std::wstring& root, const T
     return false;
 }
 
-// shader hash -> job hash parts
-static UINT64 CodeHash(const std::vector<BYTE>& c) { static const BYTE z[16] = {}; return (c.size() >= 20 && memcmp(c.data() + 4, z, 16)) ? *(const UINT64*)(c.data() + 4) ^ *(const UINT64*)(c.data() + 12) : Fnv(c.data(), c.size()); }
-
 int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int limit, const std::wstring& donePath, const std::string& driver)
 {
     double t0 = NowMs();
@@ -782,9 +1147,14 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
     fflush(stdout);
 
     Ctx c; c.dev = dev;
+    dev->QueryInterface(IID_PPV_ARGS(&c.dev5));
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1 = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5 = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7 = {};
     UINT32 devLo = 0, devHi = 0;
     if (SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof(o1)))) { devLo = o1.WaveLaneCountMin; devHi = o1.WaveLaneCountMax; }
+    bool hasRtTier = c.dev5 && SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5))) && o5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
+    bool hasMeshTier = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof(o7))) && o7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
     auto runsHere = [&](const Shader& x) {   // a shader made for another GPU's wave width fails with E_INVALIDARG and is never used on this one
         UINT32 lo, hi; WaveLanes(x, lo, hi);
         if (!lo || !devLo) return true;
@@ -798,8 +1168,8 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
     std::unordered_map<UINT64, std::shared_ptr<Shader>> vsByOut;   // key = hash of output key list
     std::vector<std::pair<std::vector<UINT64>, std::shared_ptr<Shader>>> vsOutList;
     size_t skippedByKind[17] = {};   // by raw DXIL kind, 16 = none/unknown
-    size_t shadersDone = 0, jobsTotal = 0, skippedKinds = 0, noDxil = 0, skippedDone = 0, lonelyPs = 0, groupFail = 0;
-    size_t nCs = 0, nPair = 0, nVsOnly = 0, nPsBorrow = 0, vsForGs = 0;
+    size_t shadersDone = 0, jobsTotal = 0, skippedKinds = 0, sm5Skipped = 0, noDxil = 0, skippedDone = 0, lonelyPs = 0, groupFail = 0;
+    size_t nCs = 0, nPair = 0, nVsOnly = 0, nPsBorrow = 0, vsForGs = 0, nRt = 0, nMesh = 0;
     bool doneChecked = false, doneValid = true;
 
     for (auto& lib : libs)
@@ -831,23 +1201,29 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                 for (size_t q = 0; q + 28 <= n && q < 1024; ++q)
                     if (p[q] == 'D' && !memcmp(p + q, "DXBC", 4) && *(const UINT32*)(p + q + 24) <= n - q && *(const UINT32*)(p + q + 24) >= 32) { at = q; break; }
                 if (at == SIZE_MAX) { ++noDxil; continue; }
+                UINT32 idx = offs[k].second;
                 auto s = std::make_shared<Shader>();
                 s->code.assign(p + at, p + at + *(const UINT32*)(p + at + 24));
+                s->rawKind = DxilRawKind(s->code.data(), s->code.size());
                 s->freq = DxilKind(s->code.data(), s->code.size());
-                sh[offs[k].second] = s;
+                s->sha64 = idx < L.sha64.size() ? L.sha64[idx] : 0;
+                sh[idx] = s;
             }
         }
         // jobs
         std::vector<Job> jobs;
         std::vector<std::shared_ptr<Shader>> keep;
-        auto addJob = [&](const Shader* a, const Shader* b) {
-            UINT64 h = Fnv("GPLIB1", 6); if (a) { UINT64 x = CodeHash(a->code); h = Fnv(&x, 8, h); } if (b) { UINT64 x = CodeHash(b->code); h = Fnv(&x, 8, h); }
+        auto addJob = [&](const Shader* a, const Shader* b, const Shader* amp = NULL) {
+            UINT64 h = Fnv("GPLIB1", 6);
+            if (amp) { UINT64 x = CodeHash(amp->code); h = Fnv(&x, 8, h); }
+            if (a) { UINT64 x = CodeHash(a->code); h = Fnv(&x, 8, h); }
+            if (b) { UINT64 x = CodeHash(b->code); h = Fnv(&x, 8, h); }
             if (!seenJob.insert(h).second) return false;
-            jobs.push_back({ a, b, h, done.set.count(h) != 0 }); return true; };
+            jobs.push_back({ a, b, amp, h, done.set.count(h) != 0 }); return true; };
         std::unordered_set<const Shader*> paired;
         for (auto& m : L.maps)
         {
-            std::vector<const Shader*> vs, ps;
+            std::vector<const Shader*> vs, ps, ms, as;
             std::vector<std::vector<UINT64>> vout;
             for (UINT32 k = 0; k < m.second; ++k)
             {
@@ -857,6 +1233,8 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                 if (!runsHere(*x)) continue;
                 if (x->freq == F_VS) { if (std::find(vs.begin(), vs.end(), x) == vs.end()) vs.push_back(x); }
                 else if (x->freq == F_PS) { if (std::find(ps.begin(), ps.end(), x) == ps.end()) ps.push_back(x); }
+                else if (x->freq == F_MS && hasMeshTier) { if (std::find(ms.begin(), ms.end(), x) == ms.end()) ms.push_back(x); }
+                else if (x->freq == F_AS && hasMeshTier) { if (std::find(as.begin(), as.end(), x) == as.end()) as.push_back(x); }
             }
             for (auto* v : vs) { std::vector<SigEl> o; Sig(v->code.data(), v->code.size(), "OSG1", o); vout.push_back(SigKeys(o, false)); }
             for (auto* p : ps)
@@ -866,14 +1244,45 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                     if (std::includes(vout[k].begin(), vout[k].end(), in.begin(), in.end()))
                     { if (addJob(vs[k], p)) { ++nPair; paired.insert(vs[k]); paired.insert(p); } }
             }
+            if (!ms.empty())
+            {
+                const Shader* amp = as.empty() ? NULL : as[0];
+                if (amp) paired.insert(amp);
+                for (auto* msh : ms)
+                {
+                    std::vector<SigEl> mo; Sig(msh->code.data(), msh->code.size(), "OSG1", mo); auto mok = SigKeys(mo, false);
+                    bool matchedPs = false;
+                    for (auto* p : ps)
+                    {
+                        std::vector<SigEl> pi; Sig(p->code.data(), p->code.size(), "ISG1", pi); auto pin = SigKeys(pi, true);
+                        if (std::includes(mok.begin(), mok.end(), pin.begin(), pin.end()))
+                        {
+                            matchedPs = true;
+                            if (addJob(msh, p, amp)) { ++nMesh; paired.insert(msh); paired.insert(p); }
+                        }
+                    }
+                    if (!matchedPs && addJob(msh, NULL, amp)) { ++nMesh; paired.insert(msh); }
+                }
+            }
         }
         for (UINT32 s = 0; s < L.shaders; ++s)
         {
             if (!sh[s]) continue;
             Shader* x = sh[s].get();
             if (!seenCode.insert(CodeHash(x->code)).second) continue;
+            // DX11 / SM 5.0 fallback shaders (PCD3D_SM5) packed beside SM6 in UE5 archives: never used in DX12 SM6
+            if (x->rawKind < 0 && IsSm5Dxbc(x->code.data(), x->code.size())) { ++sm5Skipped; continue; }
             if (!runsHere(*x)) { ++otherGpu; continue; }
             if (x->freq == F_CS) { if (addJob(x, NULL)) ++nCs; }
+            else if (x->freq == F_RT && hasRtTier) { if (addJob(x, NULL)) ++nRt; }
+            else if (x->freq == F_MS && hasMeshTier)
+            {
+                if (!paired.count(x) && addJob(x, NULL)) ++nMesh;
+            }
+            else if (x->freq == F_AS && hasMeshTier)
+            {
+                if (!paired.count(x)) { ++skippedKinds; ++skippedByKind[14]; }
+            }
             else if (x->freq == F_VS)
             {
                 std::vector<SigEl> o; Sig(x->code.data(), x->code.size(), "OSG1", o); auto ok = SigKeys(o, false);
@@ -891,7 +1300,7 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                 for (auto& e : vsOutList) if (std::includes(e.first.begin(), e.first.end(), in.begin(), in.end())) { v = e.second.get(); break; }
                 if (v) { if (addJob(v, x)) { ++nPsBorrow; jobs.back().borrowed = true; } } else ++lonelyPs;
             }
-            else { ++skippedKinds; int rk = DxilRawKind(x->code.data(), x->code.size()); ++skippedByKind[(rk < 0 || rk > 15) ? 16 : rk]; }     // mesh / amplification / geometry / ray tracing: not yet
+            else { ++skippedKinds; int rk = x->rawKind; ++skippedByKind[(rk < 0 || rk > 15) ? 16 : rk]; }
         }
         // the driver cache may have been cleared since the done list was written: time a few "done" jobs once
         if (!doneChecked && getenv("GP_TRUST_DONE")) doneChecked = true;   // measurement aid: build only what the done list lacks
@@ -912,9 +1321,10 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
             jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const Job& j) { return j.wasDone; }), jobs.end());
             skippedDone += before - jobs.size();
         }
-        if (const char* only = getenv("GP_ONLY"))   // measurement aid: one kind of build only (cs / vs / ps / pair)
+        if (const char* only = getenv("GP_ONLY"))   // measurement aid: one kind of build only (cs / vs / ps / pair / rt / mesh)
             jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [only](const Job& j) {
-                const char* k = j.a && j.a->freq == F_CS ? "cs" : j.a && j.b ? (j.a->freq == F_VS && pairedKind(j) ? "pair" : "ps") : j.a ? "vs" : "ps";
+                const char* k = j.a && j.a->freq == F_CS ? "cs" : j.a && j.a->freq == F_RT ? "rt" : j.a && j.a->freq == F_MS ? "mesh"
+                              : j.a && j.b ? (j.a->freq == F_VS && pairedKind(j) ? "pair" : "ps") : j.a ? "vs" : "ps";
                 return strcmp(k, only) != 0; }), jobs.end());
         if (limit > 0 && jobs.size() > (size_t)limit) jobs.resize((size_t)limit);
         jobsTotal += jobs.size();
@@ -944,7 +1354,8 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                         iq->ClearStoredMessages(); iq->Release();
                     }
                     const Job& j = jobs[i];
-                    printf("FAIL %016llX 0x%08lX %s%s%s\n", (unsigned long long)jobs[i].hash, (unsigned long)hr, j.a ? (j.a->freq == F_CS ? "compute" : "vertex") : "", j.a && j.b ? "+" : "", j.b ? "pixel" : "");
+                    const char* aKind = !j.a ? "" : j.a->freq == F_CS ? "compute" : j.a->freq == F_RT ? "raytracing" : j.a->freq == F_MS ? "mesh" : "vertex";
+                    printf("FAIL %016llX 0x%08lX %s%s%s%s\n", (unsigned long long)jobs[i].hash, (unsigned long)hr, j.amp ? "amp+" : "", aKind, j.a && j.b ? "+" : "", j.b ? "pixel" : "");
                     if (getenv("GP_FAIL_DETAIL"))
                     {
                         auto dump = [](const char* what, const Shader* x, const char* tag) {
@@ -952,6 +1363,51 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
                             printf("  %s %s:", what, tag);
                             for (auto& e : v) printf(" %s%u r%u m%X sv%u t%u", e.name.c_str(), e.index, e.reg, e.mask, e.sysval, e.ctype);
                             printf("\n"); };
+                        if (j.a && j.a->freq == F_RT)
+                        {
+                            UINT32 rsz = 0; const BYTE* rd = Part(j.a->code.data(), j.a->code.size(), "RDAT", rsz);
+                            printf("  RT rdat=%u bytes:", rsz);
+                            if (rd && rsz >= 8)
+                            {
+                                UINT32 pc = RdU32(rd + 4);
+                                const BYTE *st = NULL, *rs = NULL, *fn = NULL; size_t stN = 0, rsN = 0, fnN = 0;
+                                for (UINT32 p = 0; p < pc && 8 + (size_t)p * 4 < rsz; ++p)
+                                {
+                                    size_t o = RdU32(rd + 8 + p * 4); if (o + 8 > rsz) continue;
+                                    UINT32 ty = RdU32(rd + o), sz = RdU32(rd + o + 4);
+                                    printf(" part(t=%u,sz=%u)", ty, sz);
+                                    if (ty == 1) { st = rd + o + 8; stN = sz; }
+                                    else if (ty == 3) { rs = rd + o + 8; rsN = sz; }
+                                    else if (ty == 4) { fn = rd + o + 8; fnN = sz; }
+                                }
+                                printf("\n");
+                                if (st && fn && fnN >= 8)
+                                {
+                                    UINT32 fc = RdU32(fn), fs = RdU32(fn + 4);
+                                    printf("  RT funcs=%u stride=%u:", fc, fs);
+                                    for (UINT32 f = 0; f < fc && 8 + (f + 1) * fs <= fnN; ++f)
+                                    {
+                                        const BYTE* r = fn + 8 + f * fs;
+                                        UINT32 mO = RdU32(r), uO = RdU32(r + 4), kd = RdU32(r + 16), pl = RdU32(r + 20), at = RdU32(r + 24);
+                                        printf(" [m='%s' u='%s' kind=%u pay=%u attr=%u]", mO < stN ? (const char*)st + mO : "?", uO < stN ? (const char*)st + uO : "?", kd, pl, at);
+                                    }
+                                    printf("\n");
+                                }
+                                if (st && rs && rsN >= 8)
+                                {
+                                    UINT32 rc = RdU32(rs), rss = RdU32(rs + 4);
+                                    printf("  RT res=%u stride=%u:", rc, rss);
+                                    for (UINT32 k = 0; k < rc && 8 + (k + 1) * rss <= rsN; ++k)
+                                    {
+                                        const BYTE* r = rs + 8 + k * rss;
+                                        UINT32 cls = RdU32(r), knd = RdU32(r + 4), sp = RdU32(r + 12), lo = RdU32(r + 16), hi = RdU32(r + 20), nm = RdU32(r + 24);
+                                        printf(" [c%u k%u s%u %u..%u '%s']", cls, knd, sp, lo, hi, nm < stN ? (const char*)st + nm : "?");
+                                    }
+                                    printf("\n");
+                                }
+                            }
+                            else printf(" NONE\n");
+                        }
                         if (j.a && j.a->freq == F_CS)
                         {
                             std::vector<Bind> bs; Psv0(j.a->code.data(), j.a->code.size(), bs);
@@ -986,8 +1442,9 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
         fflush(stdout);
         // shaders of this library are released here, except vertex shaders kept for later partners
     }
-    printf("SUMMARY pairs %zu, compute %zu, vertex-only %zu, pixel with a borrowed vertex shader %zu | already done %zu | pixel shaders with no partner %zu (geometry-shader passes), vertex shaders for geometry shaders %zu, other kinds not built yet %zu, for another GPU's wave size %zu, no DXIL %zu, groups unreadable %zu, root signatures failed %zu\n",
-        nPair, nCs, nVsOnly, nPsBorrow, skippedDone, lonelyPs, vsForGs, skippedKinds, otherGpu, noDxil, groupFail, c.rsFailed.load());
+    printf("SUMMARY pairs %zu, compute %zu, ray tracing %zu, mesh %zu, vertex-only %zu, pixel with a borrowed vertex shader %zu | already done %zu, DX11/SM5 skipped %zu | pixel shaders with no partner %zu (geometry-shader passes), vertex shaders for geometry shaders %zu, other kinds not built yet %zu, for another GPU's wave size %zu, no DXIL %zu, groups unreadable %zu, root signatures failed %zu\n",
+        nPair, nCs, nRt, nMesh, nVsOnly, nPsBorrow, skippedDone, sm5Skipped, lonelyPs, vsForGs, skippedKinds, otherGpu, noDxil, groupFail, c.rsFailed.load());
+    if (skippedKinds)
     {
         static const char* kn[17] = { "pixel", "vertex", "geometry", "hull", "domain", "compute", "ray tracing library", "raygen", "intersection", "any-hit", "closest-hit", "miss", "callable", "mesh", "amplification", "kind15", "no DXIL" };
         printf("NOT BUILT by kind:");
@@ -997,6 +1454,7 @@ int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int lim
     printf("DONE %zu %zu %zu %lld\n", c.built.load(), c.failed.load(), jobsTotal, (long long)(NowMs() - t0));
     fflush(stdout);
     for (auto& kv : c.rs) if (kv.second) kv.second->Release();
+    if (c.dev5) c.dev5->Release();
     return deviceLost ? 15 : 0;
 }
 
