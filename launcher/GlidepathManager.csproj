@@ -10,6 +10,10 @@
     <Version>0.8.0</Version>
     <Authors>Simon3Sarkis</Authors>
     <Product>Glidepath Manager</Product>
+    <AssemblyTitle>Glidepath Manager - installs and updates the Glidepath stutter fix in your games</AssemblyTitle>
+    <Company>Glidepath (open source)</Company>
+    <Description>Glidepath Manager - installs and updates the Glidepath stutter fix in your games</Description>
+    <Copyright>Glidepath contributors. Based on Ishimura Patch by lukeman3000. See LICENSE.</Copyright>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\glidepath.ico</ApplicationIcon>

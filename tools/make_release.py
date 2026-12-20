@@ -35,4 +35,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(src, top + name)
     for d in dirs:
         z.writestr(top + d, "")
+# nothing leaves without version information on our programs and diagnostics off (tools/release_check.py)
+sys.path.insert(0, str(root / "tools"))
+import release_check
+fails, _ = release_check.check(out, version)
+if fails:
+    out.unlink()
+    sys.exit("release check failed - zip deleted:\n  " + "\n  ".join(fails))
 print(out, f"{out.stat().st_size / 1e6:.1f} MB", len(files), "files")
