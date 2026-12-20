@@ -1,0 +1,34 @@
+// Version information for the Glidepath DLL (shown in the file's Properties > Details).
+// Source: https://github.com/Simon3Sarkis/glidepath
+#include <winres.h>
+// GP_VER_NUM (e.g. 0,8,1) and GP_VER_STR ("0.8.1") come from MOD_VERSION in glidepath.cpp (build.bat)
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION GP_VER_NUM,0
+ PRODUCTVERSION GP_VER_NUM,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Glidepath (open source)"
+            VALUE "FileDescription", "Glidepath - DirectX 12 stutter fix for games (loads the system DLL it stands in for)"
+            VALUE "FileVersion", GP_VER_STR
+            VALUE "InternalName", "glidepath"
+            VALUE "LegalCopyright", "Glidepath contributors. Based on Ishimura Patch by lukeman3000. See LICENSE."
+            VALUE "OriginalFilename", "glidepath.dll"
+            VALUE "ProductName", "Glidepath"
+            VALUE "ProductVersion", GP_VER_STR
+            VALUE "Comments", "https://github.com/Simon3Sarkis/glidepath"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
