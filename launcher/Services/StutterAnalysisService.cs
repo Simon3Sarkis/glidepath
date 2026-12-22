@@ -248,7 +248,7 @@ public static class StutterAnalysisService
         game.VerdictText = "This is in the game's own code. Turn on Diagnose stutters (For troubleshooting) and play once: it names what the game was doing in each of these.";
         if (isUe)
         {
-            bool ueEnabled = !ini.TryGetValue("UE:Enabled", out var ueEn) || ueEn.Trim() != "0";
+            bool ueEnabled = ini.TryGetValue("UE:Enabled", out var ueEn) && ueEn.Trim() != "0";   // off unless the ini turns it on, like the DLL
             var ueLines = EngineTweaksService.ReadSection(IniService.IniPath(g), EngineTweaksService.Section);
             if ((!ueEnabled || ueLines.Count == 0) && ueStreamingSpikes > 0)
             {

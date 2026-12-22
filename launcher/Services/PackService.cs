@@ -18,7 +18,11 @@ public class PackService
     public const string FileFilter = "Glidepath game pack (*.gppack)|*.gppack|All files|*.*";
     const long MaxPackBytes = 256L << 20;
     static readonly string[] SharedTextExt = { ".txt", ".ini", ".json", ".csv" };
-    static readonly string[] DroppedSections = { "Diagnostics", "Benchmark" };   // testing-only settings never travel in a pack
+    // the only sections that travel in a pack. Left out: test tools (Diagnostics, Benchmark, Input), and addresses in the
+    // game's program and console commands ([UE.Symbols], [UE.Console], [UE.Commands])
+    static readonly string[] SharedSections = { "Glidepath", "Fix", "Shaders", "Streaming", "Preload", "FrameRate", "Reflex", "Overlay", "Prefetch",
+                                                "Advanced", "UE", "UE.SystemSettings", "UE.Live", "UE.Live.Set", "Witcher3", "Mono", "Environment" };
+    static readonly Regex UpFolders = new(@"^\.\.([\\/]\.\.){0,3}$", RegexOptions.Compiled);   // "..\..": Saved beside the game (Lies of P)
 
     readonly AppPaths _paths;
     readonly string _importDir;
@@ -103,22 +107,24 @@ public class PackService
     /// Puts the pack's settings (old glidepath.ini kept as glidepath.ini.before-pack), its recipe and the chosen
     /// extras into the game folder. The Glidepath DLL must already be installed.
     /// </summary>
-    public InstallResult Install(GameEntry g, GamePack pack, ICollection<string> extraIds)
+    /// <param name="keepSettings">The player set this game up before installing: their glidepath.ini stays as it is.</param>
+    /// <param name="newSettings">glidepath.ini was only just made, so there is nothing of the player's to keep a copy of.</param>
+    public InstallResult Install(GameEntry g, GamePack pack, ICollection<string> extraIds, bool keepSettings = false, bool newSettings = false)
     {
         var done = new List<string>();
         var warn = new List<string>();
         var builtIn = pack.BuiltIn ? pack : BuiltIn(g);
 
         // settings
-        if (!string.IsNullOrEmpty(pack.Settings))
+        if (!string.IsNullOrEmpty(pack.Settings) && !keepSettings)
         {
             string src = Inside(pack.Dir, pack.Settings);
             if (!File.Exists(src)) throw new FileNotFoundException($"The pack's settings file {pack.Settings} is missing.");
             string ini = IniService.IniPath(g);
-            if (File.Exists(ini)) File.Copy(ini, ini + ".before-pack", true);
+            if (!newSettings) IniService.KeepBeforeSetup(ini);
             string text = File.ReadAllText(src);
             if (pack.BuiltIn) File.Copy(src, ini, true);   // ships with Glidepath: installed as written (the caller then sizes its video memory for this card)
-            else File.WriteAllText(ini, SanitizeIni(text), new UTF8Encoding(false));
+            else IniService.WriteText(ini, SanitizeIni(text));
             done.Add("settings");
         }
 
@@ -157,6 +163,17 @@ public class PackService
         var rec = LoadRecords().TryGetValue(g.Id, out var r) ? r : new PackInstallRecord();
         rec.Title = pack.Title;
         rec.InstalledUtc = DateTime.UtcNow;
+        try { AddExtras(g, pack, builtIn, extraIds, rec, done, warn); }
+        finally
+        {
+            // also when copying stopped halfway: what did get in has to be known to be taken out again
+            if (rec.Files.Count + rec.Dirs.Count + rec.Backups.Count > 0 || rec.Extras.Count > 0) SaveRecord(g.Id, rec);
+        }
+        return new InstallResult(done, warn);
+    }
+
+    void AddExtras(GameEntry g, GamePack pack, GamePack? builtIn, ICollection<string> extraIds, PackInstallRecord rec, List<string> done, List<string> warn)
+    {
         var installedExtras = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string id in extraIds)
         {
@@ -190,9 +207,6 @@ public class PackService
             lists++;
         }
         if (lists > 0) done.Add(lists == 1 ? "1 list from the tester's play" : $"{lists} lists from the tester's play");
-
-        if (rec.Files.Count + rec.Dirs.Count + rec.Backups.Count > 0 || rec.Extras.Count > 0) SaveRecord(g.Id, rec);
-        return new InstallResult(done, warn);
     }
 
     public bool ExtraPresent(GameEntry g, PackExtra ex) =>
@@ -211,7 +225,8 @@ public class PackService
             string dst = Path.Combine(g.BinDir, rel);
             if (rel.Equals(g.ProxyDll, StringComparison.OrdinalIgnoreCase))
                 return $"'{ex.Label}' needs {rel}, which Glidepath itself uses in this game.";
-            if (IsCode(rel) && File.Exists(dst) && !SameBytes(f, dst) && !rel.Contains(Path.DirectorySeparatorChar))
+            bool ours = rec.Files.Contains(rel, StringComparer.OrdinalIgnoreCase);   // an earlier version of this pack put it there
+            if (IsCode(rel) && File.Exists(dst) && !ours && !SameBytes(f, dst) && !rel.Contains(Path.DirectorySeparatorChar))
                 return $"{rel} in the game's folder belongs to another mod, so '{ex.Label}' wasn't installed. Remove or rename that file first.";
         }
 
@@ -293,21 +308,30 @@ public class PackService
             try { if (!Directory.EnumerateFileSystemEntries(p).Any()) { Directory.Delete(p, false); n++; } } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         all.Remove(g.Id);
-        File.WriteAllText(_recordsPath, JsonSerializer.Serialize(all, Json));
+        WriteRecords(all);
         return n;
     }
 
-    public PackInstallRecord? Record(GameEntry g) => LoadRecords().TryGetValue(g.Id, out var r) ? r : null;
+    public PackInstallRecord? Record(GameEntry g)
+    {
+        try { return LoadRecords().TryGetValue(g.Id, out var r) ? r : null; }
+        catch (IOException) { return null; }
+    }
 
     Dictionary<string, PackInstallRecord> LoadRecords()
     {
-        try
+        if (File.Exists(_recordsPath))
         {
-            if (File.Exists(_recordsPath))
-                return JsonSerializer.Deserialize<Dictionary<string, PackInstallRecord>>(File.ReadAllText(_recordsPath), Json)
-                       ?? new Dictionary<string, PackInstallRecord>();
+            string text = File.ReadAllText(_recordsPath);   // can't be read right now: an error, not "no packs installed"
+            try
+            {
+                if (JsonSerializer.Deserialize<Dictionary<string, PackInstallRecord>>(text, Json) is { } all)
+                    return new Dictionary<string, PackInstallRecord>(all, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (JsonException) { }
+            // damaged: kept aside instead of being overwritten by the next save
+            try { File.Copy(_recordsPath, _recordsPath + ".damaged", false); } catch (IOException) { }
         }
-        catch { }
         return new Dictionary<string, PackInstallRecord>(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -315,8 +339,10 @@ public class PackService
     {
         var all = LoadRecords();
         all[gameId] = rec;
-        File.WriteAllText(_recordsPath, JsonSerializer.Serialize(all, Json));
+        WriteRecords(all);
     }
+
+    void WriteRecords(Dictionary<string, PackInstallRecord> all) => IniService.WriteText(_recordsPath, JsonSerializer.Serialize(all, Json));
 
     // ------------------------------------------------------------------ import
 
@@ -379,6 +405,11 @@ public class PackService
                 string dst = Path.Combine(dir, Path.GetRelativePath(tmp, f));
                 Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
                 File.Copy(f, dst, true);
+            }
+            if (!string.IsNullOrEmpty(p.Settings))
+            {
+                string settings = Inside(dir, p.Settings);
+                File.WriteAllText(settings, SanitizeIni(File.ReadAllText(settings)), new UTF8Encoding(false));
             }
             File.WriteAllText(Path.Combine(dir, "pack.json"), JsonSerializer.Serialize(p, Json));
             p.Dir = dir;
@@ -530,29 +561,41 @@ public class PackService
     // ------------------------------------------------------------------ helpers
 
     /// <summary>
-    /// A glidepath.ini fit to share: testing-only sections ([Diagnostics], [Benchmark]) are dropped, and so is any
-    /// value that names a folder on someone's PC.
+    /// A glidepath.ini fit to share: only known settings travel (see SharedSections), and never a value that names a
+    /// folder on someone's PC or a file outside the game's folder.
     /// </summary>
     public static string SanitizeIni(string text)
     {
         string nl = text.Contains("\r\n") ? "\r\n" : "\n";
         var outLines = new List<string>();
         bool drop = false;
+        string sec = "";
         foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
         {
             string t = line.Trim();
             if (t.StartsWith('[') && t.EndsWith(']'))
             {
-                drop = DroppedSections.Any(s => s.Equals(t[1..^1].Trim(), StringComparison.OrdinalIgnoreCase));
+                sec = t[1..^1].Trim();
+                drop = !SharedSections.Contains(sec, StringComparer.OrdinalIgnoreCase);
                 if (drop) { while (outLines.Count > 0 && outLines[^1].TrimStart().StartsWith(';')) outLines.RemoveAt(outLines.Count - 1); }
             }
             if (drop) continue;
             int eq = t.IndexOf('=');
             if (eq > 0 && t[0] != ';' && Regex.IsMatch(t[(eq + 1)..], @"[A-Za-z]:[\\/]|\\\\|%[A-Za-z]+%")) continue;
+            if (eq > 0 && t[0] != ';' && !MayShare(sec, t[..eq].Trim(), t[(eq + 1)..].Trim())) continue;
             outLines.Add(line);
         }
         while (outLines.Count > 0 && outLines[^1].Trim().Length == 0) outLines.RemoveAt(outLines.Count - 1);
         return string.Join(nl, outLines) + nl;
+    }
+
+    static bool MayShare(string sec, string key, string value)
+    {
+        bool Sec(string s) => sec.Equals(s, StringComparison.OrdinalIgnoreCase);
+        // variables for the whole game process: only the memory library's own switches
+        if (Sec("Environment")) return key.Equals("Enabled", StringComparison.OrdinalIgnoreCase) || (key.StartsWith("MIMALLOC_", StringComparison.OrdinalIgnoreCase) && int.TryParse(value, out _));
+        if (Sec("UE") && key.Equals("ConfigFolder", StringComparison.OrdinalIgnoreCase)) return !value.Contains("..") || UpFolders.IsMatch(value);
+        return !Regex.IsMatch(value, @"(^|[\\/])\.\.([\\/]|$)");
     }
 
     static bool IsCode(string rel) => rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)

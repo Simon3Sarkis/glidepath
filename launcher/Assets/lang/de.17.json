@@ -1,0 +1,7 @@
+{
+ "53440e448e": "Der Durchlauf von {0} zählt nicht: Das Spiel lief noch mit den vorherigen Einstellungen. Schließe das Spiel, starte es neu und mach den Durchlauf noch einmal.",
+ "2775686058": "Der Ordnername des Spiels enthält Buchstaben, die ältere Dateifunktionen von Windows nicht lesen können, und die DLL von Glidepath nutzt diese. Sie findet ihre Einstellungen dort vielleicht nicht. Verschiebe das Spiel in einen Ordner mit einfachen Buchstaben, falls Glidepath nichts bewirkt.",
+ "67862b84a1": "Erlaubt: 0 oder {0}–{1}",
+ "aa33cf3ac7": "Deine Grafikkarte hat sich geändert ({0} → {1}). Bereite die Shader erneut vor.",
+ "2b55040fc5": "Der Download ist beschädigt angekommen (es ist nicht die Datei, die GitHub angibt), daher wurde nichts geändert. Versuche es noch einmal."
+}

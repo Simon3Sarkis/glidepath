@@ -324,6 +324,7 @@ public class SettingRow : Observable
         {
             if (!IsNumber) return "";
             if (!int.TryParse(_value, out int n)) return "Enter a whole number";
+            if (Def.MinOn > 0 && n != 0 && (n < Def.MinOn || n > Def.Max)) return $"Allowed: 0, or {Def.MinOn}–{Def.Max}";
             if (n < Def.Min || n > Def.Max) return $"Allowed: {Def.Min}–{Def.Max}";
             return "";
         }

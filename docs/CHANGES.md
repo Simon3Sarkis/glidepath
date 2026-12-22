@@ -7,6 +7,31 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- Bug fixes in the DLL after a read-through of the whole code (2026-12-21). Tested offline only, not played yet:
+  - `ue5.cpp`: a full disk while the game's Engine.ini was written could swap it for half a file; now the game's own file
+    stays. Lines longer than 1023 characters are written back whole (they were cut).
+  - `pso.cpp` / `rtpso.cpp`: a recording that doesn't fit in memory is skipped for the session instead of crashing the game
+    or being deleted. New `[Shaders] MaxRecordingMB = 2048`: how big glidepath_pipelines.bin may get (ray tracing: 1 GB,
+    fixed). Ray tracing records cut short by a full disk are taken back off, as the others already were.
+  - `rtpso.cpp`: at most 20,000 ray tracing state objects of the game's are kept, 500 of them grown from another; there was
+    no limit. Most seen in a game so far: 2,492.
+  - `glidepath.cpp`: the freeze report asks only fences it keeps alive; a wait of more than 5 s for the render target clears
+    no longer reuses a command list the graphics card is still running; shaders are prepared without a wait when Glidepath
+    finds a device the game made before the hook (one of the two ways it finds it was missed).
+  - `pso.cpp`: `AheadLibrary` no longer switches itself off over a shader with more than 16 constant buffers.
+  - `uearchive.cpp`: a shader archive too big for the free memory is skipped.
+  - `safemode.cpp`: a settings file without `[UE] Enabled` counts as off there too.
+- Bug fixes in Glidepath Manager (2026-12-21):
+  - "Install" uses the setup that is shown (Lies of P: it wrote the other one of the two), keeps the player's changes, and
+    every undo has its own dated copy of the settings (last ten).
+  - Settings files are read as Windows reads them when a key or section is in there twice, and are written in one go.
+  - A game pack can only bring the settings a pack is meant to have; anything reaching outside the game's folder is dropped.
+  - Anti-cheat is looked for by more names, two folders deep, and in games added by hand.
+  - Uninstall removes all of Glidepath's own files (recorded shaders and benchmark runs stay unless asked).
+  - Safe mode's "Keep these off" uses the DLL's own list; `tools/release_check.py` compares the two.
+  - A tuning run counts only if the game was started again after the change. A changed graphics card asks for the shaders to
+    be prepared again. The update is checked against GitHub's SHA-256.
+- `glidepath.default.ini` has the sections and settings it was missing (`[Overlay]`, `[Benchmark]`, `[Prefetch]` and others).
 - The log line for a pipeline a game thread had to wait for now says, for a compute pipeline, why it wasn't built
   ahead: shader not found in memory yet, queued but not built yet, built with another layout, or no layout known
   (Witchfire run 2: one compute pipeline held the RHI thread 21 ms in play and nothing said why). Offline test

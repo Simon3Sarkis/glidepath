@@ -1,0 +1,7 @@
+{
+ "53440e448e": "Le test de {0} ne compte pas : le jeu tournait encore avec les réglages précédents. Fermez le jeu, relancez-le et refaites le test.",
+ "2775686058": "Le nom du dossier du jeu contient des lettres que les anciennes fonctions de fichiers de Windows ne savent pas lire, et la DLL de Glidepath les utilise. Elle risque de ne pas y trouver ses réglages. Déplacez le jeu dans un dossier aux lettres simples si Glidepath ne fait rien.",
+ "67862b84a1": "Autorisé : 0, ou {0}–{1}",
+ "aa33cf3ac7": "Votre carte graphique a changé ({0} → {1}). Préparez à nouveau les shaders.",
+ "2b55040fc5": "Le téléchargement est arrivé endommagé (ce n'est pas le fichier indiqué par GitHub), donc rien n'a été modifié. Réessayez."
+}

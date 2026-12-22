@@ -135,7 +135,11 @@ public static class CleanupService
         foreach (var f in dir.EnumerateFiles("glidepath*"))
         {
             if (f.Name.Equals("glidepath.ini", StringComparison.OrdinalIgnoreCase)) continue;
-            if (f.Extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+            // only what Glidepath writes ("glidepath_..." and "glidepath.<log, ini ...>"): never programs, and never the app's own
+            // files when someone unpacked it into the game's folder
+            if (f.Name.Length < 10 || f.Name[9] is not ('_' or '.')) continue;
+            if (f.Extension.ToLowerInvariant() is ".dll" or ".exe" or ".zip" or ".ico" or ".gppack") continue;
+            if (f.Name.Equals("glidepath.default.ini", StringComparison.OrdinalIgnoreCase)) continue;
             if (f.Name.Equals(VersionKeepService.LockFile, StringComparison.OrdinalIgnoreCase)) continue;   // the DLL stays, so its lock does too
             if (f.IsReadOnly) f.IsReadOnly = false;
             f.Delete(); n++;

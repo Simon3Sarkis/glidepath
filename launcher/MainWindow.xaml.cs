@@ -137,7 +137,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         foreach (var g in _games.Where(IsDx12Visible)) _ = _covers.LoadAsync(g);
     }
 
-    static bool IsDx12Visible(GameEntry g) => g.IsDx12 || g.IsInstalled || g.HasProfile;
+    static bool IsDx12Visible(GameEntry g) => g.IsDx12 || g.IsInstalled || g.HasProfile || g.IsCustom;   // what the player added is always shown
 
     void RefreshLibraryHeader()
     {
@@ -375,9 +375,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             list.Add("This game can run in DirectX 11 or 12. Glidepath's stutter fixes work only when it runs in DirectX 12 (check the game's graphics settings or launch options); in DirectX 11 you get the frame rate cap, stats and benchmarks.");
         if (g.HasAntiCheat)
             list.Add($"This game uses {g.AntiCheat}. Anti-cheat may stop Glidepath from loading, and adding files to an online game can get your account banned. Only use it where the game allows mods, such as offline modes.");
-        if (g.IsScanned && !g.ProxyImported)
+        if ((g.IsScanned || g.IsCustom) && !g.ProxyImported)
             list.Add($"This game's program doesn't load winmm.dll, version.dll, dinput8.dll or dxgi.dll, the names Glidepath can use. It may never start Glidepath. Check for a glidepath.log in the game folder after playing.");
-        if (g.IsScanned && g.CanUseGlidepath && !g.HasProfile)
+        if (!IniService.PathWorks(g.BinDir))
+            list.Add("The game's folder has letters in its name that Windows' older file functions can't read, and Glidepath's DLL uses those. It may not find its settings there. Move the game to a folder with plain letters if Glidepath does nothing.");
+        if ((g.IsScanned || g.IsCustom) && g.CanUseGlidepath && !g.HasProfile)
             list.Add(g.Engine.StartsWith("UE")
                 ? "There's no ready-made setup for this game yet, so it gets the general Unreal Engine setup. If it misbehaves, uninstall it from the ⋯ menu."
                 : g.Api == "D3D11"
@@ -442,7 +444,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var g = _game!;
         string iniPath = IniService.IniPath(g);
-        string source = File.Exists(iniPath) ? iniPath : _ini.TemplateFor(g, SelectedVariant?.File);
+        string source = File.Exists(iniPath) ? iniPath : _ini.TemplateFor(g, SelectedSetupFile);
         var values = IniService.Read(source);
         foreach (var r in _rows) r.PropertyChanged -= Row_PropertyChanged;
         bool isUe = g.Engine.StartsWith("UE");
@@ -609,7 +611,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var changes = new List<(string, string, string)> { ("UE", "Enabled", enabled ? "1" : "0") };
         if (enabled && _engineOrigFolder.Length == 0)
             changes.Add(("UE", "ConfigFolder", EngineTweaksService.FindConfigFolder(_game!).folder));
-        _ini.Write(_game!, changes);
+        _ini.Write(_game!, changes, SelectedSetupFile);
         if (enabled)
             _ini.ReplaceSection(_game!, EngineTweaksService.Section,
                 new[] { "; Set in Glidepath Manager (Streaming and memory clean-up). One Unreal console variable per line;",
@@ -667,7 +669,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             var changes = _rows.Where(r => r.IsDirty).Select(r => (r.Def.Section, r.Def.Key, r.Value)).ToList();
-            if (changes.Count > 0) _ini.Write(_game, changes);
+            if (changes.Count > 0) _ini.Write(_game, changes, SelectedSetupFile);
             SaveEngineCard();
             var values = IniService.Read(IniService.IniPath(_game));
             foreach (var r in _rows) r.Reload(values.TryGetValue($"{r.Def.Section}:{r.Def.Key}", out var v) ? v : null);
@@ -695,18 +697,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_game == null || EngineCard.Visibility != Visibility.Visible) return;
         string iniPath = IniService.IniPath(_game);
-        string source = File.Exists(iniPath) ? iniPath : _ini.TemplateFor(_game, SelectedVariant?.File);
+        string source = File.Exists(iniPath) ? iniPath : _ini.TemplateFor(_game, SelectedSetupFile);
         LoadEngineCard(IniService.Read(source), source);
     }
 
     void UseSetup_Click(object sender, RoutedEventArgs e)
     {
         if (_game == null) return;
-        if (SelectedPack != null) { PackInstall_Click(sender, e); return; }
+        if (SelectedPack != null) { InstallPack(keepSettings: false); return; }
         if (!_game.IsInstalled) { Install_Click(sender, e); return; }
         if (SelectedVariant is not ProfileVariant v) return;
         string src = _ini.TemplateFor(_game, v.File);
         if (!File.Exists(src)) { ShowError($"The setup file {v.File} is missing from the profiles folder."); return; }
+        if (!ConfirmLeave()) return;   // unsaved changes would be gone, and missing from the copy that is kept
         bool off = v.File == CleanupService.EverythingOffFile;
         if (File.Exists(IniService.IniPath(_game)) &&
             Loc.Box(this, off ? Loc.F("Turn everything off in {0}?\n\nGlidepath stays installed but does nothing, and its lines come out of the game's Engine.ini. Your current settings are kept, so you can put them back from the ⋯ menu.", _game.Name)
@@ -716,7 +719,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             string ini = IniService.IniPath(_game);
             if (off) CleanupService.RemoveEngineLines(_game);   // before the ini that names the lines is replaced
-            if (File.Exists(ini)) File.Copy(ini, ini + ".before-pack", true);
+            IniService.KeepBeforeSetup(ini);
             File.Copy(src, ini, true);
             bool sized = OptimizerService.FitNewSettings(_ini, _game, _hw) > 0;
             LoadSettings();
@@ -750,17 +753,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     // ------------------------------------------------------------------ install / uninstall / play
 
+    /// <summary>Before a first install, whichever button starts it: a game with anti-cheat, or one Glidepath does nothing in.</summary>
+    bool ConfirmRisk(GameEntry g)
+    {
+        if (g.IsInstalled || (g.CanUseGlidepath && !g.HasAntiCheat)) return true;
+        string why = !g.CanUseGlidepath ? $"{g.Name} uses {g.ApiText}, so Glidepath won't do anything in it."
+                                        : $"{g.Name} uses {g.AntiCheat}. Using mods online can get your account banned.";
+        return Loc.Box(this, why + "\n\nInstall Glidepath anyway?", "Install Glidepath", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+    }
+
     void Install_Click(object sender, RoutedEventArgs e)
     {
         if (_game == null) return;
-        if (!_game.IsInstalled && (!_game.CanUseGlidepath || _game.HasAntiCheat))
-        {
-            string why = !_game.CanUseGlidepath ? $"{_game.Name} uses {_game.ApiText}, so Glidepath won't do anything in it."
-                                                 : $"{_game.Name} uses {_game.AntiCheat}. Using mods online can get your account banned.";
-            if (Loc.Box(this, why + "\n\nInstall Glidepath anyway?", "Install Glidepath", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
-                return;
-        }
-        if (_rows.Any(r => r.IsDirty) && !SaveSettings()) return;
+        // the chosen setup is a pack: install the whole of it (its fixes and recipes too), not a ready-made setup in its place
+        if (!_game.IsInstalled && SelectedPack != null) { InstallPack(keepSettings: true); return; }
+        if (!ConfirmRisk(_game)) return;
+        if ((_rows.Any(r => r.IsDirty) || EngineDirty) && !SaveSettings()) return;
         try
         {
             bool wasInstalled = _game.IsInstalled;
@@ -1087,7 +1095,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var g = _game!;
         string iniPath = IniService.IniPath(g);
-        return IniService.Read(File.Exists(iniPath) ? iniPath : _ini.TemplateFor(g, SelectedVariant?.File));
+        return IniService.Read(File.Exists(iniPath) ? iniPath : _ini.TemplateFor(g, SelectedSetupFile));
     }
 
     void FillWhy(LogSummary log, SessionData? frames)
@@ -1215,7 +1223,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             if (b.Text == null) { if (File.Exists(b.Path)) File.Delete(b.Path); }
-            else File.WriteAllText(b.Path, b.Text, new System.Text.UTF8Encoding(false));
+            else { IniService.KeepBeforeSetup(b.Path); IniService.WriteText(b.Path, b.Text); }   // anything changed since the tuning isn't lost
         }
         catch (Exception ex) { ShowError("Couldn't undo: " + ex.Message); return; }
         _optimizeBackup = null;
@@ -1310,7 +1318,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_game == null) return;
         string backup = OptimizeBackupPath(_game);
-        try { File.Copy(backup, IniService.IniPath(_game), true); }
+        try { IniService.KeepBeforeSetup(IniService.IniPath(_game)); File.Copy(backup, IniService.IniPath(_game), true); }   // changes since the tuning are kept beside it
         catch (Exception ex) { ShowError("Couldn't put the old settings back: " + ex.Message); return; }
         DeleteOptimizeBackup(_game);
         _optimizeBackup = null;

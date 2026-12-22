@@ -97,8 +97,6 @@
 "6fc67f4fed": "O quadro não passou tempo notável com memória de vídeo, shaders ou esperas pelo driver. O tempo foi para o código do próprio jogo: carregar e iniciar coisas na área, física, scripts ou áudio.",
 "233cfb206f": "{0} delas parecem paradas de streaming de níveis da Unreal Engine ou de coleta de lixo forçada na thread do jogo, e os ajustes de streaming de UE do Glidepath estão desligados agora. Clique em Ajustar para meu PC na aba Configurações para ligá-los.",
 "6ce6cdde26": "Principalmente no código do próprio jogo. Em jogos da Unreal Engine, parte disso é streaming de níveis e limpeza de memória, que as configurações de 'Streaming e limpeza de memória' podem espalhar por mais quadros.",
-"96b334727a": "roda o jogo no chiplet com o cache extra, onde o código de jogos roda mais rápido",
-"60ea344011": "Isto está no código do próprio jogo, então não dá para remover de fora. Uma coisa pode fazer esse código rodar mais rápido neste PC: manter o jogo no chiplet do processador com o cache extra.",
 "a9a04e42ad": "Fluido durante o jogo: as únicas travadas foram em torno dos carregamentos.",
 "f603b0174b": "Nenhuma travada na última sessão.",
 "679d78c68c": "Principalmente: {0}.",

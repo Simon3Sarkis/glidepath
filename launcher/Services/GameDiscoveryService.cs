@@ -78,7 +78,10 @@ public class GameDiscoveryService
     public List<GameEntry> DiscoverGames(RegistryRoot registry, HardwareInfo hw, Dictionary<string, WarmRecord> warmRecords, IEnumerable<string> extraRoots,
                                         IProgress<string>? progress = null)
     {
-        var scanned = new ScanService(_paths).Scan(extraRoots, progress);
+        var scan = new ScanService(_paths);
+        var customs = LoadCustomGames().Where(c => !string.IsNullOrWhiteSpace(c.ExePath) && File.Exists(c.ExePath))
+                                       .Select(c => (c, facts: scan.Inspect(c.ExePath))).ToList();
+        var scanned = scan.Scan(extraRoots, progress);
         _steamInstallDirs = null;
         var roots = GetGameSearchRoots(extraRoots);
         var results = new List<GameEntry>();
@@ -105,9 +108,8 @@ public class GameDiscoveryService
             results.Add(entry);
         }
 
-        foreach (var custom in LoadCustomGames())
+        foreach (var (custom, facts) in customs)
         {
-            if (string.IsNullOrWhiteSpace(custom.ExePath) || !File.Exists(custom.ExePath)) continue;
             string binDir = Path.GetDirectoryName(custom.ExePath) ?? "";
             if (results.Any(r => string.Equals(r.BinDir, binDir, StringComparison.OrdinalIgnoreCase))) continue;
             var entry = new GameEntry
@@ -122,6 +124,15 @@ public class GameDiscoveryService
                 LatestVersion = registry.Version,
                 SteamAppId = FindSteamAppId(binDir),
             };
+            if (facts != null)
+            {
+                entry.Api = facts.Api;
+                entry.AntiCheat = facts.AntiCheat;
+                entry.ProxyImported = facts.ProxyImported;
+                // the name this game really loads, unless Glidepath already sits there under the saved one
+                string saved = Path.Combine(binDir, custom.ProxyDll);
+                if (facts.ProxyImported && !(File.Exists(saved) && IniService.IsGlidepathDll(saved))) entry.ProxyDll = facts.ProxyDll;
+            }
             RefreshGameStatus(entry, hw, warmRecords);
             results.Add(entry);
         }
@@ -216,6 +227,9 @@ public class GameDiscoveryService
         else if (warm == null) { g.CacheDetail = "Recorded shaders haven't been prepared for your graphics driver yet."; g.NeedsRebake = true; }
         else if (hw.DriverVersion != "unknown" && !string.Equals(warm.DriverVersion, hw.DriverVersion, StringComparison.OrdinalIgnoreCase))
         { g.CacheDetail = $"Your graphics driver changed ({warm.DriverVersion} → {hw.DriverVersion}). Prepare the shaders again."; g.NeedsRebake = true; }
+        else if (warm.GpuName.Length > 0 && !hw.GpuName.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) && hw.GpuName.Length > 0 &&
+                 !string.Equals(warm.GpuName, hw.GpuName, StringComparison.OrdinalIgnoreCase))
+        { g.CacheDetail = $"Your graphics card changed ({warm.GpuName} → {hw.GpuName}). Prepare the shaders again."; g.NeedsRebake = true; }
         else if (Math.Abs(warm.PipelinesFileSize - g.PipelinesBytes) > 4096)
         { g.CacheDetail = "New shaders were recorded since they were last prepared."; g.NeedsRebake = true; }
         else { g.CacheDetail = $"Prepared for driver {warm.DriverVersion} on {warm.WarmedAtUtc.ToLocalTime():d MMM yyyy}."; g.NeedsRebake = false; }

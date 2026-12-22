@@ -31,7 +31,8 @@ public record SettingDef(
     int Max = int.MaxValue,
     string Unit = "",
     string Hint = "",
-    bool Essential = false);
+    bool Essential = false,
+    int MinOn = 0);   // the smallest value that isn't 0 (0 = off or automatic); the DLL doesn't use anything between
 
 public record SettingGroup(string Id, string Title, string Glyph, string Summary);
 
@@ -157,7 +158,7 @@ public static class SettingCatalog
         new(GMemory, "Fix", "MaxPoolMB", "Most video memory to reserve",
             "The most graphics memory the pool may hold. 0 = automatic: 30% of what Windows gives the game (40% from " +
             "12 GB, 50% from 18 GB; at least 512 MB on cards under 6 GB), and it never grows once the card is 90% full.\n\nOnly set a number if the game runs out of video memory.",
-            SettingKind.Number, "0", Advanced: true, Min: 0, Max: 16384, Unit: "MB (0 = automatic)",
+            SettingKind.Number, "0", Advanced: true, Min: 0, Max: 16384, MinOn: 256, Unit: "MB (0 = automatic)",
             Hint: "0 picks a safe amount for your card. Only change it if the game runs out of video memory."),
         new(GMemory, "Fix", "MaxResourceKB", "Largest piece handed out",
             "Requests bigger than this go to Windows as normal. Raise it to 131072 (128 MB) when pooling screen " +
@@ -261,7 +262,7 @@ public static class SettingCatalog
         new(GPerf, "FrameRate", "MaxFps", "Frame rate limit",
             "Caps the frame rate with even frame pacing. 0 = no limit (use the game's or your driver's limiter).\n\n" +
             "Changes apply while the game runs.",
-            SettingKind.Number, "0", Min: 0, Max: 2000, Unit: "FPS (0 = off)", LiveReload: true, Essential: true,
+            SettingKind.Number, "0", Min: 0, Max: 2000, MinOn: 20, Unit: "FPS (0 = off)", LiveReload: true, Essential: true,
             Hint: "A steady limit feels smoother than a frame rate that jumps around."),
         new(GPerf, "Advanced", "LoadD3D12Early", "Load DirectX 12 early",
             "Loads Windows' DirectX 12 as soon as the game starts, so Glidepath is ready before the game draws " +

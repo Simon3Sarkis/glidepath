@@ -63,7 +63,7 @@ public partial class MainWindow
         if (!ConfirmLeave()) return;
         try
         {
-            _ini.Write(_game, found ? _safe.FoundKeys : SafeModeService.Overrides);
+            _ini.Write(_game, found ? _safe.FoundKeys : SafeModeService.TurnOff(_game));
             SafeModeService.TryNormal(_game, _safe.Exe);   // the settings changed, so safe mode is over
         }
         catch (Exception ex) { ShowToast("Couldn't change the settings: " + ex.Message, error: true); return; }

@@ -136,11 +136,11 @@ public static class OptimizerService
         WantBase("Shaders", "Record", "remembers every shader the game builds");
         WantBase("Shaders", "Preload", "builds remembered shaders at startup");
         WantBase("Shaders", "Hold", "keeps them ready, so the game gets them at once");
-        Want("FrameRate", "TimerResolution", "1", "steadier frame pacing");
+        WantBase("FrameRate", "TimerResolution", "steadier frame pacing");
         Want("Advanced", "FrameTimes", "1", "needed for the graph and for optimizing again later");
         if (int.TryParse(Get(ini, "Advanced", "Logging"), out int logging) && logging < 2)
             Want("Advanced", "Logging", "2", "lists each stutter and its cause, so the next optimize can use it");
-        if (g.HasRecipesInstalled) Want("Shaders", "Ahead", "1", "this game has a recipe file: its shaders are built while levels load");
+        if (g.HasRecipesInstalled) WantBase("Shaders", "Ahead", "this game has a recipe file: its shaders are built while levels load");
 
         // ---- this PC: never raise a limit that's already lower
         void WantAtMost(string section, string key, int value, string reason)

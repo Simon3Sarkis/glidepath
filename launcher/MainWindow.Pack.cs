@@ -21,6 +21,8 @@ public partial class MainWindow
     string _setupGameId = "";
     ProfileVariant? SelectedVariant => (CmbSetup.SelectedItem as SetupChoice)?.Variant ?? _defaultVariant;
     GamePack? SelectedPack => (CmbSetup.SelectedItem as SetupChoice)?.Pack;
+    /// <summary>The settings file of the chosen setup, pack or ready-made: what a game without a glidepath.ini starts from.</summary>
+    string? SelectedSetupFile => SelectedPack is { Settings.Length: > 0 } p ? Path.Combine(p.Dir, p.Settings) : SelectedVariant?.File;
 
     // GLIDEPATH 0.7.6: the ready-made setup names in profiles/registry.json, listed here so tools/extract_strings.py
     // picks them up for translation (Loc.T(v.Label) shows them)
@@ -72,8 +74,8 @@ public partial class MainWindow
     {
         if (_packFilling || _game == null) return;
         ShowSetupDetails();
-        // before Glidepath is installed, the settings below preview the chosen ready-made setup
-        if (!_game.IsInstalled && SelectedPack == null && !_rows.Any(r => r.IsDirty)) LoadSettings();
+        // before Glidepath is installed, the settings below preview the chosen setup
+        if (!_game.IsInstalled && !_rows.Any(r => r.IsDirty) && !EngineDirty) LoadSettings();
     }
 
     void SetupMore_Click(object sender, RoutedEventArgs e)
@@ -189,17 +191,20 @@ public partial class MainWindow
         return head + ": " + string.Join(" · ", bits) + (r.Notes.Length > 0 ? ". " + r.Notes : "");
     }
 
-    void PackInstall_Click(object sender, RoutedEventArgs e)
+    /// <param name="keepSettings">Install button: what the player set before installing stays (the setup card's button puts the setup in).</param>
+    void InstallPack(bool keepSettings)
     {
         var g = _game;
         if (g == null || SelectedPack is not GamePack p) return;
-        if (!ConfirmLeave()) return;
+        if (!ConfirmRisk(g) || !ConfirmLeave()) return;
+        bool hadIni = File.Exists(IniService.IniPath(g));
+        keepSettings &= hadIni;
         var boxes = PackExtras.Children.OfType<CheckBox>().ToList();
         var ids = boxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
 
         var what = new List<string>();
         if (!g.IsInstalled) what.Add($"• Glidepath ({g.ProxyDll})");
-        if (!string.IsNullOrEmpty(p.Settings)) what.Add(File.Exists(IniService.IniPath(g))
+        if (!string.IsNullOrEmpty(p.Settings) && !keepSettings) what.Add(hadIni
             ? "• its settings (your current ones are kept as glidepath.ini.before-pack)" : "• its settings");
         if (!string.IsNullOrEmpty(p.Recipe)) what.Add("• its shader recipe");
         if (!string.IsNullOrEmpty(p.RtRecipe)) what.Add("• its ray tracing recipe");
@@ -210,9 +215,10 @@ public partial class MainWindow
             return;
         try
         {
-            if (!g.IsInstalled) _ini.InstallOrUpdate(g, null, overwriteIni: !File.Exists(IniService.IniPath(g)));   // settings saved before install stay
-            var res = Packs.Install(g, p, ids);
-            if (!string.IsNullOrEmpty(p.Settings) && OptimizerService.FitNewSettings(_ini, g, _hw) > 0) res.Done.Add("memory limits for this graphics card");
+            if (!g.IsInstalled) _ini.InstallOrUpdate(g, SelectedSetupFile, overwriteIni: false);   // makes a glidepath.ini only when there is none
+            var res = Packs.Install(g, p, ids, keepSettings, newSettings: !hadIni);
+            // what the player set before installing isn't sized, only what still is as the setup has it
+            if (!string.IsNullOrEmpty(p.Settings) && OptimizerService.FitNewSettings(_ini, g, _hw, keepSettings ? SelectedSetupFile : null) > 0) res.Done.Add("memory limits for this graphics card");
             ShowGame(g, askToSave: false);
             RefreshLibraryHeader();
             if (res.Warnings.Count > 0)
@@ -241,8 +247,7 @@ public partial class MainWindow
                             "Put my old settings back", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try
         {
-            File.Copy(old, ini, true);
-            File.Delete(old);
+            IniService.UndoSetup(ini);
             ShowGame(g, askToSave: false);
             ShowToast("Your old settings are back.");
         }

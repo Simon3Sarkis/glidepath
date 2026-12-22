@@ -3313,6 +3313,20 @@ static thread_local bool t_rtFlushing = false;
 static volatile LONG g_rtWaits;
 static volatile LONG g_rtInFlight;          // a batch was submitted and hasn't been seen finished yet
 
+// Waits on the CPU until the init queue's fence is at v. false = not within 5 s. It asks the fence itself: after a wait
+// that ran out, the event's late signal would end the next wait too early.
+static bool RtCpuWait(UINT64 v)
+{
+    const ULONGLONG t0 = GetTickCount64();
+    while (g_rtFence->GetCompletedValue() < v)
+    {
+        const ULONGLONG gone = GetTickCount64() - t0;
+        if (gone >= 5000 || FAILED(g_rtFence->SetEventOnCompletion(v, g_rtEvent))) return false;
+        WaitForSingleObject(g_rtEvent, (DWORD)(5000 - gone));
+    }
+    return true;
+}
+
 static void RtGpuWait(ID3D12CommandQueue* q)
 {
     for (int i = 0; i < g_rtWaitedN; ++i) if (g_rtWaitedQ[i] == q) return;
@@ -3326,8 +3340,7 @@ static void RtGpuWait(ID3D12CommandQueue* q)
     }
     else
     {   // fallback to CPU wait only if GPU queue Wait is rejected
-        g_rtFence->SetEventOnCompletion(g_rtFenceValue, g_rtEvent);
-        WaitForSingleObject(g_rtEvent, 5000);
+        RtCpuWait(g_rtFenceValue);
         InterlockedExchange(&g_rtInFlight, 0);
         g_rtWaitedN = 0;
     }
@@ -3461,11 +3474,13 @@ static void RtInitFlush(ID3D12CommandQueue* q, bool direct)
             {   // all sixteen still running: wait for the oldest batch, then reuse it
                 int oldest = 0;
                 for (int i = 1; i < g_rtCtxN; ++i) if (g_rtCtx[i].value < g_rtCtx[oldest].value) oldest = i;
-                g_rtFence->SetEventOnCompletion(g_rtCtx[oldest].value, g_rtEvent);
-                WaitForSingleObject(g_rtEvent, 5000);
-                nFin = RtCollectDone(g_rtCtx[oldest].value, fin, nFin);
-                c = &g_rtCtx[oldest];
-                ok = SUCCEEDED(c->alloc->Reset()) && SUCCEEDED(c->list->Reset(c->alloc, NULL));
+                ok = RtCpuWait(g_rtCtx[oldest].value);   // still running after 5 s: its list and targets are in use, hands off
+                if (ok)
+                {
+                    nFin = RtCollectDone(g_rtCtx[oldest].value, fin, nFin);
+                    c = &g_rtCtx[oldest];
+                    ok = SUCCEEDED(c->alloc->Reset()) && SUCCEEDED(c->list->Reset(c->alloc, NULL));
+                }
             }
         }
         if (ok && c)
@@ -5446,9 +5461,11 @@ static void FreezeReport(double secs)
     for (LONG j = pc > 32 ? pc - 32 : 0; j < pc; ++j)
     {
         const PagingOp& o = g_paging[j & 31];
-        UINT64 at = o.fence ? ((ID3D12Fence*)o.fence)->GetCompletedValue() : 0;
+        // only a fence in the table is kept alive (it holds 256): any other may be gone by now
+        const bool alive = o.fence && FenceSlot(o.fence, false);
+        UINT64 at = alive ? ((ID3D12Fence*)o.fence)->GetCompletedValue() : 0;
         Log("FREEZE:     paging %ld %.1f s ago, thread %lu: EnqueueMakeResident %u objects, fence %p to %llu (0x%08lX) -> at %llu%s", j,
-            Ms(now0 - o.t) / 1000.0, o.tid, o.n, o.fence, o.v, (unsigned long)o.hr, at, o.fence && at < o.v ? " NOT DONE" : "");
+            Ms(now0 - o.t) / 1000.0, o.tid, o.n, o.fence, o.v, (unsigned long)o.hr, at, !o.fence ? "" : !alive ? " (not known: too many fences)" : at < o.v ? " NOT DONE" : "");
     }
     int listed = 0;
     for (int k = 0; k < 256 && listed < 40; ++k)
@@ -6144,7 +6161,7 @@ static DWORD WINAPI CrashTestThread(LPVOID param)
 }
 #endif
 
-static void PatchDevice(ID3D12Device* dev, const char* how)
+static void PatchDevice(ID3D12Device* dev, const char* how, bool late = false)   // late: the game made it (and may have made its queues) before the hook
 {
     if (InterlockedCompareExchange(&g_devicePatched, 1, 0) != 0) return;
     InterlockedExchange(&g_gpApi, 12);
@@ -6245,7 +6262,7 @@ static void PatchDevice(ID3D12Device* dev, const char* how)
     AsBatchDevice(dev, GpPatchSlot, Log, g_files.iniPath);   // [Fix] BatchAccelBuilds: after GpuListOps, so its counts see the builds where they run
     AllocInfoDevice(dev, GpPatchSlot, Log, g_files.iniPath); // GLIDEPATH 0.7.5: [Fix] CacheAllocationInfo
     if (g_cfg.deferVirtualFree) VfActivate();
-    if (strncmp(how, "fallback", 8) == 0) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
+    if (late) { InterlockedIncrement(&g_gameQueues); PsoGameQueueReady(); }
 
     dev->AddRef();
     HANDLE t = CreateThread(NULL, 0, PresentHookThread, dev, 0, NULL);
@@ -6385,7 +6402,7 @@ static bool AdoptEarlyDevice(const char* how)
     dev->AddRef();
     ULONG others = dev->Release() - 1;   // beyond the one just taken
     bool game = others > 0 && !SkipIntegratedDevice(dev);
-    if (game) PatchDevice(dev, how);
+    if (game) PatchDevice(dev, how, true);
     else Log("setup: checked for a Direct3D 12 device made before the hook - none");
     dev->Release();
     return game;
@@ -6400,7 +6417,7 @@ static DWORD WINAPI FallbackThread(LPVOID)
     ID3D12Device* dev = NULL;
     if (SUCCEEDED((o_D3D12CreateDeviceSys ? o_D3D12CreateDeviceSys : o_D3D12CreateDevice)(NULL, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev))) && dev)
     {
-        PatchDevice(dev, "fallback (the game's device existed before the hook)");
+        PatchDevice(dev, "fallback (the game's device existed before the hook)", true);
         dev->Release();
     }
     else Log("setup: fallback device NOT FOUND - no D3D12 timing this session");

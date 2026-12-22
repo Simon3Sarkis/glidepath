@@ -105,7 +105,7 @@ public class ScanService
         });
 
         // keep only exes this scan used, so removed games and old picks don't pile up
-        var used = new HashSet<string>(results.Select(r => r.ExePath), StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(results.Select(r => r.ExePath).Concat(_inspected.Keys), StringComparer.OrdinalIgnoreCase);
         foreach (string key in _cache.Keys.Where(k => !used.Contains(k)).ToList()) _cache.TryRemove(key, out _);
         try { File.WriteAllText(_cachePath, JsonSerializer.Serialize(_cache)); } catch { }
         return results.OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -418,6 +418,25 @@ public class ScanService
         g.AntiCheat = FindAntiCheat(g.InstallDir, Path.GetDirectoryName(g.ExePath)!);
     }
 
+    readonly ConcurrentDictionary<string, bool> _inspected = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The same look at a game the player added by hand. Call it before Scan, which saves what was read.</summary>
+    public ScannedGame? Inspect(string exePath)
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(exePath)!;
+            // <Game>\<Project>\Binaries\Win64: the game's own folder is three up
+            var di = new DirectoryInfo(dir);
+            string root = di.Parent?.Name.Equals("Binaries", StringComparison.OrdinalIgnoreCase) == true && di.Parent.Parent?.Parent is { Parent: not null } up ? up.FullName : dir;
+            var g = new ScannedGame { ExePath = exePath, InstallDir = root };
+            Classify(g);
+            _inspected[exePath] = true;
+            return g;
+        }
+        catch { return null; }
+    }
+
     static readonly string[] GraphicsDlls = { "d3d12.dll", "d3d11.dll", "d3d9.dll", "vulkan-1.dll", "opengl32.dll", "dxgi.dll" };
 
     static ExeFacts ReadFacts(FileInfo fi)
@@ -499,23 +518,41 @@ public class ScanService
         return found;
     }
 
+    // files and folders each anti-cheat puts in a game's folder; a name ending in * matches the start
+    static readonly (string Name, string Product)[] AntiCheatFiles =
+    {
+        ("EasyAntiCheat*", "Easy Anti-Cheat"), ("start_protected_game.exe", "Easy Anti-Cheat"),
+        ("BattlEye*", "BattlEye"), ("BEService*", "BattlEye"), ("BEClient*", "BattlEye"),
+        ("EAAntiCheat*", "EA AntiCheat"),
+        ("randgrid.sys", "Ricochet"),
+        ("AntiCheatExpert*", "Anti-Cheat Expert"), ("SGuard64.exe", "Anti-Cheat Expert"), ("SGuardSvc64.exe", "Anti-Cheat Expert"),
+        ("XIGNCODE*", "XIGNCODE3"), ("x3.xem", "XIGNCODE3"),
+        ("GameGuard*", "nProtect GameGuard"), ("GameMon.des", "nProtect GameGuard"), ("GameMon64.des", "nProtect GameGuard"),
+        ("NeacClient.exe", "NetEase Anti-Cheat"), ("NeacSafe*", "NetEase Anti-Cheat"),
+        ("mhyprot*", "HoYoverse anti-cheat"), ("HoYoKProtect.sys", "HoYoverse anti-cheat"),
+        ("denuvo-anti-cheat*", "Denuvo Anti-Cheat"), ("EQU8*", "EQU8"), ("vgk.sys", "Riot Vanguard"),
+        ("PnkBstr*", "PunkBuster"), ("pbsvc.exe", "PunkBuster"),
+    };
+
+    /// <summary>The anti-cheat in this game, by the files it leaves: in the game's folder, two folders below it, and beside the exe.</summary>
     static string FindAntiCheat(string installDir, string exeDir)
     {
-        try
+        var opt = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true };
+        foreach (string d in new[] { installDir, exeDir }.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            foreach (string d in new[] { installDir, exeDir }.Distinct(StringComparer.OrdinalIgnoreCase))
-                foreach (string e in Directory.EnumerateFileSystemEntries(d))
+            try
+            {
+                foreach (string e in Directory.EnumerateFileSystemEntries(d, "*", opt).Take(50_000))
                 {
                     string n = Path.GetFileName(e);
-                    if (n.StartsWith("EasyAntiCheat", StringComparison.OrdinalIgnoreCase) || n.Equals("start_protected_game.exe", StringComparison.OrdinalIgnoreCase))
-                        return "Easy Anti-Cheat";
-                    if (n.StartsWith("BattlEye", StringComparison.OrdinalIgnoreCase) || n.StartsWith("BEService", StringComparison.OrdinalIgnoreCase))
-                        return "BattlEye";
-                    if (n.StartsWith("XIGNCODE", StringComparison.OrdinalIgnoreCase)) return "XIGNCODE3";
-                    if (n.StartsWith("GameGuard", StringComparison.OrdinalIgnoreCase)) return "nProtect GameGuard";
+                    foreach (var (name, product) in AntiCheatFiles)
+                        if (name[^1] == '*' ? n.StartsWith(name[..^1], StringComparison.OrdinalIgnoreCase) : n.Equals(name, StringComparison.OrdinalIgnoreCase))
+                            return product;
                 }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
-        catch { }
         return "";
     }
 }

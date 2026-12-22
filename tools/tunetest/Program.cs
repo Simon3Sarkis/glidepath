@@ -36,7 +36,7 @@ foreach (var card in cards)
     string name = Path.GetFileNameWithoutExtension(profile), at = $"{name} on {card.Name}{(tested ? "" : " (no tested setup)")}";
     string dir = Path.Combine(tmp, "Binaries", "Win64"); Directory.CreateDirectory(dir);
     string iniPath = Path.Combine(dir, "glidepath.ini"); File.Copy(profile, iniPath, true);
-    var g = new GameEntry { Id = "t", Name = name, Engine = "UE5", ExeName = "T.exe", BinDir = dir, Spec = tested ? new ProfileSpec() : null };
+    var g = new GameEntry { Id = "t", Name = name, Engine = "UE5", ExeName = "T.exe", BinDir = dir, Spec = tested ? new ProfileSpec() : null, HasRecipesInstalled = true };
     var hw = new HardwareInfo { VramMB = card.Vram, RamMB = card.Ram, LogicalProcessors = 16 };
     var before = IniService.Read(iniPath);
     var lines = EngineTweaksService.ReadSection(iniPath, EngineTweaksService.Section);
@@ -55,7 +55,7 @@ foreach (var card in cards)
     if (card.Start > 0) Check(start <= card.Start, $"{at}: {start} MB reserved at startup");
     if (card.Pool > 0) Check(pool > 0 && pool <= card.Pool, $"{at}: pool limit {pool} MB");
 
-    foreach (string k in new[] { "Fix:RaiseCopyQueue", "Shaders:Record", "Shaders:Preload", "Shaders:Hold" })
+    foreach (string k in new[] { "Fix:RaiseCopyQueue", "Shaders:Record", "Shaders:Preload", "Shaders:Hold", "Shaders:Ahead", "FrameRate:TimerResolution" })
         if (tested && before.TryGetValue(k, out var was) && was == "0") Check(after[k] == "0", $"{at}: turned on {k}, off in the tested setup");
     bool off = before.TryGetValue("UE:Enabled", out var e) && e.Trim() == "0", on = before.TryGetValue("UE:Enabled", out e) && e.Trim() != "0";
     if (tested && off) Check(plan.EngineLines == null, $"{at}: turned the engine settings on");
@@ -158,6 +158,70 @@ foreach (var (vram, start, want) in new (ulong, string, string)[] { (8010, "0", 
     var got = plan.Changes.Where(c => c.Key == "MaxPoolMB").Select(c => c.Value).ToList();
     Check((got.Count == 0 && want == start) || (got.Count == 1 && got[0] == want), $"full card, {vram} MB, limit {start}: got {string.Join("+", got)}, want {want}");
     runs++;
+}
+// ---- settings files: what is read, kept and shared
+{
+    string dir = Path.Combine(tmp, "files"); Directory.CreateDirectory(dir);
+    var g = new GameEntry { Id = "t", Name = "t", Engine = "DX12", ExeName = "T.exe", BinDir = dir };
+    string ip = IniService.IniPath(g);
+    void Case(bool ok, string what) { runs++; Check(ok, "files: " + what); }
+
+    File.WriteAllText(ip, "[Fix]\r\nBlockMB = 128\r\nBlockMB = 256\r\n[Shaders]\r\nAsync = 1\r\n[Fix]\r\nBlockMB = 64\r\nMaxPoolMB = 999\r\n");
+    var r = IniService.Read(ip);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetPrivateProfileIntA(string s, string k, int d, string f);
+    Case(r["Fix:BlockMB"] == "128" && GetPrivateProfileIntA("Fix", "BlockMB", 0, ip) == 128, "a key in the file twice: the first counts, as in Windows");
+    Case(r.ContainsKey("Fix:MaxPoolMB") == (GetPrivateProfileIntA("Fix", "MaxPoolMB", 0, ip) != 0), "a section in the file twice: read as Windows reads it");
+    files.Write(g, new[] { ("Fix", "MaxPoolMB", "4096") });
+    Case(GetPrivateProfileIntA("Fix", "MaxPoolMB", 0, ip) == 4096, "a written setting is the one the DLL reads");
+    Case(!File.Exists(ip + ".new"), "no half-written file left");
+
+    // saving before installing starts from the chosen setup
+    foreach (string setup in new[] { "Generic-UE5.ini", Path.Combine(paths.ProfilesDir, "LiesOfP", "LiesOfP-OptionB.ini") })
+    {
+        File.Delete(ip);
+        files.Write(g, new[] { ("FrameRate", "MaxFps", "90") }, setup);
+        var want = IniService.Read(Path.Combine(paths.ProfilesDir, setup)); var got = IniService.Read(ip);
+        Case(got["FrameRate:MaxFps"] == "90" && want.All(kv => kv.Key == "FrameRate:MaxFps" || got[kv.Key] == kv.Value), $"saving before installing keeps the chosen setup ({Path.GetFileName(setup)})");
+    }
+
+    // settings kept before a setup change: newest first, the player's own never lost
+    foreach (string v in new[] { "own", "A", "B" }) { File.WriteAllText(ip, v); IniService.KeepBeforeSetup(ip); }
+    File.WriteAllText(ip, "C");
+    foreach (string v in new[] { "B", "A", "own" }) { IniService.UndoSetup(ip); Case(File.ReadAllText(ip) == v, $"undo brings back {v}, got {File.ReadAllText(ip)}"); }
+    Case(!File.Exists(ip + ".before-pack"), "nothing left to undo");
+
+    // a pack from another player
+    string shared = PackService.SanitizeIni("[Fix]\nSuballocate = 1\n[UE.Symbols]\nGWarn = 0x1234\n[UE.Commands]\nquit = 1\n[Input]\nMode = play\n[UE]\nEnabled = 1\nConfigFolder = ..\\..\\..\\..\\..\\..\\Windows\n" +
+                                           "[Environment]\nPATH = x\nMIMALLOC_PURGE_DELAY = -1\n[Shaders]\nRayTracingRecipe = ..\\..\\x.bin\nAsync = 1\n[Diagnostics]\nDiagnose = 1\n");
+    foreach (string gone in new[] { "GWarn", "quit", "Mode", "Windows", "PATH", "RayTracingRecipe", "Diagnose" }) Case(!shared.Contains(gone), "a shared pack still carries " + gone);
+    foreach (string stays in new[] { "Suballocate = 1", "Enabled = 1", "MIMALLOC_PURGE_DELAY = -1", "Async = 1" }) Case(shared.Contains(stays), "a shared pack lost " + stays);
+    foreach (string profile in Directory.GetFiles(paths.ProfilesDir, "*.ini", SearchOption.AllDirectories).Where(p => !p.Contains("CSharpLoader")))
+    {
+        string t = Path.Combine(dir, "s.ini"); File.WriteAllText(t, PackService.SanitizeIni(File.ReadAllText(profile)));
+        var a = IniService.Read(profile); var b = IniService.Read(t);
+        var lost = a.Keys.Where(k => !b.ContainsKey(k) && !k.StartsWith("Diagnostics:") && !k.StartsWith("Input:") && !k.StartsWith("Benchmark:")).ToList();
+        Case(lost.Count == 0, $"sharing {Path.GetFileName(profile)} loses {string.Join(", ", lost)}");
+    }
+
+    // uninstall: Glidepath's own files go; remembered shaders and everybody else's stay
+    string un = Path.Combine(tmp, "uninstall"); Directory.CreateDirectory(un); g.BinDir = un;
+    string[] ours = { "glidepath.ini", "glidepath.ini.before-pack", "glidepath.ini.before-pack-20260101-000000-000", "glidepath_crash_1.log", "glidepath_safemode.txt", "glidepath_reads.bin", "glidepath_engineini.txt" };
+    string[] theirs = { "glidepath_pipelines.bin", "glidepath_rtpipelines.bin", "glidepath-precompile.exe", "GlidepathManager.exe", "winmm.dll", "game.ini" };
+    foreach (string f in ours.Concat(theirs)) File.WriteAllText(Path.Combine(un, f), "x");
+    files.Uninstall(g, deletePipelinesCache: false);
+    foreach (string f in ours) Case(!File.Exists(Path.Combine(un, f)), "uninstall leaves " + f);
+    foreach (string f in theirs) Case(File.Exists(Path.Combine(un, f)), "uninstall takes " + f);
+
+    // safe mode's "Keep these off" really turns everything off that the DLL's safe mode does
+    File.WriteAllText(IniService.IniPath(g), "[Fix]\nBatchAccelBuilds = 2\nDlssSpares = 1\nKeepWidgets = A,B\n[Shaders]\nAsync = 1\nRayTracingKeepPipeline = 1\n");
+    files.Write(g, SafeModeService.TurnOff(g));
+    Case(SafeModeService.TurnOff(g).Length == 0, "keep these off: still on after writing");
+    var off2 = IniService.Read(IniService.IniPath(g));
+    Case(off2["Fix:BatchAccelBuilds"] == "0" && off2["Fix:DlssSpares"] == "0" && off2["Fix:KeepWidgets"] == "" && off2["Shaders:RayTracingKeepPipeline"] == "0" && off2["Shaders:Preload"] == "0", "keep these off: missed a part");
+    Case(IniService.PathWorks(@"C:\Games\Plain"), "a plain folder counts as unreadable");
+    File.WriteAllText(Path.Combine(un, "glidepath.log"), "--- Glidepath v0.8.0 (build x, Dec  1 2026 10:00:00) --- Tue Dec  1 18:27:59 2026\n");
+    Case(AutoTuneService.LaunchOf(g, new DateTime(2026, 12, 1, 19, 0, 0)) == new DateTime(2026, 12, 1, 18, 27, 59), "the game's start isn't read from the log");
+    Case(AutoTuneService.LaunchOf(g, new DateTime(2026, 12, 1, 18, 0, 0)) == null, "a start after the run counts for it");
 }
 try { Directory.Delete(tmp, true); } catch { }
 Console.WriteLine(bad == 0 ? $"ALL PASSED ({runs} cases)" : $"{bad} FAILED ({runs} cases)");

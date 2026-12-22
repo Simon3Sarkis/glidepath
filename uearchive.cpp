@@ -504,7 +504,7 @@ static bool DrawsFullScreen(const std::vector<BYTE>& c)
     return in >= 1 && in <= 2 && out >= 1 && out <= 2;
 }
 
-bool UeFullscreenShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+static bool FullscreenShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
 {
     out.clear(); why.clear();
     Place at; std::string first; std::wstring pak; std::vector<BYTE> none;
@@ -573,7 +573,7 @@ bool UeFullscreenShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std
     return !out.empty();
 }
 
-bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+static bool GlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
 {
     out.clear(); why.clear();
     const std::vector<std::wstring> paks = Paks(paksDir);
@@ -633,3 +633,13 @@ bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::st
     if (out.empty()) why = "no shader in the archive could be read";
     return !out.empty();
 }
+
+// An archive can take hundreds of MB to read. On a PC without that to spare it is skipped, the game must not go down over it.
+static bool Guarded(bool (*read)(const wchar_t*, std::vector<UeShader>&, std::string&, std::string&),
+                    const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why)
+{
+    try { return read(paksDir, out, where, why); }
+    catch (const std::exception&) { std::vector<UeShader>().swap(out); why = "not enough free memory to read the shader archive"; return false; }
+}
+bool UeGlobalShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why) { return Guarded(GlobalShaders, paksDir, out, where, why); }
+bool UeFullscreenShaders(const wchar_t* paksDir, std::vector<UeShader>& out, std::string& where, std::string& why) { return Guarded(FullscreenShaders, paksDir, out, where, why); }

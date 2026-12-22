@@ -96,6 +96,17 @@ def check(target, want_version=None):
     return fails, notes
 
 
+def safe_mode_lists():
+    """The Manager's list of what safe mode turns off must name everything safemode.cpp's GROUPS does."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    cpp = (root / "safemode.cpp").read_text(encoding="utf-8")
+    cs = (root / "launcher/Services/SafeModeService.cs").read_text(encoding="utf-8-sig")
+    cpp = cpp[cpp.index("GROUPS[] ="):]
+    dll = set(re.findall(r'\{ "(\w+)", "(\w+)", "([^"]*)", "([^"]*)" \}', cpp[:cpp.index("\n};")]))
+    app = set(re.findall(r'\("(\w+)", "(\w+)", "([^"]*)", "([^"]*)"\)', cs))
+    return [f"safe mode: [{s}] {k} is missing or different in SafeModeService.cs" for s, k, _, _ in sorted(dll - app)]
+
+
 def main(argv):
     want = None
     if "--version" in argv:
@@ -105,6 +116,9 @@ def main(argv):
     if not argv:
         sys.exit(__doc__)
     bad = 0
+    for f in safe_mode_lists():
+        print("  FAIL", f)
+        bad += 1
     for t in argv:
         fails, notes = check(t, want)
         print(f"== {t}: {'OK' if not fails else 'FAILED'}")

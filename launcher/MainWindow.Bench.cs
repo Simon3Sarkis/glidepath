@@ -188,7 +188,11 @@ public partial class MainWindow
         // a run saved since the current step began decides it
         if (state != null && !state.Done)
         {
-            var next = _benchRuns.Where(r => r.File.Start > state.StepStart.AddSeconds(-1)).OrderBy(r => r.File.Start).FirstOrDefault();
+            var since = _benchRuns.Where(r => r.File.Start > state.StepStart.AddSeconds(-1)).OrderBy(r => r.File.Start).ToList();
+            // a step's settings count from the next start of the game: a run in the game that was already open says nothing about them
+            var next = since.FirstOrDefault(r => state.Index < 0 || AutoTuneService.LaunchOf(g, r.File.Start) is not { } launch || launch >= state.StepStart.AddSeconds(-1));
+            if (next == null && since.Count > 0)
+                note = $"The run from {since[^1].Label} doesn't count: the game was still running with the settings from before. Close the game, start it again and do the run once more.";
             if (next != null)
             {
                 if (_rows.Any(r => r.IsDirty))

@@ -50,6 +50,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <stdio.h>
+#include <io.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -113,7 +114,14 @@ static std::unordered_map<std::string, Blob> s_libBytes;     // for the preload 
 static std::unordered_map<UINT64, Blob> s_rsBytes;           // for the preload (into s_fileBuf)
 static std::unordered_map<UINT64, ID3D12RootSignature*> s_rsMade;   // the preload's root signatures
 static std::vector<std::string> s_work;                      // keys to preload, in the order recorded
-static std::vector<BYTE> s_fileBuf;
+static std::vector<BYTE> s_fileBuf;                          // stays: repairs and the recipe read libraries from it (biggest seen: 18 MB)
+static bool s_fileFull = false;                              // nothing more is written this session (too big, or not readable now)
+static const long long FILE_MAX = 1024ll << 20;
+// Every state object kept is memory the driver can't free, and a game that keeps growing its pipeline (AddToStateObject)
+// makes a new, bigger one each time. Past these, new ones are the game's alone: not kept, not recorded.
+static const LONG MAX_KEPT = 20000, MAX_GROWN = 500;
+static LONG s_kept, s_grown;                                 // under s_lock: the ones kept from the game's own calls
+static bool s_keepFull = false;
 static volatile LONG s_next;                                 // the next s_work index to take
 // repairs of rejected collections
 static CONDITION_VARIABLE s_jobCv = CONDITION_VARIABLE_INIT;
@@ -780,8 +788,15 @@ static void LoadFile()
     _fseeki64(f, 0, SEEK_END);
     long long size = _ftelli64(f);
     _fseeki64(f, 0, SEEK_SET);
-    if (size < 16 || size > (4ll << 30)) { fclose(f); RLOG("RT SHADERS: %s is unreadable (%lld bytes) - starting a new one", s_path, size); DeleteFileA(s_path); return; }
-    s_fileBuf.resize((size_t)size);
+    if (size < 16) { fclose(f); RLOG("RT SHADERS: %s is unreadable (%lld bytes) - starting a new one", s_path, size); DeleteFileA(s_path); return; }
+    bool room = size <= (4ll << 30);
+    if (room) try { s_fileBuf.resize((size_t)size); } catch (const std::exception&) { room = false; }
+    if (!room)
+    {
+        fclose(f); s_fileFull = true;
+        RLOG("RT SHADERS: %s (%.0f MB) doesn't fit in memory now - nothing built from it and nothing recorded this session", s_path, size / 1048576.0);
+        return;
+    }
     size_t got = fread(s_fileBuf.data(), 1, (size_t)size, f);
     fclose(f);
     const BYTE* b = s_fileBuf.data();
@@ -840,12 +855,23 @@ static void Flush(bool exiting)
     else AcquireSRWLockExclusive(&s_wlock);
     out.swap(s_pending);
     ReleaseSRWLockExclusive(&s_wlock);
-    if (out.empty()) return;
+    if (out.empty() || s_fileFull) return;
     bool fresh = GetFileAttributesA(s_path) == INVALID_FILE_ATTRIBUTES;
     FILE* f = NULL;
     if (fopen_s(&f, s_path, "ab") || !f) { RLOG("RT SHADERS: can't write %s", s_path); return; }
     if (fresh) { fwrite(FILE_MAGIC, 1, 8, f); fwrite(&s_exeSize, 8, 1, f); }
-    fwrite(out.data(), 1, out.size(), f);
+    // a short write (disk full) would leave a part record that the next appends then follow: cut it back off (as in pso.cpp)
+    _fseeki64(f, 0, SEEK_END);
+    long long before = _ftelli64(f);
+    if (before + (long long)out.size() > FILE_MAX)
+    {
+        fclose(f); s_fileFull = true;
+        RLOG("RT SHADERS: %s is full (%.0f MB) - what is in it is still used, new ones aren't added", s_path, before / 1048576.0);
+        return;
+    }
+    size_t wrote = fwrite(out.data(), 1, out.size(), f);
+    bool ok = wrote == out.size() && fflush(f) == 0;
+    if (!ok && before >= 0) { fflush(f); _chsize_s(_fileno(f), before); RLOG("RT SHADERS: writing %s failed (disk full?) - this part wasn't kept", s_path); }
     fclose(f);
 }
 
@@ -1242,9 +1268,13 @@ HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12Sta
     }
     if (o) Tag(o, kh, NvOf(desc, parent));
     AcquireSRWLockExclusive(&s_lock);
+    const bool keep = o && s_kept < MAX_KEPT && (!parent || s_grown < MAX_GROWN);
+    if (keep) { ++s_kept; if (parent) ++s_grown; }
+    const bool firstFull = o && !keep && !s_keepFull;
+    if (firstFull) s_keepFull = true;
     Held& h = s_held[kh];
-    h.obj = o; h.state = o ? ST_READY : ST_FAILED;
-    bool fresh = o && !s_knownObj.count(kh);
+    h.obj = keep ? o : NULL; h.state = keep ? ST_READY : ST_FAILED;   // failed = not here: the next ask is built by the game's own call
+    bool fresh = keep && !s_knownObj.count(kh);
     if (o) LearnGlobal(KeyGlobal(key));
     // a collection D3D12 turned down: built again in the background with a global root signature that fits
     bool queue = !o && s_repair && hr == E_INVALIDARG && !parent && desc->Type == D3D12_STATE_OBJECT_TYPE_COLLECTION && s_jobSeen.insert(kh).second;
@@ -1258,6 +1288,8 @@ HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12Sta
     WakeAllConditionVariable(&s_cv);
     if (queue) { InterlockedIncrement(&s_repQueued); WakeConditionVariable(&s_jobCv); }
     InterlockedIncrement(o ? &s_made : &s_failed);
+    if (firstFull) RLOG("RT SHADERS: %ld state objects of the game's kept (%ld of them grown from another) - new ones aren't kept or recorded any more", s_kept, s_grown);
+    if (o && !keep) o->Release();   // our reference only; the game has its own
     if (fresh) RecordNew(kh, key, parts);
     return hr;
 }

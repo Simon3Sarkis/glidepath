@@ -296,6 +296,9 @@ static void ApplyTo(const char* glideIni, char* summary, size_t summaryN, bool g
         fprintf(o, "%s\r\n", MARK_END);
     };
 
+    // a line that stays goes back whole: t below is a copy cut at 1023 characters, for comparing only
+    auto putLine = [&](char* line) { Trim(line); fprintf(o, "%s\r\n", line); };
+
     bool inSys = false, wrote = false, inOurBlock = false;
     bool hasEnd = old && strstr(old, MARK_END) != NULL;   // a block written by 0.2.1 or later
     int kept = 0, replaced = 0, dropped = 0, others = 0;   // others: lines left that say something (not a comment, not [SystemSettings])
@@ -319,7 +322,7 @@ static void ApplyTo(const char* glideIni, char* summary, size_t summaryN, bool g
             if (t[0] == '[')
             {
                 inSys = _stricmp(t, "[SystemSettings]") == 0;
-                fprintf(o, "%s\r\n", t);
+                putLine(line);
                 if (!inSys) ++others;
                 if (inSys && !wrote) { writeBlock(); wrote = true; }
                 continue;
@@ -358,7 +361,7 @@ static void ApplyTo(const char* glideIni, char* summary, size_t summaryN, bool g
                 }
             }
             if (t[0] && t[0] != ';') ++others;
-            fprintf(o, "%s\r\n", t);
+            putLine(line);
         }
     }
     if (!wrote && nSet && !removeOnly)
@@ -366,8 +369,15 @@ static void ApplyTo(const char* glideIni, char* summary, size_t summaryN, bool g
         fprintf(o, "%s[SystemSettings]\r\n", oldN ? "\r\n" : "");
         writeBlock();
     }
-    fclose(o);
+    bool whole = fflush(o) == 0 && !ferror(o);
+    if (fclose(o) != 0) whole = false;
     free(old);
+    if (!whole)
+    {   // a full disk: the game's own file stays as it is, instead of being swapped for half of one
+        DeleteFileA(tmp);
+        _snprintf_s(summary, summaryN, _TRUNCATE, "UE: can't write %s (disk full?) - %s not changed", tmp, path);
+        return;
+    }
     if (utf16)   // back to UTF-16, as the game wrote it
     {
         FILE* r = NULL; char* u = NULL; long un = 0; bool ok = false;

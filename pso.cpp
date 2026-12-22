@@ -94,6 +94,8 @@ static std::vector<std::pair<UINT32, const std::string*>> s_work;   // (seconds,
 struct AsyncPso;
 static std::unordered_map<std::string, AsyncPso*> s_aPending;   // under s_lock: stand-ins still compiling (0.7.7: declared here for the preload)
 static std::vector<BYTE> s_fileBuf;
+static bool s_fileFull = false;                              // nothing more is written this session (too big, or not readable now)
+static long long s_fileMax = 2048ll << 20;                   // [Shaders] MaxRecordingMB: all of it is read into memory at the next start
 
 static SRWLOCK      s_wlock = SRWLOCK_INIT;                  // the records waiting to be written
 static std::string  s_pending;
@@ -684,8 +686,16 @@ static void LoadFile()
     _fseeki64(f, 0, SEEK_END);
     long long size = _ftelli64(f);
     _fseeki64(f, 0, SEEK_SET);
-    if (size < 16 || size > (4ll << 30)) { fclose(f); PLOG("SHADERS: %s is unreadable (%lld bytes) - starting a new one", s_path, size); DeleteFileA(s_path); return; }
-    s_fileBuf.resize((size_t)size);
+    if (size < 16) { fclose(f); PLOG("SHADERS: %s is unreadable (%lld bytes) - starting a new one", s_path, size); DeleteFileA(s_path); return; }
+    bool room = size <= (4ll << 30);
+    if (room) try { s_fileBuf.resize((size_t)size); } catch (const std::exception&) { room = false; }
+    if (!room)
+    {
+        // not a reason to throw the recording away, and nothing may be added to it unread (it would all go in twice)
+        fclose(f); s_fileFull = true;
+        PLOG("SHADERS: %s (%.0f MB) doesn't fit in memory now - no shaders built from it and none recorded this session", s_path, size / 1048576.0);
+        return;
+    }
     size_t got = fread(s_fileBuf.data(), 1, (size_t)size, f);
     fclose(f);
     const BYTE* b = s_fileBuf.data();
@@ -764,13 +774,20 @@ static void Flush()
     AcquireSRWLockExclusive(&s_wlock);
     out.swap(s_pending);
     ReleaseSRWLockExclusive(&s_wlock);
-    if (out.empty()) return;
+    if (out.empty() || s_fileFull) return;
     bool fresh = GetFileAttributesA(s_path) == INVALID_FILE_ATTRIBUTES;
     FILE* f = NULL;
     if (fopen_s(&f, s_path, "ab") || !f) { PLOG("SHADERS: can't write %s", s_path); return; }
     if (fresh) { fwrite(FILE_MAGIC, 1, 8, f); fwrite(&s_exeSize, 8, 1, f); }
     // a short write (disk full) would leave a part record that the next appends then follow: cut it back off
-    long long before = _ftelli64(f);   // "ab": at the end
+    _fseeki64(f, 0, SEEK_END);
+    long long before = _ftelli64(f);
+    if (before + (long long)out.size() > s_fileMax)
+    {
+        fclose(f); s_fileFull = true;
+        PLOG("SHADERS: %s is full (%.0f MB, [Shaders] MaxRecordingMB = %lld) - what is in it is still used, new shaders aren't added", s_path, before / 1048576.0, s_fileMax >> 20);
+        return;
+    }
     size_t wrote = fwrite(out.data(), 1, out.size(), f);
     bool ok = wrote == out.size() && fflush(f) == 0;
     if (!ok && before >= 0) { fflush(f); _chsize_s(_fileno(f), before); PLOG("SHADERS: writing %s failed (disk full?) - this part wasn't kept", s_path); }
@@ -3655,6 +3672,8 @@ static void LibCheckLocked(const std::string& dg, const std::string& key)
     ID3D12VersionedRootSignatureDeserializer* ds = NULL;
     if (!des || FAILED(des(blob.data(), blob.size(), IID_PPV_ARGS(&ds))) || !ds) return;
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* d = ds->GetUnconvertedRootSignatureDesc();
+    // more constant buffers than LibRootSig knows how to lay out: that says nothing about the game's rule for the others
+    if (s_lib[it->second].counts.cbs > 16) { ds->Release(); return; }
     int fits = 0;
     for (int r = 0; r < LIB_RULES; ++r)
         if (d && d->Version == D3D_ROOT_SIGNATURE_VERSION_1_1 && LibRootSig(s_lib[it->second].counts, r, d->Desc_1_1, mine) && mine == blob) fits |= 1 << r;
@@ -4964,6 +4983,7 @@ void PsoInit(const char* ini, const char* dir)
     s_cfg.hold    = GetPrivateProfileIntA("Shaders", "Hold", 1, ini) ? 1 : 0;
     s_cfg.threads = GetPrivateProfileIntA("Shaders", "PreloadThreads", 0, ini);
     s_cfg.maxHeld = GetPrivateProfileIntA("Shaders", "MaxHeld", 60000, ini);
+    { int mb = GetPrivateProfileIntA("Shaders", "MaxRecordingMB", 2048, ini); s_fileMax = (long long)(mb < 1 ? 2048 : mb > 4096 ? 4096 : mb) << 20; }
     if (s_cfg.threads < 0 || s_cfg.threads > 64) s_cfg.threads = 0;
     if (s_cfg.maxHeld < 0) s_cfg.maxHeld = 60000;
     s_cfg.after   = GetPrivateProfileIntA("Shaders", "PreloadAfter", PRELOAD_AFTER_GAME_PSOS, ini);

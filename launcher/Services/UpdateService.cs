@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace GlidepathManager.Services;
 
-public record ReleaseInfo(string Version, string Title, string Notes, string PageUrl, string ZipUrl, long ZipSize);
+public record ReleaseInfo(string Version, string Title, string Notes, string PageUrl, string ZipUrl, long ZipSize, string Sha256 = "");
 
 /// <summary>
 /// Checks GitHub for a newer Glidepath release and installs it over this copy of the app:
@@ -57,7 +57,7 @@ public class UpdateService
         string tag = r.GetProperty("tag_name").GetString() ?? "";
         string version = tag.TrimStart('v', 'V');
         if (Models.GameEntry.VersionCompare(version, CurrentVersion) <= 0) return null;
-        string zipUrl = ""; long size = 0;
+        string zipUrl = "", sha = ""; long size = 0;
         foreach (var a in r.GetProperty("assets").EnumerateArray())
         {
             string name = a.GetProperty("name").GetString() ?? "";
@@ -65,11 +65,14 @@ public class UpdateService
             {
                 zipUrl = a.GetProperty("browser_download_url").GetString() ?? "";
                 size = a.GetProperty("size").GetInt64();
+                // GitHub lists a SHA-256 for every file ("sha256:..."); older ones have none
+                if (a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String && d.GetString() is string ds && ds.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    sha = ds["sha256:".Length..];
                 break;
             }
         }
         return new ReleaseInfo(version, r.GetProperty("name").GetString() ?? tag, r.GetProperty("body").GetString() ?? "",
-                               r.GetProperty("html_url").GetString() ?? ReleasesPage, zipUrl, size);
+                               r.GetProperty("html_url").GetString() ?? ReleasesPage, zipUrl, size, sha);
     }
 
     /// <summary>Downloads and installs the release, then starts the new app. The caller closes this one.</summary>
@@ -101,6 +104,14 @@ public class UpdateService
                 got += n;
                 if (total > 0) progress.Report((got * 90.0 / total, $"Downloading… {got / 1048576.0:F0} of {total / 1048576.0:F0} MB"));
             }
+        }
+
+        if (release.Sha256.Length > 0)
+        {
+            await using var fs = File.OpenRead(zip);
+            string got = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs, ct));
+            if (!got.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The download arrived damaged (it isn't the file GitHub lists), so nothing was changed. Try again.");
         }
 
         // 2. unpack and check it is a Glidepath package

@@ -226,6 +226,20 @@ public static class StutterTestService
         var t = Active(g) ?? new StutterTest { GameId = g.Id, GameName = g.Name };
         t.StartedUtc = DateTime.UtcNow;
 
+        // the values from before the first start of this test, so ending it puts back the player's own
+        if (t.IniBefore.Count == 0)
+        {
+            string iniPath = IniService.IniPath(g);
+            var before = File.Exists(iniPath) ? IniService.Read(iniPath) : new Dictionary<string, string>();
+            foreach (var (s, k, _) in Diagnostics)
+                t.IniBefore[$"{s}:{k}"] = before.TryGetValue($"{s}:{k}", out var v) ? v : null;
+        }
+        // first what can fail, then the caches: a game folder Windows doesn't let us write to costs nobody their shader caches
+        Directory.CreateDirectory(Root);
+        File.WriteAllText(StatePath(g), JsonSerializer.Serialize(t));
+        try { ini.Write(g, Diagnostics); }
+        catch { if (t.Cleared == 0) File.Delete(StatePath(g)); throw; }
+
         foreach (var c in caches)   // the list the player was shown and agreed to
         {
             try
@@ -236,17 +250,6 @@ public static class StutterTestService
             catch { skipped.Add(c.Path); }
         }
 
-        // the values from before the first start of this test, so ending it puts back the player's own
-        if (t.IniBefore.Count == 0)
-        {
-            string iniPath = IniService.IniPath(g);
-            var before = File.Exists(iniPath) ? IniService.Read(iniPath) : new Dictionary<string, string>();
-            foreach (var (s, k, _) in Diagnostics)
-                t.IniBefore[$"{s}:{k}"] = before.TryGetValue($"{s}:{k}", out var v) ? v : null;
-        }
-        ini.Write(g, Diagnostics);
-
-        Directory.CreateDirectory(Root);
         File.WriteAllText(StatePath(g), JsonSerializer.Serialize(t, new JsonSerializerOptions { WriteIndented = true }));
         return t;
     }

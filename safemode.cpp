@@ -56,7 +56,7 @@ struct Item { const char* sec; const char* key; const char* off; const char* def
 struct Group { const char* name; Item items[4]; int needs; bool testable; };
 static const Group GROUPS[] =
 {
-    { "Unreal Engine settings",                           { { "UE", "Enabled", "0", "1" } }, -1, true },
+    { "Unreal Engine settings",                           { { "UE", "Enabled", "0", "0" } }, -1, true },
     { "the zeroed memory pool",                           { { "Fix", "SuballocateZeroed", "0", "0" } }, -1, true },
     { "cleared GPU-written textures in the zeroed pool",  { { "Fix", "ZeroedGpuWrittenTextures", "0", "0" }, { "Fix", "FreshGpuWrittenTextures", "0", "0" } }, 1, true },
     { "screen buffers in the pool",                       { { "Fix", "SuballocateRenderTargets", "0", "0" }, { "Fix", "RenderTargetsNotZeroed", "0", "0" } }, -1, true },

@@ -37,6 +37,10 @@ int main()
 
     run("Enabled = 1", "a.old=3\r\nb.old=4");
     Check("off: Engine.ini as before", Count(Read(saved), "a.old=3") == 1 && !There(user));
+    const std::string longest = "Paths=" + std::string(3000, 'x') + "END";   // UE's [Core.System] lists can be longer than any buffer
+    run("Enabled = 1", "a.old=3");
+    Write(saved, Read(saved) + "[Core.System]\r\n" + longest + "\r\n"); run("Enabled = 1", "a.old=3");
+    Check("a very long line of the game's stays whole", Count(Read(saved), longest.c_str()) == 1 && Count(Read(saved), "a.old=3") == 1);
     run("Enabled = 1\r\nGameFolderFile = 1", KEY);
     Check("on: the line is in UserEngine.ini, once, in [SystemSettings]", Count(Read(user), KEY) == 1 && Count(Read(user), "[SystemSettings]") == 1);
     Check("on: the old lines left Engine.ini", !Count(Read(saved), ".old=") && !Count(Read(saved), KEY));

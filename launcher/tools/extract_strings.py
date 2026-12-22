@@ -29,6 +29,7 @@ def keep(s):
     if t in STOP: return False
     if STOP_RE.search(t): return False
     if t.lstrip().startswith('--'): return False  # command-line arguments
+    if re.fullmatch(r'[\w.-]+\*', t): return False  # file name patterns
     if TECH.search(t) and ' ' not in t: return False
     if re.fullmatch(r'[A-Z0-9_]+', t): return False          # CONSTANTS, LOG TAGS
     if re.fullmatch(r'[\w.]+', t) and t[0].islower() and t not in LOWER_OK: return False   # identifiers
@@ -47,6 +48,9 @@ STOP |= {'Segoe UI', 'ddd d MMM', 'Epic Games', 'GOG Games', '(presents frames)'
          'SUB left with the game', 'SUB: heap flags 0x', "RT: the game's first render target", 'SUB fix ', 'STATS 30 s:',
          '| fix off |', 'steam-{0}', 'EA Desktop', 'Electronic Arts', 'EA Games', '_CommonRedist', '_Data', 're_chunk_000.pak*',
          'Easy Anti-Cheat', 'nProtect GameGuard', 'v{0} → v{1}'}
+# setting sections, and the anti-cheat programs' files and names (ScanService)
+STOP |= {'ddd MMM d HH:mm:ss yyyy', 'Timeline', 'Diagnostics:', 'Streaming', 'UE.Live', 'UE.Live.Set', 'Witcher3', 'Mono',
+         'EA AntiCheat', 'Ricochet', 'Anti-Cheat Expert', 'NetEase Anti-Cheat', 'HoYoverse anti-cheat', 'Denuvo Anti-Cheat', 'Riot Vanguard'}
 STOP_RE = re.compile(r'\\[dsS(]|\[0-9|MD5 = ')  # regexes the log parsers use
 
 LOWER_OK = {'on', 'off', 'empty', 'blocks', 'shaders', 'unknown', 'none', 'driver', 'applies while playing', 'applies at next launch'}

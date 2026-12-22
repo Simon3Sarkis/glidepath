@@ -63,6 +63,27 @@ public static class AutoTuneService
         catch { return null; }
     }
 
+    /// <summary>When the game run this belongs to was started, from the first line of Glidepath's logs; null = not known.</summary>
+    public static DateTime? LaunchOf(GameEntry g, DateTime run)
+    {
+        DateTime? best = null;
+        foreach (string f in new[] { "glidepath.log", "glidepath.last-launch.log", "glidepath.previous.log" })
+        {
+            try
+            {
+                using var sr = new StreamReader(new FileStream(Path.Combine(g.BinDir, f), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                string line = sr.ReadLine() ?? "";
+                int at = line.LastIndexOf("--- ", StringComparison.Ordinal);   // "... --- Sun Dec 13 18:27:59 2026"
+                string when = at < 0 ? "" : System.Text.RegularExpressions.Regex.Replace(line[(at + 4)..].Trim(), @"\s+", " ");
+                if (DateTime.TryParseExact(when, "ddd MMM d HH:mm:ss yyyy", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var start)
+                    && start <= run && (best == null || start > best)) best = start;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return best;
+    }
+
     public static void Save(GameEntry g, TuneState s) => File.WriteAllText(StatePath(g), JsonSerializer.Serialize(s, Json));
     public static void Clear(GameEntry g) { try { File.Delete(StatePath(g)); } catch { } }
 

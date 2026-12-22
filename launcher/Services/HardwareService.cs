@@ -38,8 +38,15 @@ public static class HardwareService
                 using var proc = Process.Start(psi);
                 if (proc != null)
                 {
-                    string output = await proc.StandardOutput.ReadToEndAsync();
-                    await proc.WaitForExitAsync();
+                    // a driver that doesn't answer must not keep the app waiting at its start
+                    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    string output;
+                    try
+                    {
+                        output = await proc.StandardOutput.ReadToEndAsync(stop.Token);
+                        await proc.WaitForExitAsync(stop.Token);
+                    }
+                    catch (OperationCanceledException) { try { proc.Kill(); } catch { } throw; }
                     // GPU NVIDIA GeForce RTX 4090 | 32.0.16.2147 | 24138 MB
                     var m = Regex.Match(output, @"GPU\s+(.+?)\s*\|\s*([0-9.]+|unknown)\s*\|\s*(\d+)\s*MB");
                     if (m.Success)
