@@ -75,7 +75,7 @@ public static class SettingCatalog
             "With this on, Glidepath reserves a few large blocks of graphics memory up front and hands out " +
             "pieces of them instantly.\n\nYou can also switch it on and off while playing with the in-game key below.",
             SettingKind.Toggle, "0", LiveReload: true, Essential: true,
-            Hint: "Keep this on. It removes most hitches when new areas load in."),
+            Hint: "Removes most hitches when new areas load in."),
         new(GMemory, "Fix", "ToggleKey", "Key to switch the fix on and off",
             "Press this key while playing to switch the fix above on or off. A rising chime means on, " +
             "a falling chime means off. Handy for feeling the difference yourself.",

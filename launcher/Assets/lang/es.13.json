@@ -11,10 +11,5 @@
  "f1d194d921": "¿Borrar todo lo que Glidepath añadió a {0}?\n\nSe eliminan su configuración, los shaders recordados, las recetas, los registros y los complementos de paquetes, y se quitan sus líneas del Engine.ini del juego. Glidepath sigue instalado con todo desactivado; elige una configuración para volver a activarlo.",
  "3cb8b91032": "Borrar todo",
  "a9d9b9ec5f": "Borrado. Glidepath está instalado en {0} con todo desactivado.",
- "43f251023f": "No se pudo borrar todo: {0}\n\nSi el juego está abierto, ciérralo primero.",
- "acae073cef": "Shaders provisionales (experimental)",
- "c4ee38c9a2": "Crear shaders por adelantado + provisionales (experimental)",
- "6a339e6fb9": "Solo tirones al explorar (lo más ligero)",
- "29b5f52b91": "Estándar (sin provisionales)",
- "2d54685a2a": "Configuración completa con ajustes de memoria"
+ "43f251023f": "No se pudo borrar todo: {0}\n\nSi el juego está abierto, ciérralo primero."
 }

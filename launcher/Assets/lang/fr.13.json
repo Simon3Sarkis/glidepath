@@ -11,10 +11,5 @@
  "f1d194d921": "Effacer tout ce que Glidepath a ajouté à {0} ?\n\nCela supprime ses réglages, les shaders mémorisés, les recettes, les journaux et les ajouts des packs, et retire ses lignes de l’Engine.ini du jeu. Glidepath reste installé avec tout désactivé ; choisissez une configuration pour le réactiver.",
  "3cb8b91032": "Tout effacer",
  "a9d9b9ec5f": "Effacé. Glidepath est installé dans {0} avec tout désactivé.",
- "43f251023f": "Impossible de tout effacer : {0}\n\nSi le jeu est lancé, fermez-le d’abord.",
- "acae073cef": "Shaders de remplacement (expérimental)",
- "c4ee38c9a2": "Créer les shaders à l’avance + remplacement (expérimental)",
- "6a339e6fb9": "Saccades en exploration uniquement (le plus léger)",
- "29b5f52b91": "Standard (sans remplacement)",
- "2d54685a2a": "Configuration complète avec réglages mémoire"
+ "43f251023f": "Impossible de tout effacer : {0}\n\nSi le jeu est lancé, fermez-le d’abord."
 }

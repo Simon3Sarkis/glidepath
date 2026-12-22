@@ -204,7 +204,8 @@ public static class StutterAnalysisService
             if (tooLarge >= 10 && int.TryParse(Get(ini, "Fix", "MaxResourceKB"), out int maxKb) && maxKb < wantMaxKb)
             {
                 why.Add($"{tooLarge} requests were too large for the pool");
-                memory.Changes.Add(new("Fix", "MaxResourceKB", wantMaxKb.ToString(), "lets larger requests and screen buffers be pooled"));
+                if (!memory.Changes.Any(c => c.Key == "MaxResourceKB"))   // screen buffers asked for more above
+                    memory.Changes.Add(new("Fix", "MaxResourceKB", wantMaxKb.ToString(), "lets larger requests and screen buffers be pooled"));
             }
             int zeroedLeft = log.LeftWithGame.Where(kv => kv.Key.StartsWith("heap flags", StringComparison.OrdinalIgnoreCase)).Sum(kv => kv.Value);
             if (zeroedLeft >= 50 && !On(ini, "Fix", "SuballocateZeroed"))

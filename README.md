@@ -43,8 +43,8 @@ stutter fixes.
 2. Run `GlidepathManager.exe`. You don't need to install .NET.
 3. Pick a game and click **Install Glidepath**, then start the game as usual.
 
-Each game starts with its **Essentials (recommended)** setup. Later versions install themselves from
-inside the app.
+Each game starts with its tested setup; a game without one starts with shader caching only. Later
+versions install themselves from inside the app.
 
 **To remove it**, open the game's **⋯** menu and click **Uninstall Glidepath**. Only Glidepath's own
 files are removed. **Clear everything** in the same menu also deletes the shaders it remembered.
@@ -55,7 +55,7 @@ files are removed. **Clear everything** in the same menu also deletes the shader
 1. Copy `glidepath.dll` next to the game's `.exe` and rename it `winmm.dll`. For Galactic Racer and
    Stellar Blade use `version.dll`, and for WILD HEARTS `dxgi.dll`.
 2. Copy the game's settings file from `profiles/<Game>/` to the same folder and rename it
-   `glidepath.ini`. `defaultProfile` in `profiles/registry.json` names the recommended one.
+   `glidepath.ini`. No file for your game? Use `profiles/Essentials.ini`.
 
 </details>
 

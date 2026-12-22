@@ -19,14 +19,19 @@ what happened while you played.
   shows them with their cover art.
 - Warns before installing into a game that isn't DirectX 11 or 12 or uses anti-cheat.
 - Installs, updates and uninstalls Glidepath in each game with one click.
-- **Setup** for each game: **Essentials (recommended)** is the default, the settings each
-  game was tested with (for a game without a tested setup, shader caching only); other
-  ready-made setups and shared packs are listed with it, and **Everything off** keeps
+- A game's page opens on **Overview**: switch Glidepath on or off for that game, see whether its
+  shaders are ready, whether the memory use fits your graphics card, and how the last session
+  went. That's all a normal install needs. **Show advanced** adds the other tabs (Settings,
+  Sessions, Shaders, Game info), and the app remembers it.
+- **Setup** for each game (Settings tab): **Tested setup (recommended)** is the default. A game
+  without a tested setup starts with **Essentials** (shader caching only) and can be switched to
+  more fixes for its engine. Shared packs are listed with it, and **Everything off** keeps
   Glidepath installed but doing nothing. **Clear everything** (⋯ menu) deletes every file
   Glidepath made for a game (settings, remembered shaders, recipes, logs, pack add-ons) and
   takes its lines out of the game's Engine.ini, keeping only the DLL with everything off.
 - Shows every setting in plain words, with a **(!)** button that explains what it does,
-  its default, and when a change takes effect.
+  its default, and when a change takes effect. The ones hardly anyone needs are folded away
+  under **Fine-tuning**.
 
 Covers come from Steam automatically. A free [SteamGridDB](https://www.steamgriddb.com) API key (App
 settings) is optional and adds community artwork. The app comes in 9 languages.
@@ -100,7 +105,7 @@ settings) is optional and adds community artwork. The app comes in 9 languages.
   Glidepath's at all.
 - Updates itself: when a new release is out, a bar at the top offers **Update now**, then
   **Update games** lets you pick which games get the new version. Their settings are kept.
-- **Keep this version** (on a game's page, or right-click its cover) locks a game that runs well:
+- **Keep this version** (in a game's ⋯ menu, or right-click its cover) locks a game that runs well:
   "Update games" lists it but leaves it unticked, and updating it by itself asks first.
 - **Go back** returns a game to the version and settings it had before its last update, and locks it.
 - **Export report**: a zip with the logs, settings and last session for a bug report,
@@ -110,7 +115,7 @@ settings) is optional and adds community artwork. The app comes in 9 languages.
 
 Every game with a ready-made profile comes with a **game pack**: the setup it was tested
 with, the results it gave and the PC it was tested on. Open a game, **Settings** tab,
-**Setup** card (the tested pack is listed as **Essentials (recommended)**):
+**Setup** card (the tested pack is listed as **Tested setup (recommended)**):
 
 - **Use this setup**: puts in the tested settings (yours are kept as
   `glidepath.ini.before-pack`; **Put my old settings back** restores them), the shader

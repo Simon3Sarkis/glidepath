@@ -11,13 +11,6 @@
         <!-- One setting: label + (!) on the left, its control on the right -->
         <DataTemplate x:Key="SettingRowTemplate" DataType="{x:Type m:SettingRow}">
             <StackPanel>
-            <!-- GLIDEPATH 0.7.2: heading above the first fine-tuning setting of a group -->
-            <StackPanel Margin="0,14,0,2" Visibility="{Binding FineTuneHeader, Converter={StaticResource BoolToVis}}">
-                <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Margin="0,0,0,10"/>
-                <TextBlock Text="Fine-tuning" Style="{StaticResource SectionText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                <TextBlock Text="The defaults are right for almost everyone. Change these only when a setting above or a guide tells you to."
-                           Style="{StaticResource CaptionText}" Margin="0,2,0,0"/>
-            </StackPanel>
             <Grid Margin="0,10,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="140"/>
@@ -112,6 +105,15 @@
                             </Style>
                         </ItemsControl.ItemContainerStyle>
                     </ItemsControl>
+                    <!-- the rest is closed: the values are right for almost everyone -->
+                    <Expander Header="{Binding FineHeader}" IsExpanded="{Binding FineOpen, Mode=OneTime}" Margin="0,8,0,0"
+                              Visibility="{Binding HasFine, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Margin="0,8,0,0">
+                            <TextBlock Text="The defaults are right for almost everyone. Change these only when a setting above or a guide tells you to."
+                                       Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                            <ItemsControl ItemsSource="{Binding FineRows}" ItemTemplate="{StaticResource SettingRowTemplate}" Focusable="False"/>
+                        </StackPanel>
+                    </Expander>
                 </StackPanel>
             </Border>
         </DataTemplate>
@@ -423,7 +425,7 @@
                                     </Button>
                                     <Button x:Name="BtnPlay" Click="Play_Click" Margin="0,0,8,8" MinWidth="96" ToolTip="Start the game">
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="&#xE768;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="IcoPlay" Text="&#xE768;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
                                             <TextBlock Text="Play"/>
                                         </StackPanel>
                                     </Button>
@@ -445,7 +447,7 @@
                                             <TextBlock x:Name="TxtGoBack" Text="Go back to the previous version"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button Click="OpenFolder_Click" Margin="0,0,8,8" ToolTip="Open the game's folder in File Explorer">
+                                    <Button x:Name="BtnFolder" Click="OpenFolder_Click" Margin="0,0,8,8" ToolTip="Open the game's folder in File Explorer">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="&#xE838;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
                                             <TextBlock Text="Folder"/>
@@ -455,6 +457,13 @@
                                         <TextBlock Text="&#xE712;" Style="{StaticResource IconText}" FontSize="14"/>
                                         <Button.ContextMenu>
                                             <ContextMenu x:Name="MoreMenu">
+                                                <MenuItem Header="Open the game's folder" Click="OpenFolder_Click"/>
+                                                <MenuItem x:Name="MenuReinstall" Header="Install Glidepath again" Click="Install_Click"/>
+                                                <MenuItem x:Name="MenuLock" Header="Keep this Glidepath version" Click="Lock_Click"/>
+                                                <MenuItem x:Name="MenuGoBack" Header="Go back to the previous version" Click="GoBack_Click"/>
+                                                <MenuItem Header="Stutter test…" Click="StutterTest_Click"/>
+                                                <MenuItem x:Name="MenuStutterEnd" Header="End the stutter test" Click="StutterTestEnd_Click"/>
+                                                <Separator/>
                                                 <MenuItem Header="Choose cover picture…" Click="ChooseCover_Click"/>
                                                 <MenuItem Header="Download cover art again" Click="RefreshCover_Click"/>
                                                 <Separator/>
@@ -539,6 +548,89 @@
                         </Border>
 
                         <TabControl x:Name="GameTabs" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,4,0,0">
+                            <!-- ======== OVERVIEW: all most players need; the other tabs are "Advanced" ======== -->
+                            <TabItem x:Name="TabOverview" Header="Overview">
+                                <StackPanel Margin="0,16,0,0" MaxWidth="860" HorizontalAlignment="Stretch">
+                                    <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="20,18">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="IcoOvState" Text="&#xE73E;" Style="{StaticResource IconText}" FontSize="24" Width="40" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtOvState" Style="{StaticResource SectionText}" FontSize="18" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="TxtOvStateSub" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                                <Button x:Name="BtnOvStronger" Content="Try stronger fixes" Click="OvStronger_Click" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                                            </StackPanel>
+                                            <CheckBox x:Name="TglOv" Grid.Column="2" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="OvToggle_Changed" Unchecked="OvToggle_Changed"
+                                                      AutomationProperties.Name="Glidepath in this game"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border x:Name="OvShaders" Style="{StaticResource Card}" Margin="0,0,0,12" Padding="20,16">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="&#xE81E;" Style="{StaticResource IconText}" FontSize="20" Width="40" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtOvShaders" Style="{StaticResource SectionText}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="TxtOvShadersSub" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                                <ProgressBar x:Name="ProgOv" Height="4" Minimum="0" Maximum="100" Margin="0,8,0,0" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                <Button x:Name="BtnOvPrepare" Content="Prepare shaders now" Click="Prepare_Click" Style="{DynamicResource AccentButtonStyle}"/>
+                                                <Button x:Name="BtnOvCancel" Content="Cancel" Click="CancelPrepare_Click" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <Border x:Name="OvMemory" Style="{StaticResource Card}" Margin="0,0,0,12" Padding="20,16">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="&#xE7F4;" Style="{StaticResource IconText}" FontSize="20" Width="40" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtOvMemory" Style="{StaticResource SectionText}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="TxtOvMemorySub" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                            <Button x:Name="BtnOvFit" Grid.Column="2" Content="Fit to my card" Click="OvFit_Click" VerticalAlignment="Center" Style="{DynamicResource AccentButtonStyle}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border x:Name="OvSession" Style="{StaticResource Card}" Margin="0,0,0,12" Padding="20,16">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="&#xE9D9;" Style="{StaticResource IconText}" FontSize="20" Width="40" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtOvSession" Style="{StaticResource SectionText}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="TxtOvSessionSub" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                            <Button x:Name="BtnOvSession" Grid.Column="2" Content="See details" Click="OvSession_Click" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                    <Button x:Name="BtnAdvanced" Click="Advanced_Click" HorizontalAlignment="Left" Margin="0,4,0,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE713;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="TxtAdvanced" Text="Show advanced"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock x:Name="TxtAdvancedSub" Text="Every setting, your sessions, benchmarks, the shader tools and the game's details. You don't need any of it for a normal install."
+                                               Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                </StackPanel>
+                            </TabItem>
+
                             <!-- ======== SETTINGS ======== -->
                             <TabItem x:Name="TabSettings" Header="Settings">
                                 <StackPanel Margin="0,16,0,0">
@@ -579,7 +671,7 @@
                                                                Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
                                                     <TextBlock Text="Setup" Style="{StaticResource SectionText}" FontSize="16" VerticalAlignment="Center"/>
                                                     <Button Style="{StaticResource InfoButton}" Click="Info_Click"
-                                                            Tag="Setup|Pick where this game's settings start from:&#x0a;&#x0a;• A tested pack: settings someone tried on this game, with the results they got. It can also add small fixes made for this game.&#x0a;• A ready-made setup: settings made for this game or for its engine.&#x0a;&#x0a;'Use this setup' replaces the game's settings (the old ones are kept, so you can put them back from the ⋯ menu). 'Tune for my PC' then adjusts them to your hardware and to how your last session went.|You can change any setting below afterwards."
+                                                            Tag="Setup|Pick where this game's settings start from:&#x0a;&#x0a;• The tested setup: settings tried on this game, with small fixes made for it where it has them.&#x0a;• A shared pack: settings another player tried on this game.&#x0a;• A game without a tested setup starts with the essentials, or with more fixes for its engine.&#x0a;&#x0a;'Use this setup' replaces the game's settings (the old ones are kept, so you can put them back from the ⋯ menu). 'Tune for my PC' then adjusts them to your hardware and to how your last session went.|You can change any setting below afterwards."
                                                             ToolTip="Where this game's settings start from."/>
                                                 </StackPanel>
                                                 <WrapPanel Grid.Column="1" VerticalAlignment="Center">
@@ -1098,7 +1190,7 @@
 
 
                             <!-- ======== SHADERS ======== -->
-                            <TabItem Header="Shaders">
+                            <TabItem x:Name="TabShaders" Header="Shaders">
                                 <StackPanel Margin="0,16,0,0">
                                     <!-- GLIDEPATH 0.7.2: stutter test (StutterTestService) -->
                                     <Border x:Name="StutterTestCard" Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,16">
@@ -1201,7 +1293,7 @@
                             </TabItem>
 
                             <!-- ======== ABOUT THIS GAME ======== -->
-                            <TabItem Header="Game info">
+                            <TabItem x:Name="TabInfo" Header="Game info">
                                 <Border Style="{StaticResource Card}" Margin="0,16,0,0" Padding="20,16">
                                     <Grid x:Name="DetailsGrid">
                                         <Grid.ColumnDefinitions>

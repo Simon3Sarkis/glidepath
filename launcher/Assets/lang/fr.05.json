@@ -127,7 +127,6 @@
 "a2bb9d34b8": "Fin",
 "b6fb6444fa": "Corriger les saccades en se déplaçant",
 "8c51e54016": "Le correctif principal. Les jeux saccadent quand vous vous déplacez dans le monde, car ils demandent à Windows de la nouvelle mémoire graphique morceau par morceau, et chaque demande peut prendre plusieurs millisecondes.\n\nAvec cette option, Glidepath réserve à l'avance quelques grands blocs de mémoire graphique et en distribue des morceaux instantanément.\n\nVous pouvez aussi l'activer et la désactiver en jouant avec la touche ci-dessous.",
-"12565f9c87": "Laissez-la activée. Elle supprime la plupart des saccades au chargement de nouvelles zones.",
 "43f93d3783": "Touche pour activer et désactiver le correctif",
 "99cb079530": "Appuyez sur cette touche en jouant pour activer ou désactiver le correctif ci-dessus. Un son montant signifie activé, un son descendant désactivé. Pratique pour sentir la différence par vous-même.",
 "b4e0c849cb": "Permet de comparer avec et sans le correctif en jouant.",

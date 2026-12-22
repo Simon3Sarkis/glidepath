@@ -127,7 +127,6 @@
 "a2bb9d34b8": "Ende",
 "b6fb6444fa": "Ruckler beim Bewegen beheben",
 "8c51e54016": "Der Haupt-Fix. Spiele ruckeln beim Bewegen durch die Welt, weil sie Windows Stück für Stück um neuen Grafikspeicher bitten, und jede Anfrage kann mehrere Millisekunden dauern.\n\nIst das an, reserviert Glidepath vorab ein paar große Blöcke Grafikspeicher und gibt Stücke davon sofort aus.\n\nDu kannst es beim Spielen auch mit der Taste unten ein- und ausschalten.",
-"12565f9c87": "Lass das an. Es beseitigt die meisten Ruckler, wenn neue Gebiete geladen werden.",
 "43f93d3783": "Taste zum Ein- und Ausschalten des Fixes",
 "99cb079530": "Drücke diese Taste beim Spielen, um den Fix oben ein- oder auszuschalten. Ein steigender Ton heißt an, ein fallender aus. Praktisch, um den Unterschied selbst zu spüren.",
 "b4e0c849cb": "Damit kannst du beim Spielen mit und ohne Fix vergleichen.",

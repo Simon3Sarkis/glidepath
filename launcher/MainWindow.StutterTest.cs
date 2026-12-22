@@ -59,6 +59,7 @@ public partial class MainWindow
         if (_game != g) { ShowToast("The stutter test is on; start the game from its page."); return; }   // not the game now on screen
         LoadSettings();
         RefreshStutterTestCard();
+        ApplyAdvanced();
         RefreshShaderTab();
         Play_Click(sender, e);
     }
@@ -75,5 +76,7 @@ public partial class MainWindow
         catch (Exception ex) { ShowError(Loc.T("Couldn't end the stutter test:") + " " + ex.Message); }
         LoadSettings();
         RefreshStutterTestCard();
+        ApplyAdvanced();
+        RefreshOverview();
     }
 }

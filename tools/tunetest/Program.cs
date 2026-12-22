@@ -56,8 +56,11 @@ foreach (var card in cards)
     if (card.Pool > 0) Check(pool > 0 && pool <= card.Pool, $"{at}: pool limit {pool} MB");
 
     foreach (string k in new[] { "Fix:RaiseCopyQueue", "Shaders:Record", "Shaders:Preload", "Shaders:Hold", "Shaders:Ahead", "FrameRate:TimerResolution" })
-        if (tested && before.TryGetValue(k, out var was) && was == "0") Check(after[k] == "0", $"{at}: turned on {k}, off in the tested setup");
-    bool off = before.TryGetValue("UE:Enabled", out var e) && e.Trim() == "0", on = before.TryGetValue("UE:Enabled", out e) && e.Trim() != "0";
+    {
+        var built = SettingCatalog.Find(k.Split(':')[0], k.Split(':')[1])?.Default;   // no line = the built-in value
+        if (tested && (before.GetValueOrDefault(k) ?? built) == "0") Check((after.GetValueOrDefault(k) ?? built) == "0", $"{at}: turned on {k}, off in the tested setup");
+    }
+    bool on = before.TryGetValue("UE:Enabled", out var e) && e.Trim() != "0", off = !on;   // a setup without the line has them off
     if (tested && off) Check(plan.EngineLines == null, $"{at}: turned the engine settings on");
     var engine = plan.EngineLines ?? (on ? lines : new List<string>());
     if (card.Vram is > 0 and < 11500)
@@ -100,7 +103,10 @@ foreach (var card in cards)
     string ip = IniService.IniPath(g); string written = File.ReadAllText(ip);
     Check(written == File.ReadAllText(profile), $"{at}: the install didn't write the profile");
     var was = IniService.Read(ip);
+    bool fits = OptimizerService.FitsCard(g, hw, was);
     int n = OptimizerService.FitNewSettings(files, g, hw, profile);
+    if (was.GetValueOrDefault("Glidepath:Enabled") != "0") Check(fits == (n == 0), $"{at}: the Overview says it {(fits ? "fits" : "doesn't fit")}, but {n} settings changed");
+    Check(OptimizerService.FitsCard(g, hw, IniService.Read(ip)), $"{at}: the Overview still says the memory use is too high");
     var now = IniService.Read(ip);
     if (card.Vram is 0 or > 20000) Check(n == 0 && File.ReadAllText(ip) == written, $"{at}: changed {n} settings");
     // only the three memory limits and the engine section may differ
@@ -176,7 +182,7 @@ foreach (var (vram, start, want) in new (ulong, string, string)[] { (8010, "0", 
     Case(!File.Exists(ip + ".new"), "no half-written file left");
 
     // saving before installing starts from the chosen setup
-    foreach (string setup in new[] { "Generic-UE5.ini", Path.Combine(paths.ProfilesDir, "LiesOfP", "LiesOfP-OptionB.ini") })
+    foreach (string setup in new[] { "Generic-UE5.ini", Path.Combine(paths.ProfilesDir, "LiesOfP", "LiesOfP.ini") })
     {
         File.Delete(ip);
         files.Write(g, new[] { ("FrameRate", "MaxFps", "90") }, setup);

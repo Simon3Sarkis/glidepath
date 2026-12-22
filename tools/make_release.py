@@ -38,6 +38,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
 # nothing leaves without version information on our programs and diagnostics off (tools/release_check.py)
 sys.path.insert(0, str(root / "tools"))
 import release_check
+if subprocess.run([sys.executable, str(root / "tools" / "profile_check.py")]).returncode:
+    sys.exit("profile_check.py found problems in the profiles: no release")
 fails, _ = release_check.check(out, version)
 if fails:
     out.unlink()

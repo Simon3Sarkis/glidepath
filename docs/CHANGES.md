@@ -7,6 +7,20 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- Simpler game profiles (2026-12-21). Every game keeps exactly the settings it had:
+  - A profile lists only what differs from the DLL's built-in values, with one plain line on what each setting does. A line
+    that isn't there means the built-in value. RE4: 45 settings before, 17 now; High on Life 43, now 12.
+  - One setup per game, `profiles/<Game>/<Game>.ini`. The eleven "Option B" and similar files are gone: most only switched
+    stand-in shaders on or off, which is a normal setting in the app. They're in the git history.
+  - New `tools/profile_check.py`: finds lines that repeat a built-in value, settings the DLL doesn't know, app defaults that
+    differ from the DLL's, and a built-in value that changed since the profiles were checked (`tools/dll_defaults.json`).
+- Simpler Glidepath Manager (2026-12-21):
+  - A game's page opens on **Overview**: Glidepath on or off, whether the shaders are ready, whether the memory use fits this
+    graphics card, and how the last session went. Settings, Sessions, Shaders and Game info appear with **Show advanced**.
+  - Install, Update or Play is the one button that stands out; the rest moved into the **⋯** menu.
+  - In Settings, the fine-tuning settings are folded away in every group.
+  - "Tune for my PC" also leaves off what a tested setup leaves at its built-in "off".
+  - The stutter analysis no longer suggests two different values for the largest piece of graphics memory at once.
 - Bug fixes in the DLL after a read-through of the whole code (2026-12-21). Tested offline only, not played yet:
   - `ue5.cpp`: a full disk while the game's Engine.ini was written could swap it for half a file; now the game's own file
     stays. Lines longer than 1023 characters are written back whole (they were cut).

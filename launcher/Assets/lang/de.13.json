@@ -11,10 +11,5 @@
  "f1d194d921": "Alles entfernen, was Glidepath zu {0} hinzugefügt hat?\n\nDas löscht seine Einstellungen, gemerkten Shader, Rezepte, Protokolle und Zusätze aus Spielpaketen und entfernt seine Zeilen aus der Engine.ini des Spiels. Glidepath bleibt installiert, mit allem aus; wähle ein Setup, um es wieder einzuschalten.",
  "3cb8b91032": "Alles entfernen",
  "a9d9b9ec5f": "Entfernt. Glidepath ist in {0} installiert, mit allem aus.",
- "43f251023f": "Konnte nicht alles entfernen: {0}\n\nWenn das Spiel läuft, schließe es zuerst.",
- "acae073cef": "Ersatz-Shader (experimentell)",
- "c4ee38c9a2": "Shader vorab erstellen + Ersatz-Shader (experimentell)",
- "6a339e6fb9": "Nur Ruckler beim Erkunden (am leichtesten)",
- "29b5f52b91": "Standard (ohne Ersatz-Shader)",
- "2d54685a2a": "Volles Setup mit Speicher-Optimierungen"
+ "43f251023f": "Konnte nicht alles entfernen: {0}\n\nWenn das Spiel läuft, schließe es zuerst."
 }

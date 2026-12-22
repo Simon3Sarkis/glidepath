@@ -40,7 +40,6 @@ public class ProfileSpec
     [JsonPropertyName("folderHints")] public List<string> FolderHints { get; set; } = new();
     [JsonPropertyName("proxyDll")] public string ProxyDll { get; set; } = "winmm.dll";
     [JsonPropertyName("defaultProfile")] public string DefaultProfile { get; set; } = "";
-    [JsonPropertyName("variants")] public List<ProfileVariant> Variants { get; set; } = new();
     [JsonPropertyName("recipesFile")] public string? RecipesFile { get; set; }
     [JsonPropertyName("githubRepo")] public string? GithubRepo { get; set; }
     [JsonPropertyName("notes")] public string Notes { get; set; } = "";
@@ -272,8 +271,6 @@ public class SettingRow : Observable
     public bool HasHint => Def.Hint.Length > 0;
     /// <summary>A key setting: highlighted, listed first in its group.</summary>
     public bool Essential => Def.Essential;
-    /// <summary>Set on the first fine-tuning row of a group, which shows the "Fine-tuning" heading above it.</summary>
-    public bool FineTuneHeader { get; set; }
     public bool IsToggle => Def.Kind == SettingKind.Toggle;
     public bool IsChoice => Def.Kind == SettingKind.Choice;
     public bool IsNumber => Def.Kind == SettingKind.Number;
@@ -361,7 +358,12 @@ public class SettingGroupView : Observable
 {
     public SettingGroup Group { get; }
     public List<SettingRow> Rows { get; }
-    public SettingGroupView(SettingGroup g, List<SettingRow> rows) { Group = g; Rows = rows; }
+    /// <summary>The fine-tuning settings: behind a heading that starts closed, open when one of them has an unsaved change.</summary>
+    public List<SettingRow> FineRows { get; }
+    public SettingGroupView(SettingGroup g, List<SettingRow> rows, List<SettingRow> fine) { Group = g; Rows = rows; FineRows = fine; }
+    public bool HasFine => FineRows.Count > 0;
+    public bool FineOpen => FineRows.Any(r => r.IsDirty);
+    public string FineHeader => Loc.F("Fine-tuning ({0})", FineRows.Count);
     public string Title => Loc.T(Group.Title);
     public string Glyph => Group.Glyph;
     public string Summary => Loc.T(Group.Summary);
@@ -489,6 +491,8 @@ public class AppSettings
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>Graphics driver seen at the last start, to offer preparing shaders after an update.</summary>
     public string LastDriverVersion { get; set; } = "";
+    /// <summary>The Settings, Sessions, Shaders and Game info tabs of a game's page are shown.</summary>
+    public bool ShowAdvanced { get; set; }
     /// <summary>Name put on game packs the player exports (empty = none).</summary>
     public string PackAuthor { get; set; } = "";
 }

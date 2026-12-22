@@ -78,6 +78,20 @@ public static class OptimizerService
         return list;
     }
 
+    /// <summary>Glidepath hands out graphics memory in this setup, so its limits matter.</summary>
+    public static bool LimitsMemory(Dictionary<string, string> ini) => Get(ini, "Fix", "Suballocate") != "0";
+
+    /// <summary>FitNewSettings would change nothing: the memory limits and the engine's pools suit this card.</summary>
+    public static bool FitsCard(GameEntry g, HardwareInfo hw, Dictionary<string, string> ini)
+    {
+        if (hw.VramMB == 0) return true;
+        if (LimitsMemory(ini) && VramLimits(hw, ini).Count > 0) return false;
+        string path = IniService.IniPath(g);
+        if (!ini.TryGetValue("UE:Enabled", out var en) || en.Trim() == "0" || !System.IO.File.Exists(path)) return true;
+        var lines = EngineTweaksService.ReadSection(path, EngineTweaksService.Section);
+        return EngineTweaksService.SameSettings(EngineTweaksService.FitToCard(lines, hw), lines);
+    }
+
     /// <summary>
     /// GLIDEPATH 0.7.9: settings just put in a game (install, pack, ready-made setup) come from the 24 GB card they
     /// were tuned on. This sizes their video memory for the card in this PC, right there in glidepath.ini: the limits
@@ -93,7 +107,7 @@ public static class OptimizerService
         if (ini.TryGetValue("Glidepath:Enabled", out var all) && all.Trim() == "0") return 0;   // everything off
         var tpl = template != null ? IniService.Read(template) : ini;
         int n = 0;
-        if (Get(ini, "Fix", "Suballocate") != "0")   // shader caching only or everything off: no memory to limit
+        if (LimitsMemory(ini))   // shader caching only or everything off: no memory to limit
         {
             var changes = VramLimits(hw, ini).Where(c => Get(ini, c.Section, c.Key) == Get(tpl, c.Section, c.Key)).ToList();
             if (changes.Count > 0) files.Write(g, changes.Select(c => (c.Section, c.Key, c.Value)));
@@ -128,7 +142,8 @@ public static class OptimizerService
         // ---- the base every game gets. What a tested setup turned off stays off (Stellar Blade runs without Hold).
         void WantBase(string section, string key, string reason)
         {
-            if (g.HasProfile && ini.TryGetValue($"{section}:{key}", out var v) && v.Trim() == "0") return;
+            // A setup lists only what differs from the built-in values, so a line that isn't there counts too.
+            if (g.HasProfile && Get(ini, section, key) == "0") return;
             Want(section, key, "1", reason);
         }
         Want("Fix", "Suballocate", "1", "the traversal stutter fix itself");
@@ -222,7 +237,7 @@ public static class OptimizerService
             bool enabled = set && en!.Trim() != "0";   // 0.7.6: off unless the ini turns it on
             var current = EngineTweaksService.ReadSection(IniService.IniPath(g), EngineTweaksService.Section);
             bool highEnd = EngineTweaksService.IsHighEndPc(hw);
-            if (g.HasProfile && set && !enabled)
+            if (g.HasProfile && !enabled)
             {
                 // off in this game's tested setup (or by the player): some games break with engine settings, so they stay off
             }

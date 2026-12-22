@@ -304,7 +304,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void ShowGame(GameEntry g, bool askToSave)
     {
         if (askToSave && _game != g && !ConfirmLeave()) return;
-        if (_game != g) { OptimizeCard.Visibility = Visibility.Collapsed; _optimizeBackup = null; }
+        if (_game != g)
+        {
+            OptimizeCard.Visibility = Visibility.Collapsed; _optimizeBackup = null;
+            _advancedNow = false;
+        }
+        bool otherGame = _game != g;
         _game = g;
         _discovery.RefreshGameStatus(g, _hw, _warm);
 
@@ -337,8 +342,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         // GLIDEPATH 0.7.6: the first one is the game's essentials (a game without a tested setup: shader caching only),
         // and every game can be set to "Everything off"
-        _variants = g.Spec?.Variants.Count > 0
-            ? g.Spec.Variants.ToList()
+        _variants = g.Spec is { DefaultProfile.Length: > 0 } spec
+            ? new List<ProfileVariant> { new() { Label = "Tested setup (recommended)", File = spec.DefaultProfile } }
             : new List<ProfileVariant>
             {
                 new() { Label = "Essentials (recommended)", File = CleanupService.EssentialsFile },
@@ -351,9 +356,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         RefreshStutterTestCard();
 
         LoadSettings();
+        RefreshSafeBanner();
+        ApplyAdvanced();
+        if (otherGame) ShowOverviewSession(null, null, false, 0);
         RefreshSession();
         RefreshShaderTab();
-        RefreshSafeBanner();
         _tunePreview = null;
         RefreshBench();
         FillDetails();
@@ -379,12 +386,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             list.Add($"This game's program doesn't load winmm.dll, version.dll, dinput8.dll or dxgi.dll, the names Glidepath can use. It may never start Glidepath. Check for a glidepath.log in the game folder after playing.");
         if (!IniService.PathWorks(g.BinDir))
             list.Add("The game's folder has letters in its name that Windows' older file functions can't read, and Glidepath's DLL uses those. It may not find its settings there. Move the game to a folder with plain letters if Glidepath does nothing.");
-        if ((g.IsScanned || g.IsCustom) && g.CanUseGlidepath && !g.HasProfile)
-            list.Add(g.Engine.StartsWith("UE")
-                ? "There's no ready-made setup for this game yet, so it gets the general Unreal Engine setup. If it misbehaves, uninstall it from the ⋯ menu."
-                : g.Api == "D3D11"
-                    ? "There's no ready-made setup for this game yet, so it gets the general setup. If it misbehaves, uninstall it from the ⋯ menu."
-                    : "There's no ready-made setup for this game yet, so it gets the general DirectX 12 setup. If it misbehaves, uninstall it from the ⋯ menu.");
         list.AddRange(g.Conflicts);
         return list;
     }
@@ -620,23 +621,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void BuildSettingGroups()
     {
-        // GLIDEPATH 0.7.2: every setting is shown; key settings first, fine-tuning ones last under their own heading
+        // key settings first; the fine-tuning ones are behind their own heading, closed
         SettingGroupView Make(string id)
         {
             var group = SettingCatalog.Groups.First(x => x.Id == id);
-            var rows = _rows.Where(r => r.Def.Group == id)
-                            .OrderBy(r => r.Def.Essential ? 0 : r.Def.Advanced ? 2 : 1)
-                            .ToList();
-            bool first = true;
-            foreach (var r in rows)
-            {
-                r.FineTuneHeader = r.Def.Advanced && first;
-                if (r.Def.Advanced) first = false;
-            }
-            return new SettingGroupView(group, rows);
+            var rows = _rows.Where(r => r.Def.Group == id).OrderBy(r => r.Def.Essential ? 0 : 1).ToList();
+            return new SettingGroupView(group, rows.Where(r => !r.Def.Advanced).ToList(), rows.Where(r => r.Def.Advanced).ToList());
         }
-        var left = new[] { Make(SettingCatalog.GMemory), Make(SettingCatalog.GPerf) }.Where(v => v.Rows.Count > 0).ToList();
-        var right = new[] { Make(SettingCatalog.GShaders), Make(SettingCatalog.GOverlay), Make(SettingCatalog.GTrouble) }.Where(v => v.Rows.Count > 0).ToList();
+        var left = new[] { Make(SettingCatalog.GMemory), Make(SettingCatalog.GPerf) }.Where(v => v.Rows.Count + v.FineRows.Count > 0).ToList();
+        var right = new[] { Make(SettingCatalog.GShaders), Make(SettingCatalog.GOverlay), Make(SettingCatalog.GTrouble) }.Where(v => v.Rows.Count + v.FineRows.Count > 0).ToList();
         SettingsLeft.ItemsSource = left;
         SettingsRight.ItemsSource = right;
     }
@@ -675,6 +668,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             foreach (var r in _rows) r.Reload(values.TryGetValue($"{r.Def.Section}:{r.Def.Key}", out var v) ? v : null);
             LoadEngineCard(values, IniService.IniPath(_game));
             UpdateSaveBar();
+            RefreshOverview();
             return true;
         }
         catch (UnauthorizedAccessException)
@@ -724,6 +718,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             bool sized = OptimizerService.FitNewSettings(_ini, _game, _hw) > 0;
             LoadSettings();
             ShowSetupDetails();
+            RefreshOverview();
             ShowToast(off ? Loc.F("Everything is off in {0}.", _game.Name)
                     : sized ? Loc.F("Now using “{0}”, with its memory use sized for your graphics card ({1} GB).", Loc.T(v.Label), $"{_hw.VramMB / 1024.0:F0}")
                     : Loc.F("Now using “{0}”.", Loc.T(v.Label)));
@@ -818,13 +813,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void RefreshVersionButtons()
     {
         if (_game == null) return;
-        BtnLock.Visibility = _game.IsInstalled ? Visibility.Visible : Visibility.Collapsed;
+        BtnLock.Visibility = _game.IsInstalled && Advanced ? Visibility.Visible : Visibility.Collapsed;
+        MenuLock.Visibility = _game.IsInstalled ? Visibility.Visible : Visibility.Collapsed;
+        MenuLock.IsChecked = _game.IsLocked;
+        MenuGoBack.Visibility = _game.PreviousVersion != null ? Visibility.Visible : Visibility.Collapsed;
         IcoLock.Text = _game.IsLocked ? "\uE72E" : "\uE785";
         TxtLock.Text = Loc.T(_game.IsLocked ? "Locked" : "Keep this version");
         BtnLock.ToolTip = Loc.T(_game.IsLocked
             ? "“Update games” leaves this game alone. Click to allow updates again."
             : "Locks the Glidepath version this game has now, so “Update games” leaves it alone. Use it when the game runs well.");
-        BtnGoBack.Visibility = _game.PreviousVersion != null ? Visibility.Visible : Visibility.Collapsed;
+        BtnGoBack.Visibility = _game.PreviousVersion != null && Advanced ? Visibility.Visible : Visibility.Collapsed;
         TxtGoBack.Text = Loc.T(string.IsNullOrEmpty(_game.PreviousVersion) || _game.PreviousVersion == _game.InstalledVersion
             ? "Go back to the previous version" : $"Go back to v{_game.PreviousVersion}");
     }
@@ -843,6 +841,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_game == g)
         {
             RefreshVersionButtons();
+            RefreshMainButtons();
             TxtGameSub.Text = $"{Loc.T(g.CardSubText)}   ·   {Loc.T(g.StatusLong)}";
         }
         RefreshLibraryHeader();
@@ -1044,8 +1043,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SessionPanel.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         TxtSessionWhen.Text = Loc.T(fs != null ? $"From the session that started {Loc.Date(newest!.File.Start)} · {fs.Seconds / 60:F0} min measured"
             : s.HasLog ? $"From the session that ended {Loc.Date(s.LogTime)} · about {Math.Max(1, s.SessionSeconds / 60):F0} min played" : "");
-        if (!has) { GridHitches.ItemsSource = null; GridStats.ItemsSource = null; FrameGraphView.SetData(null, stutterMs); return; }
+        if (!has) { ShowOverviewSession(s, null, false, stutterMs); GridHitches.ItemsSource = null; GridStats.ItemsSource = null; FrameGraphView.SetData(null, stutterMs); return; }
         FillWhy(s, newest);
+        ShowOverviewSession(s, fs, true, stutterMs);
 
         if (fs != null)
         {
@@ -1521,6 +1521,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             TxtPrepare.Text = Loc.T(!tool ? "The shader preparer (glidepath-precompile.exe) isn't next to this app."
                 : !g.HasPipelinesFile ? "Play the game once with Glidepath installed first." : "");
         RefreshRecipeCard();
+        RefreshOverview();
     }
 
     // ------------------------------------------------------------------ graphics driver updated
@@ -1582,6 +1583,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!File.Exists(_paths.PrecompileExe)) { ShowError("The shader preparer (glidepath-precompile.exe) isn't next to this app."); return; }
         _prepareCts = new CancellationTokenSource();
         BtnPrepare.IsEnabled = false; BtnPrepareSelected.IsEnabled = false;
+        BtnOvPrepare.IsEnabled = false;
+        if (single) { BtnOvPrepare.Visibility = Visibility.Collapsed; BtnOvCancel.Visibility = ProgOv.Visibility = Visibility.Visible; ProgOv.Value = 0; }
         BtnCancelPrepare.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
         BtnCancelBatch.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
         var bar = single ? ProgPrepare : ProgBatch;
@@ -1597,6 +1600,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 {
                     double pct = p.Total > 0 ? 100.0 * p.Done / p.Total : 0;
                     bar.Value = single ? pct : (index + pct / 100.0) / games.Count * 100.0;
+                    if (single) { ProgOv.Value = pct; TxtOvShadersSub.Text = p.StatusLine; }
                     text.Text = single ? p.StatusLine : $"{g.Name} ({index + 1} of {games.Count}): {p.StatusLine}";
                 });
                 var record = await _precompile.WarmGameAsync(g, _hw, threads: 0, progress, _prepareCts.Token);
@@ -1620,6 +1624,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             bar.Visibility = Visibility.Collapsed;
             BtnCancelPrepare.Visibility = Visibility.Collapsed;
             BtnCancelBatch.Visibility = Visibility.Collapsed;
+            BtnOvCancel.Visibility = ProgOv.Visibility = Visibility.Collapsed;
             BtnPrepareSelected.IsEnabled = true;
             if (_game != null) RefreshShaderTab();
         }

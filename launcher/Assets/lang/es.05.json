@@ -127,7 +127,6 @@
 "a2bb9d34b8": "Fin",
 "b6fb6444fa": "Corregir los tirones al moverte",
 "8c51e54016": "La corrección principal. Los juegos dan tirones al moverte por el mundo porque piden a Windows memoria gráfica nueva trozo a trozo, y cada petición puede tardar varios milisegundos.\n\nCon esto activado, Glidepath reserva de antemano unos pocos bloques grandes de memoria gráfica y reparte trozos de ellos al instante.\n\nTambién puedes activarlo y desactivarlo mientras juegas con la tecla de abajo.",
-"12565f9c87": "Déjalo activado. Elimina la mayoría de los tirones al cargar zonas nuevas.",
 "43f93d3783": "Tecla para activar y desactivar la corrección",
 "99cb079530": "Pulsa esta tecla mientras juegas para activar o desactivar la corrección de arriba. Un tono ascendente significa activada; uno descendente, desactivada. Útil para notar la diferencia tú mismo.",
 "b4e0c849cb": "Te permite comparar con y sin la corrección mientras juegas.",

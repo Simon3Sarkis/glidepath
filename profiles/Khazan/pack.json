@@ -7,7 +7,7 @@
   "author": "Simon3Sarkis",
   "created": "2026-12-08",
   "glidepathVersion": "0.7.0",
-  "settings": "Khazan-Essentials.ini",
+  "settings": "Khazan.ini",
   "recipe": "khazan.recipes.bin",
   "extras": [],
   "data": [],

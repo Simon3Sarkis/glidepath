@@ -127,7 +127,6 @@
 "a2bb9d34b8": "End",
 "b6fb6444fa": "Corrigir travadas ao se mover",
 "8c51e54016": "A correção principal. Os jogos travam enquanto você se move pelo mundo porque pedem ao Windows memória de vídeo nova um pedaço de cada vez, e cada pedido pode levar vários milissegundos.\n\nCom isto ligado, o Glidepath reserva de antemão alguns blocos grandes de memória de vídeo e entrega pedaços deles na hora.\n\nVocê também pode ligar e desligar durante o jogo com a tecla abaixo.",
-"12565f9c87": "Deixe ligado. Remove a maioria das travadas quando áreas novas carregam.",
 "43f93d3783": "Tecla para ligar e desligar a correção",
 "99cb079530": "Pressione esta tecla durante o jogo para ligar ou desligar a correção acima. Um toque subindo quer dizer ligada; descendo, desligada. Útil para sentir a diferença você mesmo.",
 "b4e0c849cb": "Permite comparar com e sem a correção enquanto joga.",

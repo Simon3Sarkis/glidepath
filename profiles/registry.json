@@ -12,20 +12,6 @@
       ],
       "proxyDll": "version.dll",
       "defaultProfile": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer-OptionB.ini"
-        },
-        {
-          "label": "Build shaders ahead + stand-ins (experimental)",
-          "file": "StarWarsGalacticRacer/StarWarsGalacticRacer-Ahead.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing.",
@@ -42,16 +28,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "LiesOfP/LiesOfP.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "LiesOfP/LiesOfP.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "LiesOfP/LiesOfP-OptionB.ini"
-        }
-      ],
       "recipesFile": "LiesOfP/lies-of-p.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
@@ -69,16 +45,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "RE4/RE4.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "RE4/RE4.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "RE4/RE4-OptionB.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present).",
@@ -95,16 +61,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "Hellblade2/Hellblade2.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "Hellblade2/Hellblade2.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "Hellblade2/Hellblade2-OptionB.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders.",
@@ -122,20 +78,6 @@
       ],
       "proxyDll": "version.dll",
       "defaultProfile": "StellarBlade/StellarBlade.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "StellarBlade/StellarBlade.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "StellarBlade/StellarBlade-OptionB.ini"
-        },
-        {
-          "label": "Traversal stutter only (lightest)",
-          "file": "StellarBlade/StellarBlade-TraversalOnly.ini"
-        }
-      ],
       "recipesFile": "StellarBlade/stellar-blade.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file.",
@@ -153,12 +95,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "Cronos/Cronos.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "Cronos/Cronos.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Removes the waits behind the small stutters while exploring, builds new shaders in the background, pools graphics memory and remembers shaders. Unreal engine tweaks are off for this game.",
@@ -176,16 +112,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "Townfall/Townfall.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "Townfall/Townfall.ini"
-        },
-        {
-          "label": "Stand-in shaders (experimental)",
-          "file": "Townfall/Townfall-OptionB.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Graphics memory pooling (including screen buffers), Unreal streaming settings, shader-compile threads at the lowest priority and garbage collection spread over frames.",
@@ -203,17 +129,7 @@
         "The First Berserker_ Khazan"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "Khazan/Khazan-Essentials.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "Khazan/Khazan-Essentials.ini"
-        },
-        {
-          "label": "Full setup with memory tweaks",
-          "file": "Khazan/Khazan.ini"
-        }
-      ],
+      "defaultProfile": "Khazan/Khazan.ini",
       "recipesFile": "Khazan/khazan.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
@@ -230,12 +146,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "ControlResonant/ControlResonant.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "ControlResonant/ControlResonant.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too. The game's memory library is told to keep unused memory instead of handing it back in the middle of a frame, which caused single long frames.",
@@ -253,12 +163,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "AlanWake2/AlanWake2.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "AlanWake2/AlanWake2.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them.",
@@ -274,17 +178,7 @@
         "WILD HEARTS"
       ],
       "proxyDll": "dxgi.dll",
-      "defaultProfile": "WildHearts/WildHearts-OptionB.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "WildHearts/WildHearts-OptionB.ini"
-        },
-        {
-          "label": "Standard (no stand-ins)",
-          "file": "WildHearts/WildHearts.ini"
-        }
-      ],
+      "defaultProfile": "WildHearts/WildHearts.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters.",
@@ -300,17 +194,7 @@
         "FINAL FANTASY VII REBIRTH"
       ],
       "proxyDll": "winmm.dll",
-      "defaultProfile": "FF7Rebirth/FF7Rebirth-OptionB.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "FF7Rebirth/FF7Rebirth-OptionB.ini"
-        },
-        {
-          "label": "Standard (no stand-ins)",
-          "file": "FF7Rebirth/FF7Rebirth.ini"
-        }
-      ],
+      "defaultProfile": "FF7Rebirth/FF7Rebirth.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters.",
@@ -328,12 +212,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "BlackMythWukong/BlackMythWukong.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "BlackMythWukong/BlackMythWukong.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Batches its ray tracing builds. The game pack adds optional C# fixes (GpFix and GpWarm with B1CSharpLoader) for its garbage-collection freezes and mid-play code compiles. A few short spikes remain where big areas stream in.",
@@ -352,12 +230,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "Stalker2/Stalker2.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "Stalker2/Stalker2.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch.",
@@ -376,12 +248,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "HighOnLife/HighOnLife.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "HighOnLife/HighOnLife.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed.",
@@ -398,12 +264,6 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "TheMedium/TheMedium.ini",
-      "variants": [
-        {
-          "label": "Essentials (recommended)",
-          "file": "TheMedium/TheMedium.ini"
-        }
-      ],
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
       "notes": "Start \"The Medium DX12\" in Steam. The game no longer takes a new picture of the sky every 3 seconds, uploads a new area's reflections over several frames, builds ray tracing structures together, and doesn't wait for ray tracing shaders. The engine's own shaders and the game's full-screen effects are built at the title screen. One Unreal Engine setting is changed (ray tracing shaders in the background).",
