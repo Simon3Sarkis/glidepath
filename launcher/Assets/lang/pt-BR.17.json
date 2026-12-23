@@ -2,6 +2,5 @@
  "53440e448e": "O teste de {0} não conta: o jogo ainda estava aberto com as configurações anteriores. Feche o jogo, abra-o de novo e repita o teste.",
  "2775686058": "O nome da pasta do jogo tem letras que as funções de arquivo antigas do Windows não conseguem ler, e a DLL do Glidepath usa essas funções. Ela pode não encontrar as configurações ali. Mova o jogo para uma pasta com letras simples se o Glidepath não fizer nada.",
  "67862b84a1": "Permitido: 0, ou {0}–{1}",
- "aa33cf3ac7": "Sua placa de vídeo mudou ({0} → {1}). Prepare os shaders de novo.",
  "2b55040fc5": "O download chegou danificado (não é o arquivo que o GitHub informa), então nada foi alterado. Tente de novo."
 }

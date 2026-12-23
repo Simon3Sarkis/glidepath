@@ -33,6 +33,17 @@ public static class VersionKeepService
 
     public static bool IsLocked(GameEntry g) => g.BinDir.Length > 0 && File.Exists(LockPath(g));
 
+    /// <summary>The Glidepath version glidepath_locked.txt names; "" = not locked or not said.</summary>
+    public static string LockedVersion(GameEntry g)
+    {
+        try
+        {
+            string? line = IsLocked(g) ? File.ReadLines(LockPath(g)).FirstOrDefault(l => l.StartsWith("Version", StringComparison.OrdinalIgnoreCase) && l.Contains('=')) : null;
+            return line == null ? "" : line[(line.IndexOf('=') + 1)..].Trim();
+        }
+        catch { return ""; }
+    }
+
     public static void SetLocked(GameEntry g, bool locked)
     {
         if (!locked) { File.Delete(LockPath(g)); return; }
@@ -65,11 +76,45 @@ public static class VersionKeepService
     /// <summary>
     /// Copies a DLL into place and dates it now. A copied file keeps its old date, and the version shown for a game
     /// comes from its log when that is newer than the DLL - so a game played after the DLL was built showed the wrong one.
+    /// An antivirus that objects to the new file mustn't cost the game the one it has: the new one is tried under another
+    /// name first, and when it is taken away after all, the old one goes back in.
     /// </summary>
     public static void PutDll(string from, string to)
     {
-        File.Copy(from, to, true);
+        string trial = Path.Combine(Path.GetDirectoryName(to)!, "glidepath_update.tmp");
+        byte[]? old = File.Exists(to) ? File.ReadAllBytes(to) : null;
+        try
+        {
+            if (old != null)
+            {
+                try { File.Copy(from, trial, true); AntivirusService.Touch(trial); }
+                finally { try { File.Delete(trial); } catch { } }
+            }
+            File.Copy(from, to, true);
+            AntivirusService.Touch(to);
+        }
+        catch (Exception ex) when (AntivirusService.Blocked(ex) || (ex is FileNotFoundException && File.Exists(from)))   // taken away at once: not found
+        {
+            throw AntivirusService.Error(Path.GetFileName(to), keepsOld: old != null && PutBack(to, old));
+        }
         try { File.SetLastWriteTimeUtc(to, DateTime.UtcNow); } catch { }
+    }
+
+    /// <summary>The old DLL is in place (again). An antivirus can hold on to the path for a moment.</summary>
+    static bool PutBack(string path, byte[] old)
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            try
+            {
+                if (File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(old)) return true;
+                File.WriteAllBytes(path, old);
+                AntivirusService.Touch(path);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(300); }
+        }
+        return false;
     }
 
     // ---------------------------------------------------------------- the version before the last update

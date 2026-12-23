@@ -12,23 +12,30 @@ public partial class MainWindow
     static string RecordingPath(GameEntry g) => Path.Combine(g.BinDir, "glidepath_pipelines.bin");
     static string RecipePath(GameEntry g) => Path.Combine(g.BinDir, "glidepath_recipes.bin");
 
-    void RefreshRecipeCard()
+    async void RefreshRecipeCard()
     {
-        var g = _game!;
-        var rec = File.Exists(RecordingPath(g)) ? RecipeService.Read(RecordingPath(g)) : null;
-        var have = File.Exists(RecipePath(g)) ? RecipeService.Read(RecipePath(g)) : null;
+        if (_game is not { } g || !Advanced) return;   // the card is on the Shaders tab
+        // a recording can be 700 MB: read off the window's thread
+        BtnRecipeSave.IsEnabled = false;
+        TxtRecipeMake.Text = "";   // not the last game's
+        var (rec, have) = await Task.Run(() => (File.Exists(RecordingPath(g)) ? RecipeService.Read(RecordingPath(g)) : null,
+                                                File.Exists(RecipePath(g)) ? RecipeService.Read(RecipePath(g)) : null));
+        if (_game != g) return;   // another game was opened meanwhile
         ulong exe = RecipeService.ExeSize(g.ExePath);
         bool sameExe = rec != null && (exe == 0 || rec.ExeSize == exe);
         bool recOk = sameExe && rec!.Pipelines > 0;
         string state = have == null ? "This game has no recipe." :
             exe != 0 && have.ExeSize != exe ? "Its recipe was made for another version of the game, so it isn't used." :
-            $"This game has a recipe: {have.Pipelines:N0} pipelines" + (IniOn("Shaders", "Ahead") ? "." : ". Turn on 'Build shaders before the game needs them' in Settings to use it.");
+            // put together in the app's language: a second part that starts with ". " isn't found in the joined text
+            Loc.F("This game has a recipe: {0} pipelines", have.Pipelines.ToString("N0")) +
+            (IniOn("Shaders", "Ahead") ? Loc.T(".") : Loc.T(TestedSettings(g) is { } tested && SetupService.Value(tested, "Shaders:Ahead") == "0" ? ". This game's tested setup doesn't use it." : ". Turn on 'Build shaders before the game needs them' in Settings to use it."));
         string mine = rec == null ? "Play the game with Glidepath to record its shaders; then you can make a recipe from them."
             : !sameExe ? "Your recording is from another version of the game: play the current one first."
             : rec.Pipelines == 0 ? "Your recording has no shaders in it yet: play the game with Glidepath first."
             : rec.Pipelines < 500 ? $"Your recording has {rec.Pipelines:N0} pipelines so far. A recipe is most useful after a few sessions that cover different parts of the game."
             : $"Your recording has {rec.Pipelines:N0} pipelines: enough for a useful recipe.";
-        TxtRecipeMake.Text = Loc.T(state + " " + mine + " A recipe holds no shader code, so you can share it with other players of the same game version.");
+        // each on its own: a text that is half translated already can't be taken apart again
+        TxtRecipeMake.Text = Loc.Join(Loc.T(state), Loc.T(mine), Loc.T("A recipe holds no shader code, so you can share it with other players of the same game version."));
         BtnRecipeSave.IsEnabled = recOk;
     }
 

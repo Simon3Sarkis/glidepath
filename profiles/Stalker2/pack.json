@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch."
+  "notes": "Fixes a crash or black screen at launch, and builds the bag and the PDA during the loading screen so they open without a stutter. New areas load over more frames, and new shaders are built in the background."
 }

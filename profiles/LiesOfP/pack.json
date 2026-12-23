@@ -8,7 +8,7 @@
   "created": "2026-12-13",
   "glidepathVersion": "0.8.0",
   "settings": "LiesOfP.ini",
-  "recipe": "lies-of-p.recipes.bin",
+  "recipe": null,
   "extras": [],
   "data": [],
   "testedOn": {
@@ -18,5 +18,5 @@
     "resolution": "2560x1440"
   },
   "results": [],
-  "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them. Played from empty shader caches on 2026-12-13: no stutter after loading."
+  "notes": "The engine's own effect shaders are built at the title screen, other new shaders in the background. New areas and screen images get their graphics memory from blocks made ahead."
 }

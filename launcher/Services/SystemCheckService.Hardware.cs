@@ -105,7 +105,7 @@ public static partial class SystemCheckService
         if (integrated.Count == 0 || discrete.Count == 0) return null;
         bool battery = GetSystemPowerStatus(out var ps) && ps.BatteryFlag != 128 && ps.BatteryFlag != 255;
         if (!battery)
-            return new("Two graphics chips", $"{discrete[0]} and {integrated[0]}",
+            return new("Two graphics chips", Loc.F("{0} and {1}", discrete[0], integrated[0]),
                 "The processor's built-in graphics are switched on next to the graphics card. That's fine as long as the monitor is plugged into the graphics card, not the motherboard.",
                 CheckState.Info);
 
@@ -122,7 +122,7 @@ public static partial class SystemCheckService
         }
         const string why = "Laptops with two graphics chips can run a game on the processor's built-in one, which is much slower and stutters. The graphics driver usually picks the right one, but not always.";
         return notSet.Count > 0
-            ? new("Laptop graphics: which chip games use", $"{discrete[0]} and {integrated[0]}",
+            ? new("Laptop graphics: which chip games use", Loc.F("{0} and {1}", discrete[0], integrated[0]),
                   why + $" Set High performance for {string.Join(", ", notSet.Take(4))}{(notSet.Count > 4 ? $" and {notSet.Count - 4} more" : "")} in Settings › System › Display › Graphics.",
                   CheckState.Consider, "ms-settings:display-advancedgraphics", "Open graphics settings")
             : new("Laptop graphics: which chip games use", "High performance for every game with Glidepath", why, CheckState.Good,

@@ -1,15 +1,32 @@
 using System.IO;
 // "Tune for my PC" tried on every profile with every size of graphics card, without starting a game.
-//   dotnet run --project tools/tunetest -- <repo folder> [-v]
+//   dotnet run --project tools/tunetest -- <repo folder> [-v] [--part=tune|install|files|state|texts] [--of=4 --nr=0..3]
+// All of it takes a few minutes; tools/tunetest/run.py builds once and runs the parts side by side, the long ones
+// (tune, install) in several shares: --of = how many, --nr = which one.
+// --fit=<video memory in MB> <settings file> <result>: writes a setup as the Manager sizes it for such a card, and stops.
 // Checks: limits only ever go down, they fit the card, a second tune changes nothing, engine settings
 // (and shader or queue settings) that are off in a tested setup stay off, the big engine pools go below 12 GB, and the 24 GB PC the profiles
 // were tuned on keeps its memory settings.
 using GlidepathManager.Models;
 using GlidepathManager.Services;
 
+Console.OutputEncoding = System.Text.Encoding.UTF8;
 string repo = Path.GetFullPath(args[0]); bool verbose = args.Contains("-v");
 string tmp = Path.Combine(Path.GetTempPath(), "glidepath-tunetest-" + Environment.ProcessId);
 int bad = 0, runs = 0;
+int Arg(string n, int d) => args.FirstOrDefault(a => a.StartsWith(n)) is { } a ? int.Parse(a[n.Length..]) : d;
+if (Arg("--fit=", 0) is > 0 and var fitMB)
+{
+    var g = new GameEntry { Id = "t", Name = "t", Engine = "UE5", ExeName = "T.exe", BinDir = tmp, Spec = new ProfileSpec() };
+    Directory.CreateDirectory(tmp); File.Copy(args[^2], IniService.IniPath(g), true);
+    int n = OptimizerService.FitNewSettings(new IniService(new AppPaths(Path.Combine(tmp, "appdata"))), g, new HardwareInfo { VramMB = (ulong)fitMB, RamMB = 32500, LogicalProcessors = 16 });
+    File.Copy(IniService.IniPath(g), args[^1], true); Directory.Delete(tmp, true);
+    Console.WriteLine($"{n} settings sized for {fitMB} MB");
+    return 0;
+}
+bool Part(string n) => !args.Any(a => a.StartsWith("--part=")) || args.Contains("--part=" + n);
+int of = Arg("--of=", 1), nr = Arg("--nr=", 0);
+IEnumerable<string> Share(IEnumerable<string> all) => all.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).Where((_, i) => i % of == nr);
 void Check(bool ok, string what) { if (!ok) { bad++; Console.WriteLine("  FAIL " + what); } }
 
 // name, video memory, RAM, most one block / startup reserve / pool may be (MB; 0 = not limited by the tune)
@@ -28,7 +45,8 @@ string[] big = { "r.RenderTargetPoolMin", "RHI.TransientAllocator.TextureCacheSi
 int Num(Dictionary<string, string> ini, string key) =>
     int.Parse(ini.TryGetValue("Fix:" + key, out var v) && v.Length > 0 ? v : SettingCatalog.Find("Fix", key)?.Default ?? throw new Exception("no default for " + key));
 
-foreach (string profile in Directory.GetFiles(Path.Combine(repo, "profiles"), "*.ini", SearchOption.AllDirectories).Append(Path.Combine(repo, "glidepath.default.ini")))
+if (Part("tune"))
+foreach (string profile in Share(Directory.GetFiles(Path.Combine(repo, "profiles"), "*.ini", SearchOption.AllDirectories).Append(Path.Combine(repo, "glidepath.default.ini"))))
 foreach (bool tested in new[] { true, false })
 foreach (var card in cards)
 {
@@ -75,7 +93,7 @@ foreach (var card in cards)
         Check(lines.Count - plan.EngineLines.Count <= 7, $"{at}: lost {lines.Count - plan.EngineLines.Count} engine settings");
 
     // tuning again: nothing left to do
-    var ini = new IniService(new AppPaths());
+    var ini = new IniService(new AppPaths(Path.Combine(tmp, "appdata")));
     ini.Write(g, plan.Changes.Select(c => (c.Section, c.Key, c.Value)));
     if (plan.EngineLines != null) { ini.Write(g, new[] { ("UE", "Enabled", "1") }); ini.ReplaceSection(g, EngineTweaksService.Section, plan.EngineLines); }
     var again = OptimizerService.Plan(g, hw, IniService.Read(iniPath), null, null, tested ? lines : null);
@@ -86,11 +104,12 @@ foreach (var card in cards)
 }
 
 // ---- installing: the real install into an empty folder, then the memory limits, like the Manager does
-var paths = new AppPaths(); var files = new IniService(paths);
+var paths = new AppPaths(Path.Combine(tmp, "appdata")); var files = new IniService(paths);   // never the player's own app data
 Check(Path.GetFullPath(paths.ProfilesDir).Equals(Path.Combine(repo, "profiles"), StringComparison.OrdinalIgnoreCase), "profiles folder is " + paths.ProfilesDir);
 string inst = Path.Combine(tmp, "install", "Binaries", "Win64");
 string[] engineKeys = { "UE.SystemSettings" };
-foreach (string profile in Directory.GetFiles(Path.Combine(repo, "profiles"), "*.ini", SearchOption.AllDirectories))
+if (Part("install"))
+foreach (string profile in Share(Directory.GetFiles(Path.Combine(repo, "profiles"), "*.ini", SearchOption.AllDirectories)))
 foreach (var card in cards)
 {
     runs++;
@@ -132,7 +151,9 @@ foreach (var card in cards)
     Check(File.ReadAllText(ip) == kept, $"{at}: an update changed the settings");
 }
 // what the player set before installing stays, the rest is sized
+if (Part("install") && nr == 0)
 {
+    Directory.CreateDirectory(inst);
     runs++;
     string profile = Path.Combine(repo, "profiles", "Khazan", "Khazan.ini");
     var g = new GameEntry { Id = "t", Name = "t", Engine = "UE5", ExeName = "T.exe", BinDir = inst, Spec = new ProfileSpec() };
@@ -154,6 +175,7 @@ if (args.Contains("-show"))
 }
 
 // a session that ran out of video memory: the pool shrinks on small cards, tested setup or not; on 24 GB it stays a tip
+if (Part("files"))
 foreach (var (vram, start, want) in new (ulong, string, string)[] { (8010, "0", "1536"), (12010, "0", "2048"), (12010, "3072", "2048"), (16070, "0", "2048"), (24138, "0", "0") })
 {
     var g = new GameEntry { Id = "t", Name = "t", Engine = "DX12", ExeName = "T.exe", BinDir = tmp, Spec = new ProfileSpec() };
@@ -166,6 +188,7 @@ foreach (var (vram, start, want) in new (ulong, string, string)[] { (8010, "0", 
     runs++;
 }
 // ---- settings files: what is read, kept and shared
+if (Part("files"))
 {
     string dir = Path.Combine(tmp, "files"); Directory.CreateDirectory(dir);
     var g = new GameEntry { Id = "t", Name = "t", Engine = "DX12", ExeName = "T.exe", BinDir = dir };
@@ -228,6 +251,230 @@ foreach (var (vram, start, want) in new (ulong, string, string)[] { (8010, "0", 
     File.WriteAllText(Path.Combine(un, "glidepath.log"), "--- Glidepath v0.8.0 (build x, Dec  1 2026 10:00:00) --- Tue Dec  1 18:27:59 2026\n");
     Case(AutoTuneService.LaunchOf(g, new DateTime(2026, 12, 1, 19, 0, 0)) == new DateTime(2026, 12, 1, 18, 27, 59), "the game's start isn't read from the log");
     Case(AutoTuneService.LaunchOf(g, new DateTime(2026, 12, 1, 18, 0, 0)) == null, "a start after the run counts for it");
+}
+// ---- shaders ready or not, the driver's name, what a report may hold, and "is this the tested setup"
+if (Part("state"))
+{
+    string dir = Path.Combine(tmp, "state"); Directory.CreateDirectory(dir);
+    var g = new GameEntry { Id = "t", Name = "t", Engine = "DX12", ExeName = "T.exe", BinDir = dir, ProxyDll = "winmm.dll" };
+    void Case(bool ok, string what) { runs++; Check(ok, "state: " + what); }
+    var hw = new HardwareInfo { GpuName = "Test Card NVIDIA", DriverVersion = "32.0.16.1088", VramMB = 24000 };
+    Case(hw.DriverName() == "610.88" && HardwareInfo.DriverName("32.0.16.2101", "NVIDIA GeForce RTX 5060") == "621.01" && HardwareInfo.DriverName("32.0.15.6614", "NVIDIA X") == "566.14", "NVIDIA's own driver number: " + hw.DriverName());
+    Case(HardwareInfo.DriverName("32.0.21030.2001", "NVIDIA GeForce RTX 5070") == "32.0.21030.2001" && HardwareInfo.DriverName("32.0.101.6078", "NVIDIA X") == "32.0.101.6078",
+         "AMD's and Intel's numbers from before the card was changed aren't NVIDIA ones");
+    Case(HardwareInfo.DriverName("32.0.21043.1", "AMD Radeon RX 9070") == "32.0.21043.1" && HardwareInfo.DriverName("unknown", "NVIDIA") == "unknown", "other drivers keep Windows' number");
+    Case(HardwareService.ParseGpuLine("GPU NVIDIA GeForce RTX 4090 | 32.0.16.2147 | 24138 MB\r\nLOADED 1") is ("NVIDIA GeForce RTX 4090", "32.0.16.2147", 24138UL), "the preparer's first line");
+
+    string exe = Path.Combine(dir, "T.exe"), rec = Path.Combine(dir, "glidepath_pipelines.bin"), log = Path.Combine(dir, "glidepath.log");
+    File.WriteAllBytes(exe, new byte[5000]);
+    void Recording(ulong exeSize) { var b = new byte[9000]; System.Text.Encoding.ASCII.GetBytes("GPPSO001").CopyTo(b, 0); BitConverter.GetBytes(exeSize).CopyTo(b, 8); File.WriteAllBytes(rec, b); }
+    void Log(string driver, string line) => File.WriteAllText(log, $"--- Glidepath v0.8.1 ---\ngraphics memory: Test Card NVIDIA, 24000 MB on the card | driver {driver} (NVIDIA x)\n{line}\nCAUSE x\n");
+    var memory = new GameMemory(paths);
+    ShaderState State(WarmRecord? warm = null) { ShaderStateService.Refresh(g, hw, warm, memory); return g.Shaders; }
+    Case(State() == ShaderState.NotRecorded, "no recording yet");
+    Recording(5000);
+    Case(State() == ShaderState.NeedsPreparing, "a recording and nothing known about it");
+    Log("32.0.16.1088", "SHADERS: preload done 3.0 s after it started - 20 built");
+    Case(State() == ShaderState.Ready, "played on this driver: " + g.CacheDetail);
+    Log("32.0.16.1088", "SHADERS: no glidepath_pipelines.bin yet - this session records");
+    Case(State() == ShaderState.Ready, "the first session built them all itself");
+    Log("32.0.16.1088", "SHADERS: preload STOPPED after 5 built");
+    Case(State() == ShaderState.Ready, "a session cut short: the one before it built them all on this driver");
+
+    // the same in a folder nothing is remembered of
+    dir = Path.Combine(tmp, "state2"); Directory.CreateDirectory(dir); g.BinDir = dir; memory = new GameMemory(paths);
+    (exe, rec, log) = (Path.Combine(dir, "T.exe"), Path.Combine(dir, "glidepath_pipelines.bin"), Path.Combine(dir, "glidepath.log"));
+    File.WriteAllBytes(exe, new byte[5000]); Recording(5000);
+    Log("32.0.16.1088", "SHADERS: preload STOPPED after 5 built");
+    Case(State() == ShaderState.NeedsPreparing, "the only session didn't build them all");
+    Case(g.CacheDetail.EndsWith("(it's switched off), so prepare them now."), "Glidepath isn't installed here, so it builds nothing at the start: " + g.CacheDetail);
+    string last = Path.Combine(dir, "glidepath.last-launch.log"), rolled = Path.Combine(dir, "glidepath.previous.log");
+    Log("32.0.16.2147", "SHADERS: preload done 3.0 s after it started - 20 built"); File.Move(log, last, true);
+    Log("32.0.16.1088", "SHADERS: preload STOPPED after 5 built");
+    Case(State() == ShaderState.NeedsPreparing, "the session before ran on another driver");
+    // each of these is a session that built everything, seen in a folder of its own
+    int folder = 3;
+    void Fresh(string text, string what, bool ready, string file = "glidepath.log")
+    {
+        string old = dir; dir = Path.Combine(tmp, "state" + folder++); Directory.CreateDirectory(dir); g.BinDir = dir;
+        (exe, rec, log) = (Path.Combine(dir, "T.exe"), Path.Combine(dir, "glidepath_pipelines.bin"), Path.Combine(dir, "glidepath.log"));
+        File.WriteAllBytes(exe, new byte[5000]); Recording(5000);
+        File.WriteAllText(Path.Combine(dir, file), text);
+        if (file != "glidepath.log") Log("32.0.16.1088", "SHADERS: preload STOPPED after 5 built");
+        Case((State() == ShaderState.Ready) == ready, what + ": " + g.CacheDetail);
+    }
+    const string Head = "graphics memory: Test Card NVIDIA, 24000 MB on the card | driver 32.0.16.1088 (NVIDIA 610.88)\n";
+    Fresh(Head + "SHADERS: the game's exe changed since the pipelines were recorded (1 -> 2) - old file kept as .old, recording anew\n", "the first session after a game update", true);
+    Fresh(Head + "SHADERS: x.bin isn't a Glidepath pipeline file - starting a new one\n", "a damaged recording was started anew", true);
+    Fresh("     4.923| " + Head + "  6809.858| SHADERS: preload done 3.0 s after it started\n", "log detail Everything puts a time in front", true);
+    Fresh("SHADERS: preload done 3.0 s after it started\n", "a card whose log doesn't name the driver", true);
+    Fresh(Head + "SHADERS: preload done 3.0 s after it started\n", "a long session's log is cut in two", true, "glidepath.previous.log");
+    Fresh(Head + "SHADERS: preload done 3.0 s after it started\n", "the session before the last one", true, "glidepath.last-launch.log");
+    // ... and it stays known after starts that say nothing: switched off, or a minute long
+    File.WriteAllText(log, "Glidepath 0.8.1\neverything off\n"); File.Delete(Path.Combine(dir, "glidepath.last-launch.log"));
+    Case(new GameMemory(paths).Built(dir) != null && State() == ShaderState.Ready, "remembered after a start with Glidepath off");
+    File.SetLastWriteTimeUtc(rec, DateTime.UtcNow.AddHours(1));
+    Case(State() == ShaderState.NeedsPreparing, "a recording that changed after the last session isn't in the cache");
+    // what the text promises depends on the game's settings
+    g.IsInstalled = true;
+    foreach (var (text, builds) in new[] { ("[Glidepath]\nEnabled = 1\n", true), ("[Glidepath]\nEnabled = 0\n", false), ("[Shaders]\nPreload = 0\n", false), ("[Shaders]\nPreload = 1\n", true) })
+    {
+        File.WriteAllText(IniService.IniPath(g), text); State();
+        Case(g.CacheDetail.Contains("at the game's next start") == builds && g.CacheDetail.Contains("prepare them now"), $"{text.Replace('\n', ' ')}: {g.CacheDetail}");
+    }
+    g.IsInstalled = false;
+
+    dir = Path.Combine(tmp, "state2"); g.BinDir = dir;
+    (exe, rec, log) = (Path.Combine(dir, "T.exe"), Path.Combine(dir, "glidepath_pipelines.bin"), Path.Combine(dir, "glidepath.log"));
+    Log("32.0.16.2147", "SHADERS: preload done 3.0 s after it started - 20 built");
+    Case(State() == ShaderState.NeedsPreparing && g.CacheDetail.Contains("621.47 → 610.88"), "played on another driver: " + g.CacheDetail);
+    WarmRecord Warm(string driver, DateTime at) => new() { DriverVersion = driver, GpuName = hw.GpuName, PipelinesFileSize = 9000, WarmedAtUtc = at };
+    Case(State(Warm("32.0.16.1088", DateTime.UtcNow)) == ShaderState.Ready, "prepared by the app on this driver");
+    Case(State(Warm("32.0.16.2147", DateTime.UtcNow)) == ShaderState.NeedsPreparing, "prepared on another driver");
+    string nv = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NVIDIA", "DXCache");
+    if (Directory.Exists(nv)) Case(State(Warm("32.0.16.1088", Directory.GetCreationTimeUtc(nv).AddDays(-1))) == ShaderState.NeedsPreparing, "prepared before the driver's cache was made anew");
+    Recording(4000);
+    Case(State(Warm("32.0.16.1088", DateTime.UtcNow)) == ShaderState.NotRecorded && g.RecordingOutdated, "recorded with another version of the game");
+
+    // an antivirus that objects to the new DLL: the game keeps the one it has, or nothing is left behind
+    {
+        string game = Path.Combine(tmp, "av"); Directory.CreateDirectory(game);
+        var a = new GameEntry { Id = "av", Name = "av", Engine = "DX12", ExeName = "T.exe", BinDir = game, ProxyDll = "winmm.dll", Spec = new ProfileSpec() };
+        string dll = Path.Combine(game, "winmm.dll");
+        byte[] fresh = File.ReadAllBytes(paths.CoreDll), old = fresh.ToArray(); old[^1] ^= 0xFF;   // another Glidepath: the same marks, another file
+        IOException Virus() => new("virus", unchecked((int)0x800700E1));
+        string? Install()
+        {
+            try { files.InstallOrUpdate(a, null, overwriteIni: false, evenIfLocked: true); return null; }
+            catch (Exception ex) { return AntivirusService.Blocked(ex) ? ex.Message : "NOT THE ANTIVIRUS MESSAGE: " + ex; }
+            finally { AntivirusService.Pretend = null; }
+        }
+        bool Has(byte[] want) => File.Exists(dll) && File.ReadAllBytes(dll).AsSpan().SequenceEqual(want);
+        bool IsNew(string p) => File.Exists(p) && File.ReadAllBytes(p).AsSpan().SequenceEqual(fresh);
+
+        File.WriteAllBytes(dll, old);
+        AntivirusService.Pretend = p => { if (IsNew(p)) throw Virus(); };
+        string? said = Install();
+        Case(said != null && said.Contains("keeps the version it had") && Has(old), "refused before the old file was touched: " + said);
+        Case(!File.Exists(Path.Combine(game, "glidepath_update.tmp")) && !Directory.Exists(Path.Combine(game, "glidepath_previous")) && !Directory.Exists(Path.Combine(game, "glidepath_previous.new")), "a refused update left files behind");
+        AntivirusService.Pretend = p => { if (p == dll && IsNew(p)) { File.Delete(p); throw new FileNotFoundException(p); } };
+        said = Install();
+        Case(said != null && said.Contains("keeps the version it had") && Has(old), "taken away right after the copy, the old one is back: " + said);
+        bool awake = false;
+        AntivirusService.Pretend = p => { awake |= p == dll && IsNew(p); if (awake && p == dll) { File.Delete(p); throw Virus(); } };   // once it saw the new file, it takes whatever has that name
+        said = Install();
+        Case(said != null && said.Contains("isn't in the game"), "nothing under that name is allowed any more: " + said);
+        Case(File.Exists(Path.Combine(game, "glidepath_previous", "winmm.dll")), "the old version isn't kept for 'Go back' when the game lost it: " + string.Join(", ", Directory.GetFileSystemEntries(game, "*", SearchOption.AllDirectories).Select(x => x[game.Length..])));
+        Case(Install() == null && Has(fresh), "the next try installs it");
+
+        // taken away before the game was started once: no log yet, only the app knows it was there
+        var discovery = new GameDiscoveryService(paths); var none = new Dictionary<string, WarmRecord>();
+        discovery.RefreshGameStatus(a, hw, none); Case(a.IsInstalled && !a.DllRemoved, "installed");
+        File.Delete(dll); discovery.RefreshGameStatus(a, hw, none); Case(!a.IsInstalled && a.DllRemoved, "a DLL that went before the first start isn't noticed");
+        VersionKeepService.SetLocked(a, true);
+        CleanupService.ClearEverything(a, new PackService(paths), paths.ProfilesDir);
+        Case(Directory.GetFileSystemEntries(game).Length == 0, "'Nothing of Glidepath is left' isn't true: " + string.Join(", ", Directory.GetFileSystemEntries(game).Select(Path.GetFileName)));
+        discovery.RefreshGameStatus(a, hw, none); Case(!a.DllRemoved, "cleared, but still 'file removed'");
+        File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");   // settings chosen before installing
+        string other = Path.Combine(tmp, "av2"); Directory.CreateDirectory(other); a.BinDir = other; File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");
+        discovery.RefreshGameStatus(a, hw, none); Case(!a.DllRemoved, "settings chosen before the first install look like a removed file");
+    }
+
+    // only a real "everything off" file is taken for one: Essentials holds nothing but the switch either
+    foreach (var (file, off) in new[] { ("Everything-Off.ini", true), ("Essentials.ini", false), ("Generic-DX12.ini", false) })
+    {
+        string p = Path.Combine(tmp, "off.ini"); File.Copy(Path.Combine(paths.ProfilesDir, file), p, true);
+        Case(CleanupService.IsEverythingOff(p) == off, file + (off ? " isn't recognized" : " is taken for 'everything off'"));
+        File.WriteAllText(p, File.ReadAllText(p).Replace("Enabled = 1", "Enabled = 0"));
+        Case(CleanupService.IsEverythingOff(p) == off, file + " switched off");
+    }
+    Case(!CleanupService.IsEverythingOff(Path.Combine(tmp, "not there.ini")), "no file is 'everything off'");
+
+    // S.T.A.L.K.E.R. 2's engine settings are the High-end set: on a PC with less memory the tune puts in the Any PC one, still the same setup
+    {
+        string setup = Path.Combine(paths.ProfilesDir, "Stalker2", "Stalker2.ini"), p = Path.Combine(dir, "glidepath.ini");
+        File.Copy(setup, p, true);
+        var pc = new HardwareInfo { VramMB = 12010, RamMB = 16000, LogicalProcessors = 16 };
+        OptimizerService.FitNewSettings(files, g, pc);
+        g.Spec = new ProfileSpec { DefaultProfile = "Stalker2/Stalker2.ini" }; g.Engine = "UE5";
+        var plan = OptimizerService.Plan(g, pc, IniService.Read(p), null, null, EngineTweaksService.ReadSection(setup, EngineTweaksService.Section));
+        Case(plan.EngineLines is { Count: > 0 }, "the tune leaves the High-end set on a PC with 16 GB of RAM");
+        int k = 0; var lines = plan.EngineLines ?? new List<string>();
+        files.EditSection(g, EngineTweaksService.Section, line => { string? key = line.Split('=')[0].Trim(); k++; return lines.FirstOrDefault(l => l.StartsWith(key + "=")) is { } keep ? keep : "; " + line; });
+        Case(SetupService.SameFixes(p, setup), "tuned for a smaller PC, Stalker 2 counts as another setup"); g.Engine = "DX12";
+        g.Spec = null;
+    }
+
+    // what a tested setup leaves off after a bad test isn't offered with one click
+    {
+        var tested = IniService.Read(Path.Combine(paths.ProfilesDir, "LiesOfP", "LiesOfP.ini"));
+        var sum = new LogSummary { HasLog = true }; sum.StatsWindows.Add(new()); sum.LeftWithGame["heap flags 0x8"] = 500;
+        g.HasRecipesInstalled = true; g.Spec = new ProfileSpec { DefaultProfile = "LiesOfP/LiesOfP.ini" };
+        var with = StutterAnalysisService.Analyze(g, sum, tested, hw, null, tested).Groups.SelectMany(x => x.Changes).ToList();
+        var without = StutterAnalysisService.Analyze(g, sum, tested, hw).Groups.SelectMany(x => x.Changes).ToList();
+        Case(!with.Any(c => c.Key is "Ahead" or "SuballocateZeroed") && without.Count >= with.Count, "Lies of P: offered " + string.Join(", ", with.Select(c => c.Key)));
+        g.HasRecipesInstalled = false; g.Spec = null;
+    }
+
+    // a recipe holds no layout that is a whole shader, and no pipeline that would need one
+    {
+        static byte[] Rec(char kind, byte[] pay) => new[] { (byte)kind }.Concat(BitConverter.GetBytes(pay.Length)).Concat(pay).ToArray();
+        static byte[] Dxbc(string part) { var b = new byte[64]; System.Text.Encoding.ASCII.GetBytes("DXBC").CopyTo(b, 0); BitConverter.GetBytes(1).CopyTo(b, 28); BitConverter.GetBytes(40).CopyTo(b, 32); System.Text.Encoding.ASCII.GetBytes(part).CopyTo(b, 40); return b; }
+        static byte[] Pipe(ulong layout) => new byte[4].Concat(BitConverter.GetBytes(0)).Concat(BitConverter.GetBytes(8)).Concat(BitConverter.GetBytes(layout)).ToArray();
+        var all = System.Text.Encoding.ASCII.GetBytes("GPPSO001").Concat(BitConverter.GetBytes(5000UL))
+            .Concat(Rec('R', BitConverter.GetBytes(11UL).Concat(Dxbc("RTS0")).ToArray())).Concat(Rec('R', BitConverter.GetBytes(22UL).Concat(Dxbc("DXIL")).ToArray()))
+            .Concat(Rec('P', Pipe(11))).Concat(Rec('P', Pipe(22))).Concat(Rec('P', Pipe(22))).Concat(Rec('P', Pipe(11))).ToArray();
+        string from = Path.Combine(tmp, "rec.bin"), to = Path.Combine(tmp, "recipe.bin"); File.WriteAllBytes(from, all); RecipeService.Make(from, to);
+        byte[] made = File.ReadAllBytes(to); int r = 0, p2 = 0;
+        for (int i = 16; i + 5 <= made.Length; i += 5 + BitConverter.ToInt32(made, i + 1)) { if (made[i] == 'R') r++; if (made[i] == 'P') p2++; }
+        Case(r == 1 && p2 == 2, $"a recipe with {r} layouts and {p2} pipelines, wanted 1 and 2");
+    }
+
+    // a report never holds the other windows' titles (0.6.9 to 0.8.0 logged them) or the Windows user name
+    File.WriteAllText(log, "FOCUS: at 10.0 ms another window took the foreground: class 'Chrome_WidgetWin_1' title 'My bank - it's\nprivate' pid 1234 chrome.exe\nnext line " + Environment.UserName + "\n");
+    File.WriteAllText(IniService.IniPath(g), "[Fix]\nSuballocate = 1\n");
+    string zip = Path.Combine(tmp, "report.zip"); SessionService.ExportReport(g, hw, zip, "x");
+    using (var z = System.IO.Compression.ZipFile.OpenRead(zip))
+        foreach (var e in z.Entries)
+        {
+            string t = new StreamReader(e.Open()).ReadToEnd();
+            Case(!t.Contains("private") && !t.Contains("bank") && !t.Contains("chrome.exe"), "the report still holds a window title: " + e.FullName);
+            if (e.Name == "glidepath.log") Case(t.Contains("another window took the foreground") && t.Contains("next line"), "the report lost more than the title");
+        }
+
+    // the tested setup is recognized whatever the card, the player's own keys and lines that only repeat a built-in value; a fix switched off isn't
+    foreach (string profile in Directory.GetFiles(paths.ProfilesDir, "*.ini", SearchOption.AllDirectories).Where(p => !p.Contains("CSharpLoader") && !p.EndsWith("Everything-Off.ini")))
+        foreach (var card in cards)
+        {
+            string ip = IniService.IniPath(g); File.Copy(profile, ip, true);
+            OptimizerService.FitNewSettings(files, g, new HardwareInfo { VramMB = card.Vram, RamMB = card.Ram });
+            files.Write(g, new[] { ("FrameRate", "MaxFps", "90"), ("Advanced", "CaptureKey", "F9"), ("Shaders", "Record", "1"), ("Advanced", "CacheCores", "auto") });
+            Case(SetupService.SameFixes(ip, profile), $"{Path.GetFileName(profile)} on {card.Name}: not recognized as the tested setup");
+            files.Write(g, new[] { ("Shaders", "Preload", "0") });
+            Case(!SetupService.SameFixes(ip, profile), $"{Path.GetFileName(profile)} on {card.Name}: a fix switched off isn't noticed");
+        }
+
+    // safe mode is over as soon as glidepath.ini changed, like in the DLL
+    string sm = SafeModeService.StatePath(g), ini = IniService.IniPath(g);
+    File.WriteAllText(sm, $"[T.exe]\nLevel=1\nReason=x\nIniStamp={File.GetLastWriteTimeUtc(ini).ToFileTimeUtc():X}\n");
+    Case(SafeModeService.Get(g)?.Level == 1, "safe mode isn't seen");
+    File.SetLastWriteTimeUtc(ini, DateTime.UtcNow.AddMinutes(1));
+    Case(SafeModeService.Get(g) == null, "safe mode still shown after the settings changed");
+
+    // another DirectX 12 mod: DirectX 12 isn't loaded early
+    File.Copy(Path.Combine(paths.ProfilesDir, "Essentials.ini"), ini, true); File.WriteAllText(Path.Combine(dir, "d3d12.dll"), "x");
+    OptimizerService.FitNewSettings(files, g, hw);
+    Case(IniService.Read(ini)["Advanced:LoadD3D12Early"] == "0", "LoadD3D12Early stays on beside a d3d12.dll mod");
+
+    // "Clear everything" in a folder without Glidepath leaves nothing that would switch the next install off
+    CleanupService.ClearEverything(g, new PackService(paths), paths.ProfilesDir);
+    Case(!File.Exists(ini) && !File.Exists(rec), "clear everything left files without Glidepath being there");
+}
+// ---- the app's texts in every language: alone, joined with others and with their {0} pieces filled in, as the app does
+if (Part("texts"))
+{
+    var th = new Thread(() => { Texts.Run(Check, ref runs); });
+    th.SetApartmentState(ApartmentState.STA); th.Start(); th.Join();
 }
 try { Directory.Delete(tmp, true); } catch { }
 Console.WriteLine(bad == 0 ? $"ALL PASSED ({runs} cases)" : $"{bad} FAILED ({runs} cases)");

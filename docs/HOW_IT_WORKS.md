@@ -3,9 +3,10 @@
 [← Back to the README](../README.md)
 
 Nothing in the game's program or data files is changed. Glidepath loads as a Windows DLL next to the
-game and hooks only Direct3D 12 (and Direct3D 11 for the frame rate features), plus a few game
-functions for the fixes that need it. The settings named below are in `glidepath.ini` next to the game;
-the Manager shows the same ones in plain words.
+game and steps in between the game and Direct3D 12 (and Direct3D 11 for the frame rate features), plus
+a few Windows and game functions for the fixes that need it. The settings named below are in
+`glidepath.ini` next to the game; the Manager shows most of them in plain words, and
+[glidepath.default.ini](../glidepath.default.ini) explains them all.
 
 - [Graphics memory](#graphics-memory)
 - [Shaders](#shaders)
@@ -24,7 +25,8 @@ the Manager shows the same ones in plain words.
   back when the pools sit unused. Since 0.6.0 they also take the upload and readback
   buffers Northlight games (Control) make while you play, pass the game's paging
   requests on in order without making it wait, and can take memory created as "not
-  resident" (Include not-resident memory requests, off by default).
+  resident" (`[Fix] SuballocateNotResident`, in the Manager **Also cover memory the game
+  loads later**, off by default).
 
 ## Shaders
 
@@ -35,20 +37,23 @@ the Manager shows the same ones in plain words.
 - **Build order and spare cores** (`[Shaders] PreloadNeededFirst`, `PreloadSpareCores`, on for
   RESIDENT EVIL 4): remembered shaders that a frame had to wait for before are built first, and
   huge compute shaders no frame waited for are built last. On a Ryzen X3D with two sizes of cache,
-  they are built on the cores the game doesn't use.
-- **Ready message** (`[Shaders] PreloadMessage`, on for RESIDENT EVIL 4): "Preparing shaders 62%",
-  then "Ready to play", in a small window of its own. It only shows when the building takes longer
-  than 3 seconds.
+  they are built on the cores with the smaller one.
+- **Ready message** (`[Shaders] PreloadMessage`, on for RESIDENT EVIL 4 and Black Myth: Wukong):
+  "Preparing shaders 62%", then "Ready to play", in a small window of its own. It only shows when
+  the building takes longer than 3 seconds.
 - **The engine's own shaders** (`[Shaders] AheadLibrary`, `AheadLibraryGraphics`; FINAL FANTASY VII
-  REBIRTH uses the first, High on Life both): reads an Unreal Engine 4 game's own engine shaders from
-  its files on your PC and builds them at the title screen, also on a first launch.
+  REBIRTH and Lies of P use the first, High on Life and The Medium both): reads an Unreal Engine 4
+  game's own engine shaders from its files on your PC and builds them at the title screen, also on a
+  first launch.
 - **Stand-in shaders** (`[Shaders] Async`, experimental; on in some games' setups, off elsewhere): a
-  quick stand-in is used while the real shader is still being built.
-- **Shader recipes** (`glidepath_recipes.bin`, read with `[Shaders] Ahead = 1`): the
-  recorded pipelines with each shader's code replaced by its hash. Glidepath finds the
+  quick stand-in is used while the real shader is still being built, so the thing it draws shows up a
+  moment late. Menus, text and full-screen effects never get one.
+- **Shader recipes** (`glidepath_recipes.bin`, read with `[Shaders] Ahead = 1`; Stellar Blade comes
+  with one): the recorded pipelines with each shader's code replaced by its hash. Glidepath finds the
   shaders in the game's own memory and builds the pipelines before the game asks. The
   Manager makes one from your recording (the same as `tools/make_recipes.py`); it only
-  works for the game version it was made from.
+  works for the game version it was made from. Cronos comes with one for its ray tracing shaders
+  (`glidepath_rtrecipe.bin`).
 
 ## World loading and files
 
@@ -63,9 +68,10 @@ the Manager shows the same ones in plain words.
 
 ## Frame pacing
 
-- **Frame pacing**: a finer Windows timer (0.5 ms) so frame rate limits and waits are
-  steadier, and an optional cap just under the screen's refresh rate (for example
-  116 fps at 120 Hz), which keeps G-Sync / FreeSync in range without V-Sync's lag.
+- **Frame pacing** (`[FrameRate] TimerResolution`, `AutoCap`, `MaxFps`, all off by default): a finer
+  Windows timer (0.5 ms) so frame rate limits and waits are steadier, and an optional cap just under
+  the screen's refresh rate (for example 116 fps at 120 Hz), which keeps G-Sync / FreeSync in range
+  without V-Sync's lag.
 - **Short frame queue** (`[FrameRate] LowLatency = 1`, off by default, experimental): right
   after each Present, Glidepath signals a fence on the queue the game presents on and,
   before the next frame starts, waits until the GPU has finished the frame before the
@@ -87,8 +93,11 @@ the Manager shows the same ones in plain words.
   rate cap and the short frame queue move to the swap chain's vtable and run ahead of it.
 - **Hitch recorder** (`[Diagnostics] HitchRecorder`, off by default): for every hitch,
   writes what the game's busiest threads were doing to `glidepath_hitches.txt`.
-- Logs every hitch to `glidepath.log` with its likely cause; **F9** switches the memory
-  fix on and off while playing, **F8** marks a stutter in the log, **F7** starts a benchmark run.
+- Logs every hitch to `glidepath.log` with its likely cause; **F8** marks a stutter in the log, **F7**
+  starts a benchmark run. A key can also switch the memory fix on and off while playing. None is set by
+  default; choose one first (`[Fix] ToggleKey`, in the Manager **Key to switch the fix on and off**).
+- The tools for finding causes that players don't need (GPU timer, driver call log and others) are in
+  the development build only: [Building](BUILDING.md).
 
 ## Safe mode
 

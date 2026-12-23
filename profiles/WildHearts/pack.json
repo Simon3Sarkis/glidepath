@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters."
+  "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). New shaders are built in the background, graphics memory comes from blocks made ahead, and NVIDIA Reflex is switched off."
 }

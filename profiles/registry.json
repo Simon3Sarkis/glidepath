@@ -14,7 +14,7 @@
       "defaultProfile": "StarWarsGalacticRacer/StarWarsGalacticRacer.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as version.dll. Keeps the game on the V-Cache cores of dual-die X3D CPUs for smoother frame pacing.",
+      "notes": "Installs as version.dll. New areas load over more frames and get their graphics memory from blocks made ahead, and the shaders the game builds are remembered for the next start.",
       "pack": "StarWarsGalacticRacer"
     },
     {
@@ -28,9 +28,9 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "LiesOfP/LiesOfP.ini",
-      "recipesFile": "LiesOfP/lies-of-p.recipes.bin",
+      "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
+      "notes": "The engine's own effect shaders are built at the title screen, other new shaders in the background. New areas and screen images get their graphics memory from blocks made ahead.",
       "pack": "LiesOfP"
     },
     {
@@ -47,7 +47,7 @@
       "defaultProfile": "RE4/RE4.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Works next to the RE4RS upscaler mod (stand-in shaders turn themselves off when it is present).",
+      "notes": "Works next to the RE4RS upscaler mod, and looking through a sniper scope no longer stutters. When the graphics driver's shader cache is empty, the remembered shaders are built in the main menu, with a message when it's ready to play.",
       "pack": "RE4"
     },
     {
@@ -63,7 +63,7 @@
       "defaultProfile": "Hellblade2/Hellblade2.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders.",
+      "notes": "New areas load over more frames and get their graphics memory from blocks made ahead. The shaders the game builds are remembered for the next start.",
       "pack": "Hellblade2"
     },
     {
@@ -80,7 +80,7 @@
       "defaultProfile": "StellarBlade/StellarBlade.ini",
       "recipesFile": "StellarBlade/stellar-blade.recipes.bin",
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file.",
+      "notes": "Installs as version.dll, so it works next to mods that use winmm.dll, such as CPS. Comes with a shader recipe, so shaders can be built while the game loads, before they are needed.",
       "pack": "StellarBlade"
     },
     {
@@ -97,7 +97,7 @@
       "defaultProfile": "Cronos/Cronos.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Removes the waits behind the small stutters while exploring, builds new shaders in the background, pools graphics memory and remembers shaders. Unreal engine tweaks are off for this game.",
+      "notes": "Removes the waits behind the small stutters while exploring, and builds new shaders in the background. Comes with a ray tracing recipe, so those shaders are built at the menu from the first launch; no Unreal Engine settings are changed.",
       "pack": "Cronos"
     },
     {
@@ -114,7 +114,7 @@
       "defaultProfile": "Townfall/Townfall.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Graphics memory pooling (including screen buffers), Unreal streaming settings, shader-compile threads at the lowest priority and garbage collection spread over frames.",
+      "notes": "New areas load over more frames and get their graphics memory from blocks made ahead. The game's own shader builds run at the lowest priority, and the memory clean-up after an area is spread over several frames.",
       "pack": "Townfall"
     },
     {
@@ -130,9 +130,10 @@
       ],
       "proxyDll": "winmm.dll",
       "defaultProfile": "Khazan/Khazan.ini",
-      "recipesFile": "Khazan/khazan.recipes.bin",
+      "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Comes with a shader recipe file, so shaders can be built before the game asks for them.",
+      "notes": "New areas load over more frames, and new shaders are built in the background. The game starts in DirectX 11, where the stutter fixes don't work: set bUseD3D12InGame=True in its GameUserSettings.ini first.",
+      "start": "The game starts in DirectX 11, where the stutter fixes don't work. To switch it, close the game and set bUseD3D12InGame=True in %LOCALAPPDATA%\\BBQ\\Saved\\Config\\WindowsNoEditor\\GameUserSettings.ini.",
       "pack": "Khazan"
     },
     {
@@ -148,7 +149,7 @@
       "defaultProfile": "ControlResonant/ControlResonant.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too. The game's memory library is told to keep unused memory instead of handing it back in the middle of a frame, which caused single long frames.",
+      "notes": "New textures, screen images and upload buffers get their memory from blocks made ahead, and new shaders are built in the background. The game's memory library keeps unused memory instead of giving it back in the middle of a frame, which caused single long frames.",
       "pack": "ControlResonant"
     },
     {
@@ -165,7 +166,7 @@
       "defaultProfile": "AlanWake2/AlanWake2.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them.",
+      "notes": "Textures and buffers get their graphics memory from blocks made ahead, and the shaders the game builds are remembered. Leave 'Also cover empty images the graphics card draws into' off: the game crashes with it.",
       "pack": "AlanWake2"
     },
     {
@@ -181,7 +182,7 @@
       "defaultProfile": "WildHearts/WildHearts.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). Zeroed GPU/upload pooling, stand-in shaders, and live compute build-ahead remove both cold-boot shader and streaming stutters.",
+      "notes": "Installs as dxgi.dll (the game ignores winmm.dll and version.dll). New shaders are built in the background, graphics memory comes from blocks made ahead, and NVIDIA Reflex is switched off.",
       "pack": "WildHearts"
     },
     {
@@ -197,7 +198,7 @@
       "defaultProfile": "FF7Rebirth/FF7Rebirth.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters.",
+      "notes": "The engine's own effect shaders are built at the title screen and other new shaders in the background, so a new object or effect may show up a moment late the first time. Menus aren't covered: opening the menu can still stutter.",
       "pack": "FF7Rebirth"
     },
     {
@@ -214,7 +215,7 @@
       "defaultProfile": "BlackMythWukong/BlackMythWukong.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Pools the game's mid-play GPU and system-memory allocations, spreads level streaming over more frames and preloads shaders. Batches its ray tracing builds. The game pack adds optional C# fixes (GpFix and GpWarm with B1CSharpLoader) for its garbage-collection freezes and mid-play code compiles. A few short spikes remain where big areas stream in.",
+      "notes": "Smooths the loading of new areas, ray tracing and new shaders; the optional C# fixes remove the freezes from the game's own memory clean-up. Still left: small hitches about once a second, and a few longer frames when a new area, a cutscene or a menu starts.",
       "pack": "BlackMythWukong"
     },
     {
@@ -232,7 +233,7 @@
       "defaultProfile": "Stalker2/Stalker2.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Fixes the launch crash or black screen with several graphics devices, builds the bag and PDA during loading screens, and makes level streaming gradual. Shaders the game builds are remembered and built again at the next launch.",
+      "notes": "Fixes a crash or black screen at launch, and builds the bag and the PDA during the loading screen so they open without a stutter. New areas load over more frames, and new shaders are built in the background.",
       "pack": "Stalker2"
     },
     {
@@ -250,7 +251,7 @@
       "defaultProfile": "HighOnLife/HighOnLife.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed.",
+      "notes": "The engine's own shaders (lighting, shadows, reflections, post-processing) are built at the title screen and other new ones in the background, so a new effect or bullet mark may show up a moment late the first time. The game's Engine.ini isn't changed.",
       "pack": "HighOnLife"
     },
     {
@@ -266,7 +267,8 @@
       "defaultProfile": "TheMedium/TheMedium.ini",
       "recipesFile": null,
       "githubRepo": "Simon3Sarkis/glidepath",
-      "notes": "Start \"The Medium DX12\" in Steam. The game no longer takes a new picture of the sky every 3 seconds, uploads a new area's reflections over several frames, builds ray tracing structures together, and doesn't wait for ray tracing shaders. The engine's own shaders and the game's full-screen effects are built at the title screen. One Unreal Engine setting is changed (ray tracing shaders in the background).",
+      "notes": "Start \"The Medium DX12\" in Steam: in the normal start (DirectX 11) the stutter fixes and ray tracing don't work. The sky's picture is only taken again when it changed, a new area's reflections come in over several frames, and the engine's own shaders and the full-screen effects are built at the title screen.",
+      "start": "Start “The Medium DX12” in Steam: in the normal start (DirectX 11) the stutter fixes don't work.",
       "pack": "TheMedium"
     }
   ]

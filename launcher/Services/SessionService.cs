@@ -141,10 +141,14 @@ public static class SessionService
         var a = File.Exists(iniA) ? ReadAll(iniA) : new();
         var b = File.Exists(iniB) ? ReadAll(iniB) : new();
         var list = new List<string>();
+        bool engine = new[] { a, b }.Any(x => (SetupService.Value(x, "UE:Enabled") ?? "0") != "0");
         foreach (string k in a.Keys.Union(b.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             a.TryGetValue(k, out var va); b.TryGetValue(k, out var vb);
             if (string.Equals(va, vb, StringComparison.OrdinalIgnoreCase)) continue;
+            if (SetupService.DefaultOf(k) is string dll && string.Equals(va ?? dll, vb ?? dll, StringComparison.OrdinalIgnoreCase)) continue;   // the DLL's own value, written out in one of them
+            if (SetupService.WorkedOut(k) && (va == null || vb == null)) continue;
+            if (!engine && k.StartsWith("UE.SystemSettings:", StringComparison.OrdinalIgnoreCase)) continue;   // never reached the game
             int sep = k.IndexOf(':');
             string name = sep > 0 ? $"{k[..sep]} › {k[(sep + 1)..]}" : k;
             var def = sep > 0 ? SettingCatalog.Find(k[..sep], k[(sep + 1)..]) : null;
@@ -186,6 +190,9 @@ public static class SessionService
         string user = Environment.UserName;
         string Scrub(string text)
         {
+            // Glidepath 0.6.9 to 0.8.0 wrote the title of whatever window came in front of the game: a web page, a mail, a chat
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"(another window took the foreground): class '.*?' title '.*?' pid \d+[^\r\n]*", "$1",
+                                                                System.Text.RegularExpressions.RegexOptions.Singleline);
             text = text.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
             if (user.Length >= 3) text = text.Replace(user, "user", StringComparison.OrdinalIgnoreCase);
             return text;

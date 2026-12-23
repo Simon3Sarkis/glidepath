@@ -123,6 +123,20 @@ public static class CleanupService
     }
 
     /// <summary>
+    /// The settings file "Everything off" and "Clear everything" write, known by its first lines. The Essentials setup holds
+    /// nothing but [Glidepath] Enabled either, so its settings alone don't tell the two apart.
+    /// </summary>
+    public static bool IsEverythingOff(string iniPath)
+    {
+        try
+        {
+            return File.ReadLines(iniPath).Take(6).Any(l => l.Contains("Glidepath - everything off", StringComparison.OrdinalIgnoreCase)) &&
+                   IniService.Read(iniPath).Keys.All(k => k.Equals("Glidepath:Enabled", StringComparison.OrdinalIgnoreCase));
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
     /// Clear everything, Glidepath stays installed: Glidepath's Engine.ini lines and pack add-ons come out, every file
     /// Glidepath made in the game's folder is deleted (settings, recorded shaders, recipes, logs, sessions, safe-mode
     /// notes), and glidepath.ini is replaced with "everything off". Returns how many files and folders went.
@@ -131,6 +145,8 @@ public static class CleanupService
     {
         RemoveEngineLines(g);
         int n = packs.RemoveExtras(g);
+        // no DLL here any more: its lock and the version saved for "Go back" have nothing left to keep
+        if (VersionKeepService.CurrentDll(g) == null) VersionKeepService.Forget(g);
         var dir = new DirectoryInfo(g.BinDir);
         foreach (var f in dir.EnumerateFiles("glidepath*"))
         {
@@ -149,7 +165,9 @@ public static class CleanupService
             if (d.Name.Equals(VersionKeepService.PreviousFolder, StringComparison.OrdinalIgnoreCase)) continue;
             try { d.Delete(true); n++; } catch (IOException) { }
         }
-        File.Copy(Path.Combine(profilesDir, EverythingOffFile), IniService.IniPath(g), true);
+        // a game Glidepath isn't in gets no settings file: the next install would start switched off
+        if (VersionKeepService.CurrentDll(g) != null) File.Copy(Path.Combine(profilesDir, EverythingOffFile), IniService.IniPath(g), true);
+        else if (File.Exists(IniService.IniPath(g))) { File.Delete(IniService.IniPath(g)); n++; }
         return n;
     }
 

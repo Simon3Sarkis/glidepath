@@ -52,24 +52,25 @@ public partial class MainWindow
 
     void SafeKeep_Click(object sender, RoutedEventArgs e)
     {
-        if (_game == null || _safe == null) return;
-        bool found = _safe.HasFound;
+        if (_game == null || _safe is not { } safe) return;   // saving below ends safe mode, and with it _safe
+        bool found = safe.HasFound;
         string question = found
-            ? $"Turn off {_safe.Found} in {_game.Name}'s settings for good?\n\nSafe mode found that the game crashes with it on. You can turn it back on later."
+            ? $"Turn off {safe.Found} in {_game.Name}'s settings for good?\n\nSafe mode found that the game crashes with it on. You can turn it back on later."
             : $"Turn off Glidepath's optional and experimental parts in {_game.Name}'s settings for good?\n\n" +
               "Stand-in shaders, building shaders ahead, the extra memory pool kinds, Unreal Engine settings, the stats panel, " +
-              "reading files ahead, the short frame queue, input replay and the hitch recorder. You can turn any of them back on later.";
+              "reading files ahead, the short frame queue and the hitch recorder. You can turn any of them back on later.";
         if (Loc.Box(this, question, found ? "Keep it off" : "Keep these off", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         if (!ConfirmLeave()) return;
         try
         {
-            _ini.Write(_game, found ? _safe.FoundKeys : SafeModeService.TurnOff(_game));
-            SafeModeService.TryNormal(_game, _safe.Exe);   // the settings changed, so safe mode is over
+            _ini.Write(_game, found ? safe.FoundKeys : SafeModeService.TurnOff(_game));
+            SafeModeService.TryNormal(_game, safe.Exe);   // the settings changed, so safe mode is over
         }
         catch (Exception ex) { ShowToast("Couldn't change the settings: " + ex.Message, error: true); return; }
         LoadSettings();
         RefreshSafeBanner();
-        ShowToast(found ? $"{_safe.Found} is off now. The next launch uses your settings again."
+        RefreshOverview();
+        ShowToast(found ? $"{safe.Found} is off now. The next launch uses your settings again."
                         : "Those parts are off now. The next launch uses your settings again.");
     }
 
@@ -79,6 +80,7 @@ public partial class MainWindow
         try { SafeModeService.TryNormal(_game, _safe.Exe); }
         catch (Exception ex) { ShowToast("Couldn't change safe mode: " + ex.Message, error: true); return; }
         RefreshSafeBanner();
+        RefreshOverview();
         ShowToast("The next launch uses all your settings again. Two more crashes in a row and safe mode comes back.");
     }
 }

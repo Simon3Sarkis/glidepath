@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Remembered shaders and graphics memory pooling (zeroed pool included). Zeroed GPU-written textures stay off: the game crashes with them."
+  "notes": "Textures and buffers get their graphics memory from blocks made ahead, and the shaders the game builds are remembered. Leave 'Also cover empty images the graphics card draws into' off: the game crashes with it."
 }

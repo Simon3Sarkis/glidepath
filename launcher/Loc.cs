@@ -54,9 +54,14 @@ public static class Loc
 
     static Dictionary<string, string> _map = new(StringComparer.Ordinal);
     static List<Template> _templates = new();
+    static List<Block> _blocks = new();
+    // what T gave before: a window asks again for all its texts at every change of its layout
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _done = new(StringComparer.Ordinal);
     static bool _cjk;
 
     sealed record Template(string Key, string Translation, string[] Literals, Regex Pattern, int LiteralLength);
+    /// <summary>A text with line breaks in it: how many lines, what its first line begins with, its template when it has {0} pieces.</summary>
+    sealed record Block(string Key, string Translation, int Lines, string Start, Template? Template);
 
     /// <summary>"auto" or empty = the Windows display language when the app has it, else English.</summary>
     public static string Resolve(string? setting)
@@ -76,6 +81,8 @@ public static class Loc
         _cjk = Current is "ja" or "zh-Hans";
         _map = new(StringComparer.Ordinal);
         _templates = new();
+        _blocks = new();
+        _done.Clear();
         if (Current != "en")
         {
             try { Load(Current); }
@@ -130,21 +137,35 @@ public static class Loc
         string extra = Path.Combine(AppContext.BaseDirectory, "lang", code + ".json");
         if (File.Exists(extra))
             Add(JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(extra), opts));
+        // Many texts are pieces that code puts together: "Couldn't save the settings: " + the reason, or a question + "\n\n" +
+        // more. Splitting such a whole into lines and sentences drops the spaces and line breaks at the edges, so each
+        // piece is known without them too.
+        foreach (var (k, v) in _map.ToList())
+            if (k.Trim() is { Length: > 1 } bare && bare.Length != k.Length && bare.Any(char.IsLetter)) _map.TryAdd(bare, v.Trim());
         foreach (var (k, v) in _map)
         {
-            if (!k.Contains('{')) continue;
-            var lits = Regex.Split(k, @"\{\d+\}");
-            if (!Regex.IsMatch(k, @"\{\d+\}")) continue;
-            int litLen = lits.Sum(l => l.Count(char.IsLetter));
-            if (litLen < 3) continue;   // "{0} {1}" would match everything
-            var sb = new StringBuilder("^");
-            var parts = Regex.Split(k, @"(\{\d+\})");
-            foreach (var p in parts)
-                sb.Append(Regex.IsMatch(p, @"^\{\d+\}$") ? "(.+?)" : Regex.Escape(p));
-            sb.Append('$');
-            _templates.Add(new Template(k, v, lits, new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)), litLen));
+            var tp = MakeTemplate(k, v);
+            if (tp != null) _templates.Add(tp);
+            if (k.Contains('\n') && k.Length == k.Trim().Length)
+                _blocks.Add(new Block(k, v, k.Count(c => c == '\n') + 1, (tp?.Literals[0] ?? k).Split('\n')[0], tp));
         }
-        _templates = _templates.OrderByDescending(t => t.LiteralLength).ToList();
+        _templates = _templates.OrderByDescending(t => t.LiteralLength).ThenByDescending(t => t.Key.Length).ToList();   // "Run {0}: {1}" before "Run {0}"
+        _blocks = _blocks.OrderByDescending(b => b.Lines).ThenByDescending(b => b.Key.Length).ToList();
+    }
+
+    static Template? MakeTemplate(string k, string v)
+    {
+        if (!Regex.IsMatch(k, @"\{\d+\}")) return null;
+        var lits = Regex.Split(k, @"\{\d+\}");
+        int litLen = lits.Sum(l => l.Count(char.IsLetter));
+        if (litLen < 3 || k == "{0} and {1}") return null;   // "{0} {1}" would match everything, the other one "Ratchet and Clank"
+        // a piece can be empty in the long texts with line breaks ("…from the game's folder.{1}")
+        string piece = k.Contains('\n') ? "(.*?)" : "(.+?)";
+        var sb = new StringBuilder("^");
+        foreach (var p in Regex.Split(k, @"(\{\d+\})"))
+            sb.Append(Regex.IsMatch(p, @"^\{\d+\}$") ? piece : Regex.Escape(p));
+        sb.Append('$');
+        return new Template(k, v, lits, new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)), litLen);
     }
 
     /// <summary>A text's id in the translation files: the first 10 hex digits of the SHA-1 of the English text.</summary>
@@ -152,7 +173,16 @@ public static class Loc
         Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(english)))[..10].ToLowerInvariant();
 
     /// <summary>The text in the app's language (English when there's no translation).</summary>
-    public static string T(string? en) => Translate(en, 0);
+    public static string T(string? en)
+    {
+        if (string.IsNullOrEmpty(en) || _map.Count == 0) return en ?? "";
+        if (_map.TryGetValue(en, out var known) || _done.TryGetValue(en, out known)) return known;
+        if (_done.Count > 5000) _done.Clear();
+        return _done[en] = Translate(en, 0);
+    }
+
+    /// <summary>Texts in the app's language, one after the other: Japanese and Chinese have no space between sentences.</summary>
+    public static string Join(params string[] texts) => string.Join(_cjk ? "" : " ", texts.Where(t => t.Length > 0));
 
     /// <summary>string.Format with a translated format string ("{0} games" → "{0}개 게임").</summary>
     public static string F(string en, params object?[] args)
@@ -162,6 +192,9 @@ public static class Loc
     }
 
     static readonly Regex EnglishWords = new(@"\b[a-z]{2,}\s+[a-z]{2,}\b", RegexOptions.CultureInvariant);
+    // where one sentence ends and the next begins; stricter than the split in Translate, so "Cronos: The New Dawn" and
+    // "S.T.A.L.K.E.R. 2: Heart of Chornobyl" are one piece
+    static readonly Regex SentenceEnd = new(@"[.!?…](?!(?<=\b\d{1,2}\.)\s+(?:Jan|Feb|Mär|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez))\s+[A-Z“(•]", RegexOptions.CultureInvariant);   // "Mi 23. Dez" is a German date
 
     static string Translate(string? s, int depth)
     {
@@ -173,73 +206,102 @@ public static class Loc
         if (trimmed.Length != s.Length && trimmed.Length > 0 && _map.TryGetValue(trimmed, out t))
             return s[..s.IndexOf(trimmed[0])] + t + s[(s.LastIndexOf(trimmed[^1]) + 1)..];
 
-        // several lines: each on its own
+        // several lines: one text as a whole, else the longest known text that starts at a line, else each line on its own
         if (s.Contains('\n'))
         {
+            if (s.Contains('\r')) return Translate(s.Replace("\r\n", "\n").Replace("\r", ""), depth).Replace("\n", "\r\n");
+            foreach (var b in _blocks)
+                if (b.Template != null && Match(b.Template, s, depth, false) is { } whole) return whole;
             var lines = s.Split('\n');
-            return string.Join("\n", lines.Select(l => Translate(l.TrimEnd('\r'), depth + 1) + (l.EndsWith('\r') ? "\r" : "")));
+            var translated = new List<string>();
+            for (int i = 0; i < lines.Length;)
+            {
+                string? found = null;
+                int used = 1;
+                foreach (var b in _blocks)
+                {
+                    if (i + b.Lines > lines.Length || !lines[i].StartsWith(b.Start, StringComparison.Ordinal)) continue;
+                    string run = string.Join("\n", lines, i, b.Lines);
+                    found = b.Template != null ? Match(b.Template, run, depth, false) : run == b.Key ? b.Translation : null;
+                    if (found != null) { used = b.Lines; break; }
+                }
+                translated.Add(found ?? Translate(lines[i], depth + 1));
+                i += used;
+            }
+            return string.Join("\n", translated);
         }
         // a bullet or similar prefix
         foreach (var prefix in new[] { "• ", "- ", "· " })
             if (s.StartsWith(prefix) && _map.TryGetValue(s[prefix.Length..], out t)) return prefix + t;
 
-        // a sentence built with $"...{x}..."
-        foreach (var tp in _templates)
+        // a text built with $"...{x}..."
+        string? Filled(string built, bool onePiece)
         {
-            if (tp.Literals[0].Length > 0 && !s.StartsWith(tp.Literals[0], StringComparison.Ordinal)) continue;
-            if (tp.Literals[^1].Length > 0 && !s.EndsWith(tp.Literals[^1], StringComparison.Ordinal)) continue;
-            Match m;
-            try { m = tp.Pattern.Match(s); } catch (RegexMatchTimeoutException) { continue; }
-            if (!m.Success) continue;
-            var args = new object[m.Groups.Count - 1];
-            bool englishLeft = false;
-            for (int i = 1; i < m.Groups.Count; i++)
-            {
-                string g = m.Groups[i].Value;
-                args[i - 1] = Translate(g, depth + 1);
-                // a short pattern like "{0} and {1}" must not swallow a whole English sentence:
-                // a piece that stays untranslated and still reads as words ("is installed") means a wrong match
-                if (tp.LiteralLength < 8 && (string)args[i - 1] == g)
-                    englishLeft |= EnglishWords.IsMatch(g);
-            }
-            if (englishLeft) continue;
-            // the placeholders are numbered in English order; Groups follow the English text left to right
-            var order = Regex.Matches(tp.Key, @"\{(\d+)\}").Select(x => int.Parse(x.Groups[1].Value)).ToArray();
-            var byIndex = new object[order.Length == 0 ? 0 : order.Max() + 1];
-            for (int i = 0; i < order.Length && i < args.Length; i++) byIndex[order[i]] = args[i];
-            try { return string.Format(CultureInfo.CurrentCulture, tp.Translation, byIndex); }
-            catch (FormatException) { return s; }
+            foreach (var tp in _templates)
+                if ((onePiece || tp.LiteralLength >= 8) && Match(tp, built, depth, onePiece) is { } filled) return filled;
+            return null;
         }
+        if (Filled(s, true) is { } text) return text;
 
         // several sentences glued together
         var sentences = Regex.Split(s, @"(?<=[.!?:)])\s+(?=[A-Z“""'(•0-9])");
         if (sentences.Length > 1)
         {
             var done = new List<string>();
-            bool changed = false;
+            bool changed = false, all = true;
             for (int i = 0; i < sentences.Length;)
             {
                 // the longest run of sentences that is one text of its own ("A. B." with " C." added in code)
-                // (texts added in code are often stored with their leading space: " In Unreal Engine games…")
-                bool Find(string key, out string? tr)
-                {
-                    if (_map.TryGetValue(key, out tr) || _map.TryGetValue(" " + key, out tr)) { tr = tr.Trim(); return true; }
-                    return false;
-                }
                 int j = sentences.Length;
                 string? run = null;
                 for (; j > i + 1; j--)
-                    if (Find(string.Join(" ", sentences[i..j]), out run)) break;
+                {
+                    string several = string.Join(" ", sentences[i..j]);
+                    if (_map.TryGetValue(several, out run) || (j - i < sentences.Length && (run = Filled(several, true)) != null)) break;
+                }
                 if (run != null) { done.Add(run); changed = true; i = j; continue; }
-                // one word is a name's last part, not a sentence: "AMD Radeon(TM) Graphics" splits after "(TM)"
-                if (!sentences[i].Trim().Contains(' ')) { done.Add(sentences[i]); i++; continue; }
-                string one = Find(sentences[i], out var single) ? single! : Translate(sentences[i], depth + 1);
-                changed |= one != sentences[i];
+                // one word without a full stop is a name's last part, not a sentence: "AMD Radeon(TM) Graphics" splits after "(TM)"
+                if (!sentences[i].Trim().Contains(' ') && !sentences[i].EndsWith('.')) { done.Add(sentences[i]); i++; continue; }
+                string one = Translate(sentences[i], depth + 1);
+                if (one != sentences[i]) changed = true; else all = false;
                 done.Add(one); i++;
             }
-            if (changed) return string.Join(_cjk ? "" : " ", done);
+            string joined = string.Join(_cjk ? "" : " ", done);
+            if (changed && all) return joined;
+            // a piece that is several sentences itself, such as an error message
+            if (Filled(s, false) is { } longer) return longer;
+            if (changed) return joined;
         }
         return s;
+    }
+
+    /// <summary>A text built with $"...{x}..." in the app's language, its pieces translated too; null when it isn't this one.
+    /// onePiece: no piece may hold the end of one sentence and the start of the next.</summary>
+    static string? Match(Template tp, string s, int depth, bool onePiece)
+    {
+        if (tp.Literals[0].Length > 0 && !s.StartsWith(tp.Literals[0], StringComparison.Ordinal)) return null;
+        if (tp.Literals[^1].Length > 0 && !s.EndsWith(tp.Literals[^1], StringComparison.Ordinal)) return null;
+        System.Text.RegularExpressions.Match m;
+        try { m = tp.Pattern.Match(s); } catch (RegexMatchTimeoutException) { return null; }
+        if (!m.Success) return null;
+        if (onePiece && m.Groups.Cast<Group>().Skip(1).Any(g => SentenceEnd.IsMatch(g.Value))) return null;
+        // "Changed: {0}." would take the sentence behind it along
+        if (tp.Literals[^1].Trim() is "." or "!" or "?" && SentenceEnd.IsMatch(m.Groups[^1].Value)) return null;
+        var args = new object[m.Groups.Count - 1];
+        for (int i = 1; i < m.Groups.Count; i++)
+        {
+            string g = m.Groups[i].Value;
+            args[i - 1] = Translate(g, depth + 1);
+            // a short pattern like "{0} and {1}" must not swallow a whole English sentence:
+            // a piece that stays untranslated and still reads as words ("is installed") means a wrong match
+            if (tp.LiteralLength < 8 && (string)args[i - 1] == g && EnglishWords.IsMatch(g)) return null;
+        }
+        // the placeholders are numbered in English order; Groups follow the English text left to right
+        var order = Regex.Matches(tp.Key, @"\{(\d+)\}").Select(x => int.Parse(x.Groups[1].Value)).ToArray();
+        var byIndex = new object[order.Length == 0 ? 0 : order.Max() + 1];
+        for (int i = 0; i < order.Length && i < args.Length; i++) byIndex[order[i]] = args[i];
+        try { return string.Format(CultureInfo.CurrentCulture, tp.Translation, byIndex); }
+        catch (FormatException) { return s; }
     }
 
     // ------------------------------------------------------------------ XAML text, translated as it loads

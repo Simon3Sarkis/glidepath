@@ -189,7 +189,7 @@
  "Streaming:TimeSliceBeforeMatchStart": "0",
  "Streaming:TimeSliceBlockingLevels": "0",
  "UE.Commands:DelayTicks": "60",
- "UE.Live:DumpAfter": "60",
+ "UE.Live:DumpAfter": "0",
  "UE.Live:DumpEvery": "0",
  "UE.Live:Enabled": "0",
  "UE.Symbols:ConsoleManager": "",

@@ -68,7 +68,6 @@
  "80f7a21d68": "Spiele, in denen Glidepath installiert ist.",
  "435859bfef": "Ausgeblendete Spiele. Mit Rechtsklick wieder einblenden.",
  "915a444cc1": "Wie Spiele gefunden werden",
- "d81cf22e67": "Glidepath liest die Spielelisten von Steam, Epic, GOG, Ubisoft Connect, der EA-App, Battle.net, Rockstar und Xbox und schaut in übliche Spielordner (X:\\Games, Epic Games, GOG Games) sowie in die Ordner, die du in den App-Einstellungen hinzufügst.\n\nFür jedes Spiel liest es das Programm, um die Engine (Unreal Engine 4 oder 5, Unity, RE Engine…) zu erkennen und ob es DirectX 12 nutzt. Hier werden nur DirectX-12-Spiele angezeigt.\n\nSpiele mit einem fertigen Glidepath-Setup bekommen dieses; alle anderen ein allgemeines Setup für ihre Engine.\n\nEin Spiel fehlt? Nutze + in der oberen Leiste und wähle seine .exe. Rechtsklick auf ein Spiel blendet es aus.",
  "cf9b77061f": "Öffnen",
  "d5b090b7b1": "Spielordner öffnen",
  "73fca64ece": "Cover-Bild wählen…",

@@ -68,7 +68,6 @@
  "80f7a21d68": "Glidepath가 설치된 게임입니다.",
  "435859bfef": "숨긴 게임입니다. 오른쪽 클릭하면 다시 표시할 수 있습니다.",
  "915a444cc1": "게임을 찾는 방법",
- "d81cf22e67": "Glidepath는 Steam, Epic, GOG, Ubisoft Connect, EA 앱, Battle.net, Rockstar, Xbox의 게임 목록을 읽고, 일반적인 게임 폴더(X:\\Games, Epic Games, GOG Games)와 앱 설정에서 추가한 폴더 안을 살펴봅니다.\n\n각 게임의 프로그램을 읽어 엔진(Unreal Engine 4 또는 5, Unity, RE Engine…)과 DirectX 12 사용 여부를 알아냅니다. 여기에는 DirectX 12 게임만 표시됩니다.\n\n미리 만든 Glidepath 구성이 있는 게임은 그것을 받고, 나머지 게임은 엔진에 맞는 일반 구성을 받습니다.\n\n게임이 없나요? 위쪽 막대의 +로 .exe를 고르세요. 게임을 숨기려면 오른쪽 클릭하세요.",
  "cf9b77061f": "열기",
  "d5b090b7b1": "게임 폴더 열기",
  "73fca64ece": "표지 그림 선택…",

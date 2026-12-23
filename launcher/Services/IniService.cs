@@ -7,8 +7,9 @@ namespace GlidepathManager.Services;
 public class IniService
 {
     private readonly AppPaths _paths;
+    private readonly GameMemory _memory;
 
-    public IniService(AppPaths paths) => _paths = paths;
+    public IniService(AppPaths paths) { _paths = paths; _memory = new GameMemory(paths); }
 
     public static string IniPath(GameEntry g) => Path.Combine(g.BinDir, "glidepath.ini");
 
@@ -264,9 +265,10 @@ public class IniService
     public void InstallOrUpdate(GameEntry game, string? profileFileName, bool overwriteIni, bool evenIfLocked = false)
     {
         if (!File.Exists(_paths.CoreDll))
-            throw new FileNotFoundException($"The Glidepath DLL wasn't found at {_paths.CoreDll}. Build it with build.bat first.");
+            throw new FileNotFoundException($"Glidepath's own file ({Path.GetFileName(_paths.CoreDll)}) is missing from the app's folder. An antivirus may have removed it by mistake. Unpack the download again, or restore the file in your antivirus.");
 
         string targetDll = Path.Combine(game.BinDir, game.ProxyDll);
+        if (AntivirusService.IsBlocked(targetDll)) throw AntivirusService.Error(game.ProxyDll);
         if (File.Exists(targetDll) && !IsGlidepathDll(targetDll))
             throw new IOException($"{game.ProxyDll} in this game's folder belongs to another mod. Remove or rename it first, " +
                                   "or install Glidepath under a different name.");
@@ -275,8 +277,15 @@ public class IniService
             throw new InvalidOperationException("This game is locked to its Glidepath version. Unlock it first.");
         if (replacing) VersionKeepService.Stage(game, VersionKeepService.CurrentDll(game)!);
         try { VersionKeepService.PutDll(_paths.CoreDll, targetDll); }
-        catch { try { VersionKeepService.Drop(game); } catch { } throw; }   // the game is running: the saved version stays the last good one
+        catch
+        {
+            // the game is running, or an antivirus objects: its DLL is still there, and what "Go back" has stays the last good version.
+            // Gone after all: what was saved of it just now is the last good one.
+            try { if (VersionKeepService.CurrentDll(game) != null) VersionKeepService.Drop(game); else VersionKeepService.Commit(game); } catch { }
+            throw;
+        }
         if (replacing) VersionKeepService.Commit(game);
+        _memory.SetInstalled(game.BinDir, true);
         // Clean up any leftover Glidepath-owned proxy DLLs under other names so only game.ProxyDll remains
         foreach (string other in new[] { "winmm.dll", "version.dll", "dinput8.dll", "dxgi.dll" })
         {
@@ -319,7 +328,7 @@ public class IniService
         "glidepath_engineini.txt", "glidepath_safemode.txt", "glidepath_safe.ini", "glidepath_status.txt", "glidepath_cvars.txt*", "glidepath_scout.txt",
         "glidepath_badcopies.bin", "glidepath_preload.txt", "glidepath_prebuild.txt", "glidepath_dlss.txt", "glidepath_needed.bin", "glidepath_reads.bin",
         "glidepath_scache.txt", "glidepath_jit_record.txt", "glidepath_w3tl.go", "glidepath_w3timeline.txt", "glidepath_keyprobe*.bin",
-        "glidepath_input.ctl", "glidepath_autotune.json",
+        "glidepath_input.ctl", "glidepath_autotune.json", "glidepath_update.tmp",
     };
 
     public void Uninstall(GameEntry game, bool deletePipelinesCache)
@@ -330,6 +339,7 @@ public class IniService
             if (File.Exists(p) && IsGlidepathDll(p)) File.Delete(p);   // never someone else's DLL
         }
         VersionKeepService.Forget(game);
+        _memory.SetInstalled(game.BinDir, false);
         foreach (string f in OwnFiles.SelectMany(p => Directory.GetFiles(game.BinDir, p)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (File.GetAttributes(f).HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(f, FileAttributes.Normal);

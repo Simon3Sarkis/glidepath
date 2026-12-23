@@ -18,5 +18,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Frames no longer wait when the sky light is captured again or when the ray tracing pipeline has to be made anew, the two causes of small stutters while exploring. Also graphics memory pooling, remembered shaders, and a ray tracing recipe, so the ray tracing shaders are built at the menu on the first launch. Unreal engine tweaks are off for this game."
+  "notes": "Removes the waits behind the small stutters while exploring, and builds new shaders in the background. Comes with a ray tracing recipe, so those shaders are built at the menu from the first launch; no Unreal Engine settings are changed."
 }

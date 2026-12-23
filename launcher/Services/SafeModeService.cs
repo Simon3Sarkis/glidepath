@@ -45,6 +45,8 @@ public static class SafeModeService
         ("Fix", "KeepWidgets", "", ""), ("Fix", "PrebuildWidgets", "", ""), ("Shaders", "Preload", "0", "1"), ("Shaders", "RayTracing", "0", "1"),
         ("Shaders", "AsyncBackground", "0", "0"), ("Fix", "DirectStreamViews", "0", "0"), ("Fix", "DlssSpares", "0", "0"), ("UE", "RemoveBlock", "1", "1"),
         ("Diagnostics", "Diagnose", "0", "0"), ("Advanced", "RaiseDirectQueue", "0", "0"),
+        ("UE.Live", "Enabled", "0", "0"), ("Fix", "SuballocateSystemBuffers", "0", "0"), ("Shaders", "AheadLibrary", "0", "0"),
+        ("Mono", "GCParams", "", ""), ("Mono", "JitRecord", "0", "0"), ("Streaming", "TimeSliceBeforeMatchStart", "0", "0"),
     };
 
     /// <summary>The settings to write so everything level 1 turns off is off for good: the ones that aren't off already.</summary>
@@ -78,12 +80,16 @@ public static class SafeModeService
         if (!File.Exists(path)) return null;
         State? worst = null;
         string? sec = null;
-        int level = 0; string reason = "", since = "", testing = "", found = "", keys = "";
+        int level = 0; string reason = "", since = "", testing = "", found = "", keys = "", stamp = "";
+        ulong iniNow = 0;
+        try { iniNow = (ulong)File.GetLastWriteTimeUtc(IniService.IniPath(g)).ToFileTimeUtc(); } catch { }
         void Flush()
         {
-            if (sec != null && level > 0 && (worst == null || level > worst.Level))
+            // the DLL ends safe mode at the next launch when glidepath.ini changed; say so already
+            bool over = iniNow != 0 && ulong.TryParse(stamp, System.Globalization.NumberStyles.HexNumber, null, out ulong then) && then != 0 && then != iniNow;
+            if (sec != null && level > 0 && !over && (worst == null || level > worst.Level))
                 worst = new State(sec, level, reason, since, testing, found, ParseKeys(keys));
-            level = 0; reason = ""; since = ""; testing = ""; found = ""; keys = "";
+            level = 0; reason = ""; since = ""; testing = ""; found = ""; keys = ""; stamp = "";
         }
         try
         {
@@ -100,11 +106,11 @@ public static class SafeModeService
                 else if (k.Equals("Testing", StringComparison.OrdinalIgnoreCase)) testing = v;
                 else if (k.Equals("Found", StringComparison.OrdinalIgnoreCase)) found = v;
                 else if (k.Equals("FoundKeys", StringComparison.OrdinalIgnoreCase)) keys = v;
+                else if (k.Equals("IniStamp", StringComparison.OrdinalIgnoreCase)) stamp = v;
             }
             Flush();
         }
         catch { return null; }
-        // the DLL ends safe mode at the next launch when glidepath.ini changed; say so already
         return worst;
     }
 

@@ -13,7 +13,7 @@
     {
       "id": "csharp-fixes",
       "label": "C# fixes: GpFix and GpWarm (with B1CSharpLoader)",
-      "info": "Removes the game's own 100-400 ms garbage-collection freezes, loads assets it would otherwise load in the middle of play, and compiles the game's C# code at the title screen instead of during play (the list of what to compile, learned in the tester's play, comes with it). Uses B1CSharpLoader 0.0.8 by chenstack: version.dll and a CSharpLoader folder, and a console window shows its log. The loader switches the game's C# to JIT mode; it ran without problems in over 50 launches. Don't use it online.",
+      "info": "Removes the freezes of 100-400 ms from the game's own memory clean-up, loads files ahead that the game would stop for, and prepares the game's C# code at the title screen instead of during play (the list, learned in the tester's play, comes with it). Uses B1CSharpLoader 0.0.8 by chenstack: version.dll and a CSharpLoader folder. The loader changes how the game runs its C# code (JIT mode); it ran without problems in over 50 launches. Don't use it online.",
       "files": "files",
       "recommended": true,
       "detect": "CSharpLoader/Mods/GpFix/GpFix.dll",
@@ -56,6 +56,6 @@
       "notes": "With the C# fixes."
     }
   ],
-  "notes": "Pools the game's mid-play GPU and system-memory allocations, batches its ray tracing builds, spreads level streaming over more frames and preloads shaders. The game builds its own shaders at startup, so this pack has no shader recipe. Still left: small hitches of 14-20 ms about once a second at 100 fps, and a few frames of 20-40 ms when a new area, a cutscene or a menu starts.",
+  "notes": "Smooths the loading of new areas, ray tracing and new shaders; the optional C# fixes remove the freezes from the game's own memory clean-up. Still left: small hitches about once a second, and a few longer frames when a new area, a cutscene or a menu starts.",
   "exeSize": 728458376
 }

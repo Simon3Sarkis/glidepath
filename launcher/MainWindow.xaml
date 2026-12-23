@@ -270,7 +270,7 @@
                                          ToolTip="Games you hid. Right-click one to show it again."/>
                         </WrapPanel>
                         <Button Grid.Column="1" Style="{StaticResource InfoButton}" Click="Info_Click" VerticalAlignment="Center"
-                                Tag="How games are found|Glidepath reads the game lists of Steam, Epic, GOG, Ubisoft Connect, the EA app, Battle.net, Rockstar and Xbox, and looks inside common game folders (X:\Games, Epic Games, GOG Games) and the folders you add in App settings.&#x0a;&#x0a;For each game it reads the game's program to tell its engine (Unreal Engine 4 or 5, Unity, RE Engine…) and whether it uses DirectX 12. Only DirectX 12 games are shown here.&#x0a;&#x0a;Games with a ready-made Glidepath setup get it; every other game gets a general setup for its engine.&#x0a;&#x0a;Missing a game? Use + in the top bar and pick its .exe. Right-click a game to hide it."
+                                Tag="How games are found|Glidepath reads the game lists of Steam, Epic, GOG, Ubisoft Connect, the EA app, Battle.net, Rockstar and Xbox, and looks inside common game folders (X:\Games, Epic Games, GOG Games) and the folders you add in App settings.&#x0a;&#x0a;For each game it reads the game's program to tell its engine (Unreal Engine 4 or 5, Unity, RE Engine…) and whether it uses DirectX 12. Only DirectX 12 games are shown here.&#x0a;&#x0a;Games with a ready-made Glidepath setup get it; every other game starts with shader caching only.&#x0a;&#x0a;Missing a game? Use + in the top bar and pick its .exe. Right-click a game to hide it."
                                 ToolTip="How games are found"/>
                     </Grid>
 
@@ -457,18 +457,21 @@
                                         <TextBlock Text="&#xE712;" Style="{StaticResource IconText}" FontSize="14"/>
                                         <Button.ContextMenu>
                                             <ContextMenu x:Name="MoreMenu">
-                                                <MenuItem Header="Open the game's folder" Click="OpenFolder_Click"/>
+                                                <MenuItem x:Name="MenuFolder" Header="Open the game's folder" Click="OpenFolder_Click"/>
                                                 <MenuItem x:Name="MenuReinstall" Header="Install Glidepath again" Click="Install_Click"/>
                                                 <MenuItem x:Name="MenuLock" Header="Keep this Glidepath version" Click="Lock_Click"/>
                                                 <MenuItem x:Name="MenuGoBack" Header="Go back to the previous version" Click="GoBack_Click"/>
-                                                <MenuItem Header="Stutter test…" Click="StutterTest_Click"/>
+                                                <MenuItem x:Name="MenuOldSettings" Header="Put my old settings back" Click="PackUndo_Click"/>
+                                                <MenuItem x:Name="MenuExport" Header="Export report…" Click="ExportReport_Click"
+                                                          ToolTip="Saves a zip with the log, settings and frame times, to attach to a bug report. Your Windows user name is taken out."/>
+                                                <MenuItem x:Name="MenuStutterTest" Header="Stutter test…" Click="StutterTest_Click"/>
                                                 <MenuItem x:Name="MenuStutterEnd" Header="End the stutter test" Click="StutterTestEnd_Click"/>
                                                 <Separator/>
                                                 <MenuItem Header="Choose cover picture…" Click="ChooseCover_Click"/>
                                                 <MenuItem Header="Download cover art again" Click="RefreshCover_Click"/>
-                                                <Separator/>
-                                                <MenuItem Header="Open glidepath.ini in Notepad" Click="OpenIni_Click"/>
-                                                <MenuItem Header="Open glidepath.log" Click="OpenLog_Click"/>
+                                                <Separator x:Name="MenuFilesLine"/>
+                                                <MenuItem x:Name="MenuOpenIni" Header="Open glidepath.ini in Notepad" Click="OpenIni_Click"/>
+                                                <MenuItem x:Name="MenuOpenLog" Header="Open glidepath.log" Click="OpenLog_Click"/>
                                                 <Separator/>
                                                 <MenuItem x:Name="MenuClearAll" Header="Clear everything (keep Glidepath installed)…" Click="ClearEverything_Click"/>
                                                 <MenuItem x:Name="MenuUninstall" Header="Uninstall Glidepath…" Click="Uninstall_Click"/>
@@ -564,7 +567,7 @@
                                                 <TextBlock x:Name="TxtOvStateSub" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                                 <Button x:Name="BtnOvStronger" Content="Try stronger fixes" Click="OvStronger_Click" HorizontalAlignment="Left" Margin="0,10,0,0"/>
                                             </StackPanel>
-                                            <CheckBox x:Name="TglOv" Grid.Column="2" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="OvToggle_Changed" Unchecked="OvToggle_Changed"
+                                            <CheckBox x:Name="TglOv" Grid.Column="2" ToolTipService.ShowOnDisabled="True" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="OvToggle_Changed" Unchecked="OvToggle_Changed"
                                                       AutomationProperties.Name="Glidepath in this game"/>
                                         </Grid>
                                     </Border>
@@ -953,7 +956,7 @@
                                                 <StackPanel Orientation="Horizontal">
                                                     <TextBlock Text="Compare (A/B test)" Style="{StaticResource SectionText}"/>
                                                     <Button Style="{StaticResource InfoButton}" Click="Info_Click"
-                                                            Tag="Compare (A/B test)|Shows whether a change helped. Play the same stretch of the game twice, changing one setting in between (for example the streaming preset), then pick the two sessions here.&#x0a;&#x0a;Green means session B was smoother, red that it was worse; small differences (a few percent) count as the same, because no two runs are identical. The settings that differ between the two sessions are listed underneath.&#x0a;&#x0a;Quick test inside one session: press the in-game on/off key (F9 by default) to switch the traversal fix off for a while and on again. The parts with the fix on and off are then compared too.|Play at least 2-3 minutes per session for a fair comparison."
+                                                            Tag="Compare (A/B test)|Shows whether a change helped. Play the same stretch of the game twice, changing one setting in between (for example the streaming preset), then pick the two sessions here.&#x0a;&#x0a;Green means session B was smoother, red that it was worse; small differences (a few percent) count as the same, because no two runs are identical. The settings that differ between the two sessions are listed underneath.&#x0a;&#x0a;Quick test inside one session: choose a key first (Settings, Key to switch the fix on and off), then press it while playing to switch the traversal fix off for a while and on again. The parts with the fix on and off are then compared too.|Play at least 2-3 minutes per session for a fair comparison."
                                                             ToolTip="Compare two sessions to see whether a change helped."/>
                                                 </StackPanel>
                                                 <TextBlock Style="{StaticResource CaptionText}" Margin="0,2,0,10"

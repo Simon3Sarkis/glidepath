@@ -47,21 +47,67 @@ public static class HardwareService
                         await proc.WaitForExitAsync(stop.Token);
                     }
                     catch (OperationCanceledException) { try { proc.Kill(); } catch { } throw; }
-                    // GPU NVIDIA GeForce RTX 4090 | 32.0.16.2147 | 24138 MB
-                    var m = Regex.Match(output, @"GPU\s+(.+?)\s*\|\s*([0-9.]+|unknown)\s*\|\s*(\d+)\s*MB");
-                    if (m.Success)
-                    {
-                        info.GpuName = m.Groups[1].Value.Trim();
-                        info.DriverVersion = m.Groups[2].Value.Trim();
-                        ulong.TryParse(m.Groups[3].Value, out var vram);
-                        info.VramMB = vram;
-                    }
+                    if (ParseGpuLine(output) is { } gpu) { info.GpuName = gpu.Name; info.DriverVersion = gpu.Driver; info.VramMB = gpu.VramMB; }
                 }
             }
             catch { /* keep fallback */ }
         }
-
+        if (info.VramMB == 0) FromRegistry(info);   // the preparer is missing (an antivirus?) or gave no answer
         return info;
+    }
+
+    /// <summary>The graphics card as Windows lists it (Device Manager): name, driver version and memory of the biggest one.</summary>
+    static void FromRegistry(HardwareInfo info)
+    {
+        try
+        {
+            using var cls = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            if (cls == null) return;
+            var present = PresentCards();   // Windows keeps the entry of a card that was taken out
+            foreach (string sub in cls.GetSubKeyNames().Where(n => n.Length == 4 && n.All(char.IsDigit)))
+            {
+                using var k = cls.OpenSubKey(sub);
+                if (k?.GetValue("HardwareInformation.qwMemorySize") is not long bytes || (ulong)bytes >> 20 <= info.VramMB) continue;
+                string name = k.GetValue("DriverDesc") as string ?? "";
+                if (present.Count > 0 && name.Length > 0 && !present.Contains(name)) continue;
+                info.VramMB = (ulong)bytes >> 20;
+                if (name.Length > 0) info.GpuName = name;
+                if (k.GetValue("DriverVersion") is string ver && ver.Length > 0) info.DriverVersion = ver;
+            }
+        }
+        catch { }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplayDevicesW(string? device, uint index, ref DISPLAY_DEVICE d, uint flags);
+
+    /// <summary>The names of the graphics cards that are in the PC now; empty = not known.</summary>
+    static HashSet<string> PresentCards()
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (uint i = 0; i < 64; i++)
+        {
+            var d = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+            if (!EnumDisplayDevicesW(null, i, ref d, 0)) break;
+            if (d.DeviceString.Length > 0) names.Add(d.DeviceString);
+        }
+        return names;
+    }
+
+    /// <summary>The line glidepath-precompile.exe starts with: GPU NVIDIA GeForce RTX 4090 | 32.0.16.2147 | 24138 MB</summary>
+    public static (string Name, string Driver, ulong VramMB)? ParseGpuLine(string text)
+    {
+        var m = Regex.Match(text, @"^GPU\s+(.+?)\s*\|\s*([0-9.]+|unknown)\s*\|\s*(\d+)\s*MB", RegexOptions.Multiline);
+        return m.Success && ulong.TryParse(m.Groups[3].Value, out var vram) ? (m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim(), vram) : null;
     }
 
     [StructLayout(LayoutKind.Sequential)]

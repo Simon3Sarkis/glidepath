@@ -334,6 +334,20 @@ static LONG WINAPI Crashed(EXCEPTION_POINTERS* x)
     ExitProcess(3);
 }
 
+// Older shaders (SM 5.0 / 5.1, built by fxc) name their bindings in another place (RDEF): built here with Windows' own compiler.
+#include <d3dcompiler.h>
+static NvExt Old(const char* target, const char* reg)
+{
+    std::string src = "struct S { uint op; uint4 s0; uint pad[59]; }; RWStructuredBuffer<S> g_NvidiaExt : register(" + std::string(reg) + "); RWBuffer<uint> o : register(u1);\n"
+                      "[numthreads(1,1,1)] void main() { uint i = g_NvidiaExt.IncrementCounter(); g_NvidiaExt[i].op = 71; o[0] = i; }";
+    static auto compile = (pD3DCompile)GetProcAddress(LoadLibraryA("d3dcompiler_47.dll"), "D3DCompile");
+    ID3DBlob* b = NULL; ID3DBlob* err = NULL; NvExt e;
+    if (compile && SUCCEEDED(compile(src.data(), src.size(), NULL, NULL, NULL, "main", target, 0, 0, &b, &err)) && b) NvExtAdd(e, b->GetBufferPointer(), b->GetBufferSize());
+    else printf("  %s %s: not compiled: %s\n", target, reg, err ? (const char*)err->GetBufferPointer() : "no d3dcompiler_47.dll");
+    if (b) b->Release(); if (err) err->Release();
+    return e;
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -348,6 +362,8 @@ int main(int argc, char** argv)
     e = Find(Compile({ L"-T", L"cs_6_5", L"-D", L"AT=1", L"-E", L"main" }));                      Check(e.state == 0, "ordinary compute shader: nothing");
     e = Find(Compile({ L"-T", L"cs_6_5", L"-D", L"COUNTER", L"-D", L"AT=1", L"-E", L"main" }));   Check(e.state == 0, "a game's own buffer with a counter: nothing");
     e = Find(Compile({ L"-T", L"cs_6_5", L"-D", L"NONAME", L"-D", L"AT=1", L"-E", L"main" }));    Check(e.state == -1 && !NvExtKnown(e), "a counter in another space without the name: left to the game");
+    e = Old("cs_5_0", "u3");         Check(e.state == 1 && e.slot == 3 && e.space == 0, "SM 5.0 compute shader: u3");
+    e = Old("cs_5_1", "u3, space7"); Check(e.state == 1 && e.slot == 3 && e.space == 7, "SM 5.1 compute shader: u3, space7");
     auto cut = Compile({ L"-T", L"lib_6_3", L"-D", L"LIB", L"-D", L"EXT" }); int tried = 0;
     for (size_t n = 0; n < cut.size(); n += 7, ++tried) { std::vector<BYTE> c(cut.begin(), cut.begin() + n); Find(c); }
     for (size_t i = 24; i < cut.size() && i < 6000; ++i, ++tried) { auto c = cut; c[i] ^= 0xFF; Find(c); }

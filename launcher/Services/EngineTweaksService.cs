@@ -124,6 +124,9 @@ public static class EngineTweaksService
         return fit;
     }
 
+    /// <summary>An engine setting FitToCard changes or leaves out on a smaller card.</summary>
+    public static bool IsSizedForCard(string key) => BigPoolKeys.Contains(key) || key.Equals("r.Streaming.PoolSize", StringComparison.OrdinalIgnoreCase);
+
     public static EnginePreset RecommendedFor(HardwareInfo hw) => IsHighEndPc(hw) ? HighEnd : AnyPc;
 
     /// <summary>The key=value lines of an ini section, as written (comments and blanks left out).</summary>

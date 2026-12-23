@@ -142,7 +142,7 @@ static int FindInRdef(const BYTE* d, size_t n, UINT& slot, UINT& space)
         UINT32 type = U32(r + 4);   // D3D_SIT_UAV_* = 4, 6, 8, 10, 11
         if (type != 4 && type != 6 && type != 8 && type != 10 && type != 11) continue;
         if (name >= n || n - name < NAME_N + 1 || memcmp(d + name, NAME, NAME_N + 1) != 0) continue;
-        slot = U32(r + 16);
+        slot = U32(r + 20);          // +16 is the sample count (a structured buffer: its stride, 256 for NVIDIA's)
         space = stride == 40 ? U32(r + 32) : 0;
         return 1;
     }

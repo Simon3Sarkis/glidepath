@@ -68,7 +68,6 @@
  "80f7a21d68": "Glidepath をインストールしたゲームです。",
  "435859bfef": "非表示にしたゲームです。右クリックで再表示できます。",
  "915a444cc1": "ゲームの見つけ方",
- "d81cf22e67": "Glidepath は Steam、Epic、GOG、Ubisoft Connect、EA アプリ、Battle.net、Rockstar、Xbox のゲーム一覧を読み、よくあるゲームフォルダー（X:\\Games、Epic Games、GOG Games）とアプリの設定で追加したフォルダーの中を探します。\n\nゲームごとにプログラムを読み、エンジン（Unreal Engine 4 または 5、Unity、RE Engine…）と DirectX 12 を使うかを判定します。ここには DirectX 12 のゲームだけが表示されます。\n\n専用の Glidepath セットアップがあるゲームにはそれを、ほかのゲームにはエンジンに合った汎用セットアップを使います。\n\nゲームが見つからない？ 上部バーの + で .exe を選んでください。右クリックでゲームを非表示にできます。",
  "cf9b77061f": "開く",
  "d5b090b7b1": "ゲームフォルダーを開く",
  "73fca64ece": "カバー画像を選択…",

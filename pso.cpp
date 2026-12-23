@@ -214,6 +214,7 @@ static volatile LONG   s_guessActive = 0;          // workers currently building
 static volatile LONG   s_aheadCold = 0;            // 1 when build-ahead detects cold driver shader compiles (>=3 ms)
 static volatile LONG   s_aheadActive = 0;          // build-ahead workers currently inside BuildFromKey
 static volatile LONG   s_preCold = 0;              // 1 when preload detects cold driver shader compiles (>=3 ms)
+static volatile LONG64 s_preTicks = 0;             // time spent building them, all threads together
 static volatile LONG   s_preColdRun = 0;           // consecutive >=10 ms cold preload compiles (empty driver cache)
 static volatile LONG   s_preColdWarned = 0;
 static volatile LONG   s_preActive = 0;            // preload workers currently inside BuildFromKey
@@ -515,6 +516,10 @@ static thread_local const std::vector<ShaderRef>* t_gameShaders = NULL;
 static thread_local int t_fromGame = 0;
 static thread_local bool t_wentToDriver = false;
 static thread_local const char* t_aheadNote = "";   // 0.8.1: why the compute build-ahead didn't have it (PIPELINE line)
+// GLIDEPATH 0.8.1: the pipeline's layout is neither in the file nor made by the game yet. Skipped like E_INVALIDARG: not the driver's
+// doing, and ten in a row would end all building ahead. Recipes made with 0.8.1 have no such pipelines (XeSS hands whole shaders
+// over as layouts, and those are left out).
+static const HRESULT NO_LAYOUT = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
 static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, const char** why)
 {
     // pass 1: the stream's size
@@ -576,7 +581,7 @@ static HRESULT BuildFromKey(const std::string& key, ID3D12PipelineState** out, c
         {
             UINT64 h = *(const UINT64*)pay;
             ID3D12RootSignature* rs = t_rsOverride ? t_rsOverride : h ? RootSigFor(h) : NULL;
-            if (h && !rs) { *why = "root signature"; return E_FAIL; }
+            if (h && !rs) { *why = "root signature"; return NO_LAYOUT; }
             *(ID3D12RootSignature**)in = rs;
             break;
         }
@@ -970,6 +975,7 @@ static DWORD WINAPI PreloadWorker(LPVOID param)
         QueryPerformanceCounter(&bt1);
         InterlockedDecrement(&s_preActive);
         double bms = (bt1.QuadPart - bt0.QuadPart) * 1000.0 / s_freq;
+        InterlockedAdd64(&s_preTicks, bt1.QuadPart - bt0.QuadPart);
         if (bms >= 3.0) InterlockedExchange(&s_preCold, 1);
         else if (bms < 1.0) InterlockedExchange(&s_preCold, 0);
         if (bms >= 10.0) InterlockedIncrement(&s_preColdRun);
@@ -983,7 +989,7 @@ static DWORD WINAPI PreloadWorker(LPVOID param)
             // E_INVALIDARG (0x80070057) is a per-pipeline validation error (e.g. stream subobject
             // the driver refuses on rebuild) - skip it without aborting thousands of valid pipelines.
             // Fatal device / OOM errors or repeated non-INVALIDARG errors stop preload.
-            if (hr != E_INVALIDARG)
+            if (hr != E_INVALIDARG && hr != NO_LAYOUT)
             {
                 LONG run = InterlockedIncrement(&s_failRun);
                 if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
@@ -1006,7 +1012,8 @@ static DWORD WINAPI PreloadWorker(LPVOID param)
         double preSecs = Secs(now.QuadPart - s_t0Pre);
         PLOG("SHADERS: preload %s %.1f s after it started - %ld built, %ld the game had already made, %ld failed%s | game memory %.0f MB",
              s_preStop ? "STOPPED" : "done", preSecs, s_preMade, s_preHad, s_preFailed,
-             (!s_preStop && preSecs >= 5.0) ? " (cold driver cache rebuilt)" : "", pm.PrivateUsage / 1048576.0);
+             // time per shader: 0.7-2 ms with the driver's cache full (Wukong, FF7 Rebirth), 30 ms and more with it empty (RE4); a big recording takes over 5 s either way
+             (!s_preStop && s_preMade >= 100 && s_preTicks * 1000.0 / s_freq / s_preMade >= 8.0) ? " (cold driver cache rebuilt)" : "", pm.PrivateUsage / 1048576.0);
         // the recorded shader bytes aren't needed any more
         AcquireSRWLockExclusive(&s_lock);
         s_shaderBytes.clear(); s_rsBytes.clear();
@@ -2242,12 +2249,14 @@ static bool AsyncInstall(ID3D12Device* dev)
 //  loads, not at first use).
 //    S <seconds> <digest> <bytes> <type>          a shader seen in memory
 //    P <seconds> <c|g> <digest> [<digest> ...]    a pipeline first asked for
+#ifdef GP_DEV
 static int s_scout = 0;
 static FILE* s_scoutFile;
 static SRWLOCK s_scoutLock = SRWLOCK_INIT;
 static std::unordered_set<std::string> s_scoutSeen;
 static LONGLONG s_scoutT0;
 static double ScoutSecs() { LARGE_INTEGER n; QueryPerformanceCounter(&n); return (n.QuadPart - s_scoutT0) / (double)s_freq; }
+#endif
 static void Hex(const char* d, char out[33]) { for (int i = 0; i < 16; ++i) sprintf_s(out + i * 2, 3, "%02x", (unsigned char)d[i]); }
 
 struct ScoutHit { BYTE digest[16]; UINT32 size; int type; const BYTE* p; const BYTE* lo; const BYTE* hi; UINT64 addr; };
@@ -2306,6 +2315,7 @@ static int ScoutRegion(const BYTE* p, SIZE_T n, ScoutHit* hits, int maxHits)
 
 static std::vector<BYTE> s_recipeBuf;
 
+#ifdef GP_DEV   // GLIDEPATH 0.8.1: the scout's own log ([Shaders] Scout) is a research tool; the search above serves the build-ahead
 static DWORD WINAPI ScoutThread(LPVOID)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -2386,6 +2396,7 @@ static void ScoutInit(const char* ini, const char* dir)
     HANDLE t = CreateThread(NULL, 0, ScoutThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
 }
+#endif
 
 // ----------------------------------------------------------------------------
 // Building ahead of the game ([Shaders] Ahead = 1) - GLIDEPATH 0.5
@@ -3235,7 +3246,7 @@ static DWORD WINAPI AheadBuildWorker(LPVOID)
         {
             if (InterlockedIncrement(&s_aheadFailed) <= 6)
                 PLOG("AHEAD: a %s recipe couldn't be built (%s, 0x%08lX) at %.0f s", s_recipes[r].compute ? "compute" : "graphics", why, (unsigned long)hr, AheadSecs());
-            if (hr != E_INVALIDARG)
+            if (hr != E_INVALIDARG && hr != NO_LAYOUT)
             {
                 LONG run = InterlockedIncrement(&s_aheadFailRun);
                 if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
@@ -5030,7 +5041,9 @@ void PsoInit(const char* ini, const char* dir)
     HANDLE t = CreateThread(NULL, 0, LoadThread, NULL, 0, NULL);
     if (t) CloseHandle(t); else SetEvent(s_loaded);
     AheadInit(ini, dir);
+#ifdef GP_DEV
     ScoutInit(ini, dir);
+#endif
     if (s_cfg.record && (t = CreateThread(NULL, 0, WriterThread, NULL, 0, NULL))) CloseHandle(t);
 }
 
@@ -5188,6 +5201,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
     const bool gfxAhead = shaders.size() > 1 && s_gfxState != LIB_OFF && GfxNote(shaders, key);   // 0.7.8
     if (shaders.size() == 1)
         AheadLearnCompute(key, (const BYTE*)shaders[0].p, shaders[0].n, shaders[0].digest);
+#ifdef GP_DEV
     if (s_scout)
     {
         static SRWLOCK once = SRWLOCK_INIT; static std::unordered_set<std::string> asked;
@@ -5196,6 +5210,7 @@ HRESULT PsoCreateStream(ID3D12Device* d, const D3D12_PIPELINE_STATE_STREAM_DESC*
         ReleaseSRWLockExclusive(&once);
         if (first) ScoutPipeline(key, shaders);
     }
+#endif
     if (s_cfg.hold)
     {
         AcquireSRWLockShared(&s_lock);

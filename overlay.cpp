@@ -799,14 +799,15 @@ void OverlayOnPresent(IDXGISwapChain* sc)
     // the key shows and hides it (only while the game's window has focus)
     static bool wasDown = false;
     WORD vk = GpKeyVk(s_key);
-    bool down = vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
-    if (down && !wasDown && GpGameHasFocus())
+    bool focus = GpGameHasFocus();   // no key is read while another window is in front
+    bool down = focus && vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
+    if (down && !wasDown)
     {
         LONG v = !s_visible;
         InterlockedExchange(&s_visible, v);
         OLOG("OVERLAY: %s (%s)", v ? "shown" : "hidden", s_key);
     }
-    wasDown = down;
+    wasDown = down || !focus;
     if (!s_visible) return;
     if (!TryAcquireSRWLockExclusive(&s_gfxLock)) return;
 

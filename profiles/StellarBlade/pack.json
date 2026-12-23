@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Installs as version.dll so it works next to winmm.dll mods such as CPS. Comes with a shader recipe file."
+  "notes": "Installs as version.dll, so it works next to mods that use winmm.dll, such as CPS. Comes with a shader recipe, so shaders can be built while the game loads, before they are needed."
 }

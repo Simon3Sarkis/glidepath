@@ -1,11 +1,12 @@
 # Supported games
 
-These 16 games have their own setup in Glidepath. In Glidepath Manager, open the game and pick
-**Essentials (recommended)** to use it.
+These 16 games have their own setup in Glidepath. In Glidepath Manager, open the game and click
+**Install Glidepath**. The tested setup is used by itself; there is nothing to choose.
 
 **How they were tested:** by playing them, on one PC (RTX 4090, Ryzen 9 9950X3D, 96 GB RAM), in
 parts of each game, not from start to finish. Other PCs and other parts of a game can behave
-differently. "Last played with" is the Glidepath version of the last play test.
+differently. "Last played with" is the Glidepath version of the last play test. Four games were
+tested with parts on that their setup has off now; their row says so.
 
 | | Meaning |
 |---|---|
@@ -22,27 +23,36 @@ differently. "Last played with" is the Glidepath version of the last play test.
 | High on Life | Unreal Engine 4 | 0.7.8 | Short hitch (about 0.3 s) as the world first appears |
 | WILD HEARTS | Katana Engine | 0.7.8 | Fixes a crash at the first frame with RivaTuner running. Loading still has long frames |
 | [S.T.A.L.K.E.R. 2: Heart of Chornobyl](#stalker-2-heart-of-chornobyl) | Unreal Engine 5 | 0.7.7 | Menu and loading are heavy on a first launch; play is smooth |
-| The First Berserker: Khazan | Unreal Engine 4 | 0.7.5 | Use Essentials. The "full setup" gave frame rate bumps at the first load |
+| [The First Berserker: Khazan](#the-first-berserker-khazan) | Unreal Engine 4 | 0.7.5 | The game starts in DirectX 11: switch it to DirectX 12 first |
 | Cronos: The New Dawn | Unreal Engine 5 | 0.7.9 | Smooth with empty shader caches too. Loading, and the first seconds after it, still have long frames |
 | Alan Wake 2 | Northlight | 0.6.7 | No hitches after the first 30 seconds (loading) |
-| Lies of P | Unreal Engine 4 | 0.8.0 | No stutter after loading, with empty shader caches too |
+| [Lies of P](#lies-of-p) | Unreal Engine 4 | 0.8.0 | No stutter after loading, with empty shader caches too. Two parts used in that test are off since then |
 | [The Medium](#the-medium) | Unreal Engine 4 | 0.8.0 | Smooth with ray tracing on and empty shader caches. One camera shot still drops the frame rate for a moment |
 | CONTROL Resonant | Northlight | 0.8.0 | No frame over 17 ms in a short run (about 100 seconds) after loading |
-| STAR WARS Galactic Racer | Unreal Engine 5 | 0.4.0 | No frame over 22 ms after the first loading, with stand-in shaders on |
-| Senua's Saga: Hellblade II | Unreal Engine 5 | 0.4.0 | No frame over 20 ms in 4.5 minutes, with stand-in shaders on |
+| STAR WARS Galactic Racer | Unreal Engine 5 | 0.4.0 | No frame over 22 ms after the first loading. Tested with [stand-in shaders](#stand-in-shaders) on; the setup has them off |
+| Senua's Saga: Hellblade II | Unreal Engine 5 | 0.4.0 | No frame over 20 ms in 4.5 minutes. Tested with [stand-in shaders](#stand-in-shaders) on; the setup has them off |
 
 ## 🟡 Better, some stutters left
 
 | Game | Engine | Last played with | What's left |
 |---|---|---|---|
 | [Black Myth: Wukong](#black-myth-wukong) | Unreal Engine 5 | 0.8.0 | Small hitches about once a second, and a few longer frames when a new area, a cutscene or a menu starts |
-| Silent Hill: Townfall | Unreal Engine 5 | 0.4.0 | Small drops when a new area starts up (the game's own code) |
+| Silent Hill: Townfall | Unreal Engine 5 | 0.8.0 | Small drops when a new area loads in (the game's own code), and a freeze of 0.2-0.3 seconds about 10 seconds after a level loads (cause not known yet). Tested with [stand-in shaders](#stand-in-shaders) on; the setup has them off |
+
+### Stand-in shaders
+
+With them, the game doesn't wait for a new shader: the thing it draws shows up a moment late instead of
+causing a stutter. They are still marked as experimental, so Galactic Racer, Hellblade II and Townfall
+have them off, and a new effect can cause a short stutter the first time you see it. To switch them on:
+**Show advanced** > **Settings** > **Stand-in shaders (no waiting)**. Switch them off again if things
+flicker or stay missing.
 
 ## Other DirectX 12 games
 
-Other DirectX 12 games show up in the Manager by themselves and get a general setup that only
-remembers shaders. If a game is missing, add it with **+** and its `.exe`. These games have no
-tested setup, so how much it helps varies.
+Other DirectX 12 games show up in the Manager by themselves. They start with **Essentials**, which only
+remembers shaders. If a game still stutters, click **Try stronger fixes** on its page: that uses a
+general setup for its engine. If a game is missing, add it with **+** and its `.exe`. These games have
+no tested setup, so how much it helps varies.
 
 **DirectX 11 games** get the frame rate cap, frame times, benchmarks and the stats panel. The
 stutter fixes need DirectX 12.
@@ -63,6 +73,28 @@ stutter fixes need DirectX 12.
 - The very first time you play, there is nothing remembered yet, so new shaders can still hitch.
 - Works next to the RE4RS upscaler mod. With it, the first looks through a sniper scope took 50 ms; now
   they take 13-18 ms, then 10-12 ms, where a frame normally takes 7.
+
+### The First Berserker: Khazan
+
+- The game starts in DirectX 11, where the stutter fixes don't work. To switch it, start the game once
+  and close it. Press Windows+R, paste this line and press Enter:
+  `notepad %LOCALAPPDATA%\BBQ\Saved\Config\WindowsNoEditor\GameUserSettings.ini`
+  Set `bUseD3D12InGame=True` under `[D3DRHIPreference]` and save.
+- Building shaders ahead is off in this setup: it was one of the parts that gave the game frame rate
+  bumps at the first load.
+
+### Lies of P
+
+- In the test, two more parts were on: building shaders from a recipe file (`Ahead`) and memory that has
+  to start out empty (`SuballocateZeroed`). They are off now, because a player's game froze or stopped
+  with a graphics card error while loading, on launches after the first (RTX 5060 8 GB,
+  [issue #6](https://github.com/Simon3Sarkis/glidepath/issues/6)). Without them a first launch can have
+  a few more short stutters.
+- If your game still freezes or stops while it loads, switch one more part off, as that player had to:
+  click **Show advanced**, then **Open glidepath.ini in Notepad** in the ⋯ menu, change
+  `AheadLibrary = 1` to `AheadLibrary = 0` and save.
+- An update keeps the settings a game has. If you had Glidepath in Lies of P before this change, click
+  **Use the tested setup** on the game's page to get the new ones.
 
 ### The Medium
 
@@ -101,12 +133,14 @@ the same way each time (RTX 4090, 1440p, ray tracing on, with the C# fixes below
 |---|---|---|---|---|
 | about 106.5 fps | 73.6-73.9 fps | 54-56 fps | 9-14 in 3 minutes | 24-30 ms |
 
-**Optional C# fixes** (tick **C# fixes** when you use the setup):
+**Optional C# fixes.** They belong to the setup, and the app asks about them when you install. You can
+also add them later: tick **C# fixes** under **Show advanced** > **Settings** > **Setup** and click
+**Use this setup**.
 - **GpFix** stops the garbage collections that freeze the game during play, and loads a few assets
   early (first transformation, shrine menu).
 - **GpWarm** prepares the game's C# code at the title screen.
 
 The setup also gives the game's C# memory more room, so its big clean-ups come far less often.
 
-Both run on [B1CSharpLoader](https://github.com/czastack/B1CSharpLoader) by chenstack (czastack),
-included with credit. Manual steps: [profiles/BlackMythWukong/README.txt](../profiles/BlackMythWukong/README.txt).
+GpFix and GpWarm run on [B1CSharpLoader](https://github.com/czastack/B1CSharpLoader) by chenstack
+(czastack), included with credit. Manual steps: [profiles/BlackMythWukong/README.txt](../profiles/BlackMythWukong/README.txt).

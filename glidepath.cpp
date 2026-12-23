@@ -213,7 +213,11 @@ static UINT64 SubPoolFreeGpuBytes();
 #define INI_FIX "Fix"
 #define INI_ADV "Advanced"
 #define KEY_SUBALLOCATE "Suballocate"
+#ifdef GP_DEV
+#define BUILD_KIND " dev"   // with the tools for finding causes (diagstubs.cpp says which)
+#else
 #define BUILD_KIND ""
+#endif
 
 // GLIDEPATH: the Unreal Engine default ini ([UE] / [UE.SystemSettings] are read by ue5.cpp)
 static const char* DEFAULT_INI =
@@ -317,17 +321,18 @@ static const char* DEFAULT_INI =
 "Preload = 1\n"
 "\n"
 "; (read at launch) Keep every pipeline built and give it back when the game\n"
-"; asks for the same one again, instead of a new compile. Needed for Preload.\n"
-"; 1 = on (default), 0 = off\n"
+"; asks for the same one again, instead of a new compile. AheadLibrary needs it.\n"
+"; 1 = on (default), 0 = what is built ahead goes into the graphics driver's cache\n"
+"; only\n"
 "Hold = 1\n"
 "\n"
 "; (read at launch) Threads that build the recorded pipelines at startup, at\n"
 "; low priority. 0 = 4 (default). It starts once the game has made its own\n"
 "; first pipelines, and stops by itself if the driver refuses any.\n"
 "PreloadThreads = 0\n"
-"; (read at launch) For a Ryzen with two sizes of L3 cache (X3D) and CacheCores\n"
-"; on: build them on the cores the game doesn't use, with all of those but two\n"
-"; (PreloadThreads = 0). 1 = on, 0 = off (default)\n"
+"; (read at launch) For a Ryzen with two sizes of L3 cache (X3D): build them on\n"
+"; the cores with the small cache, with all of those but two (PreloadThreads =\n"
+"; 0). 1 = on, 0 = off (default)\n"
 "PreloadSpareCores = 0\n"
 "; (read at launch) Remember which pipelines the game's own threads had to wait\n"
 "; for, and when (glidepath_needed.bin), and build those first. 1 = on, 0 = off\n"
@@ -364,7 +369,8 @@ static const char* DEFAULT_INI =
 "; draws whose size the GPU works out (ExecuteIndirect) are held back - a\n"
 "; skipped compute pass may be what writes their size. 1 = on (default)\n"
 "AsyncComputeGuard = 1\n"
-"; Threads compiling them (0 = all processors but two, 4-32).\n"
+"; Threads compiling them (1-64). 0 = automatic (default): all but two and at most\n"
+"; 12, fewer on a CPU with under 12 threads\n"
 "AsyncThreads = 0\n"
 "AsyncMaxQueue = 256\n"
 "\n"
@@ -379,7 +385,8 @@ static const char* DEFAULT_INI =
 "\n"
 "; Press this key while playing to switch Suballocate on or off, for\n"
 "; comparing the two in one session (rising chime = on, falling = off).\n"
-"; F1-F12, a letter, or Mouse4 / Mouse5; empty = off (the default: many\n"
+"; F1-F12, a letter, Insert, Home, End, ScrollLock, Mouse4 or Mouse5;\n"
+"; empty = off (the default: many\n"
 "; games use F-keys themselves, and the switch is saved to this file).\n"
 "ToggleKey =\n"
 "\n"
@@ -442,9 +449,9 @@ static const char* DEFAULT_INI =
 "\n"
 "; (read at launch) The large blocks in graphics memory: their size (MB,\n"
 "; 16-256), how many are made when the game starts (0-16), and the most they\n"
-"; may total - both GPU pools together (MB, 256-16384; 0 = automatic: 30% of\n"
-"; the memory budget Windows gives the game, at least 1024 - about 7 GB on a\n"
-"; 24 GB card, 2 GB on an 8 GB one). No block is added while the card is over\n"
+"; may total - both GPU pools together (MB, 256-16384; 0 = automatic: a share\n"
+"; of the memory Windows gives the game - 30%, 40% from 12 GB, 50% from 18 GB:\n"
+"; about 11 GB on a 24 GB card, 2 GB on an 8 GB one). No block is added over\n"
 "; 80% of its budget; empty blocks go back after 10 s (one spare is kept), and\n"
 "; at once above 85%.\n"
 "BlockMB = 128\n"
@@ -452,7 +459,7 @@ static const char* DEFAULT_INI =
 "MaxPoolMB = 0\n"
 "\n"
 "; (read at launch) The largest single resource carved out of a block (KB,\n"
-"; 64-16384; never more than half a block).\n"
+"; 64-262144; never more than half a block).\n"
 "MaxResourceKB = 16384\n"
 "\n"
 "; (read at launch) The same for CPU-visible buffers (system memory): block\n"
@@ -525,7 +532,7 @@ static const char* DEFAULT_INI =
 "; has decided the program is a game - a game held there then runs on a core\n"
 "; or two. pin = the mask is kept (a thread that asks for other processors\n"
 "; stays inside), and each busy thread gets a processor of its own there, so\n"
-"; parking doesn't matter. New in this version and tested with tools/corestest\n"
+"; parking doesn't matter. New in 0.8.0 and tested with tools/corestest\n"
 "; only: try it per game. split = frame threads on the big-cache half, helpers\n"
 "; on the other.\n"
 "CacheCores = 0\n"
@@ -568,14 +575,15 @@ static const char* DEFAULT_INI =
 "; How long a run lasts, in seconds of play; 0 = until the key is pressed again\n"
 "Seconds = 60\n"
 "\n"
-"; (read at launch) 1 = when the game exits, write glidepath_bench.txt (average, 1% and 0.1% lows,\n"
-"; hitch counts, the worst frames, the same per minute) and glidepath_frames.csv (every frame time)\n"
-"; for the whole session, for comparing scripted runs offline.\n"
+"; (development build only, read at launch) 1 = when the game exits, write glidepath_bench.txt\n"
+"; (average, 1% and 0.1% lows, hitch counts, the worst frames, the same per minute) and\n"
+"; glidepath_frames.csv (every frame time) for the whole session, for comparing scripted runs offline.\n"
 "Summary = 0\n"
-"; (read at launch) Save a small PNG of the picture every N seconds into glidepath_frames next to the\n"
-"; game, with its brightness in the log, to catch rendering glitches in unattended runs. 0 = off.\n"
+"; (development build only, read at launch) Save a small PNG of the picture every N seconds into\n"
+"; glidepath_frames next to the game, with its brightness in the log, to catch rendering glitches in\n"
+"; unattended runs. 0 = off.\n"
 "FrameDumpSeconds = 0\n"
-"; Width of those PNGs in pixels\n"
+"; Width of those PNGs in pixels (development build only)\n"
 "FrameDumpWidth = 960\n"
 "\n"
 "[Prefetch]\n"
@@ -1867,6 +1875,8 @@ bool GpuTimeWanted();
 void GpuTimeExecute(ID3D12CommandQueue* q, D3D12_COMMAND_LIST_TYPE type, int idx, UINT n, ID3D12CommandList* const* lists,
                     void (STDMETHODCALLTYPE* orig)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*));
 void GpuDiagFrame();
+void FocusLogInit(const char* ini, void (*log)(const char*, ...));   // focuslog.cpp: when another window came to the front
+void FocusLogFrame(double atMs);
 bool GpHookCode(void* target, void* detour, void** orig);
 int  PacingBenchToggle();
 void PacingBenchState(int* on, double* sec, int* limit, int* justSaved);
@@ -2355,8 +2365,8 @@ static volatile LONG g_adapterKnown = 0;   // 1 once PatchDevice has the LUID
 static IDXGIAdapter3* volatile g_adapter = NULL;
 static char g_cardName[192];               // "name, N MB": the texture pool's memory is per card
 
-// On the grow thread only.
-static void OpenAdapter()
+// On the grow thread only. hook = false: only look (a card without pools).
+static void OpenAdapter(bool hook = true)
 {
     static bool tried = false;
     if (g_adapter || tried || !g_adapterKnown) return;
@@ -2383,7 +2393,7 @@ static void OpenAdapter()
             Log("graphics memory: %ls, %llu MB on the card | %s", d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20), drv);
             _snprintf_s(g_cardName, sizeof(g_cardName), _TRUNCATE, "%ls, %llu MB", d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20));
             g_adapter = a;
-            if (g_cfg.adjustVramReport) HookAdapterVram(a);
+            if (hook && g_cfg.adjustVramReport) HookAdapterVram(a);
         }
         fac->Release();
     }
@@ -3784,6 +3794,7 @@ static void SubPrewarm(ID3D12Device* dev)
     if (!tier)
     {
         Log("setup: suballocation UNAVAILABLE (resource heap tier %d; needs 2) - the game runs as shipped", (int)o.ResourceHeapTier);
+        OpenAdapter(false);   // GLIDEPATH 0.8.1: the log names the card and driver here too (the Manager wants to know which driver built the shaders)
         return;
     }
     SubSetupPools();
@@ -4646,6 +4657,7 @@ static void OnFrame()
     NoteFrame(now, ms);
     PsoFrame(now, ms);
     GpuDiagFrame();   // GLIDEPATH 0.6.9: GPU timer harvest + RTBUILD line
+    FocusLogFrame(Ms(now - g_qpc0));
     PacingOnFrame(ms, g_sub.on != 0, g_cfg.maxFps > 0 || (g_cfg.autoCap && PacingAutoFps() > 0));
     g_stats.frames++; g_stats.frameMs += ms; if (ms > g_stats.worstMs) g_stats.worstMs = ms;
     g_stats.creates += creates; g_stats.mb += by / 1048576.0;
@@ -6527,6 +6539,12 @@ static WORD KeyVk(const char* k)
     // the mouse's side buttons: Mouse4 = back (XBUTTON1), Mouse5 = forward (XBUTTON2)
     if (_stricmp(k, "Mouse4") == 0) return VK_XBUTTON1;
     if (_stricmp(k, "Mouse5") == 0) return VK_XBUTTON2;
+    // GLIDEPATH 0.8.1: the Manager has offered these since 0.5.6, and pressing them did nothing. (Pause, too: a keyboard sends
+    // its press and release in one go, so it is never seen held down; the Manager no longer has it.)
+    if (_stricmp(k, "ScrollLock") == 0) return VK_SCROLL;
+    if (_stricmp(k, "Insert") == 0) return VK_INSERT;
+    if (_stricmp(k, "Home") == 0) return VK_HOME;
+    if (_stricmp(k, "End") == 0) return VK_END;
     return 0;
 }
 static bool GameHasFocus()
@@ -6852,8 +6870,9 @@ static DWORD WINAPI KeyThread(LPVOID)
         }
         WORD vk = g_cfg.logging >= 2 ? KeyVk(g_cfg.captureKey) : 0;
         WORD tk = KeyVk(g_cfg.toggleKey);
-        bool tDown = tk && (GetAsyncKeyState(tk) & 0x8000) != 0;
-        if (tDown && !tWas && GameHasFocus())
+        bool focus = GameHasFocus();   // the keys are read only while the game is in front, not while the player types elsewhere
+        bool tDown = focus && tk && (GetAsyncKeyState(tk) & 0x8000) != 0;
+        if (tDown && !tWas)
         {
             if (!g_sub.tierOk) Log("FIX: suballocation can't be switched on (not available on this GPU, or the device isn't found yet)");
             else
@@ -6876,7 +6895,7 @@ static DWORD WINAPI KeyThread(LPVOID)
                 if (now && g_sub.growEvent) SetEvent(g_sub.growEvent);
             }
         }
-        tWas = tDown;
+        tWas = tDown || !focus;   // a key held down while the player switches back to the game isn't a press
         // GLIDEPATH 0.6.2: the benchmark key starts and ends a timed run ([Benchmark] Key, Seconds)
         {
             static char benchKey[32] = "";
@@ -6892,22 +6911,22 @@ static DWORD WINAPI KeyThread(LPVOID)
                     GetPrivateProfileIntA("Benchmark", "Seconds", 60, g_files.iniPath));
             }
             WORD bk = KeyVk(benchKey);
-            bool bDown = bk && (GetAsyncKeyState(bk) & 0x8000) != 0;
+            bool bDown = focus && bk && (GetAsyncKeyState(bk) & 0x8000) != 0;
             bool autoNow = autoAt && (LONG)(GetTickCount() - autoAt) >= 0;
             if (autoNow) autoAt = 0;
-            if ((bDown && !bWas && GameHasFocus()) || autoNow)
+            if ((bDown && !bWas) || autoNow)
             {
                 int r = PacingBenchToggle();
                 if (r == 1) PlayChime(CHIME_BENCH_START);
             }
-            bWas = bDown;
+            bWas = bDown || !focus;
             int on, lim, saved; double sec;
             PacingBenchState(&on, &sec, &lim, &saved);
             if (wasOn && !on) PlayChime(saved ? CHIME_BENCH_DONE : CHIME_OFF);
             wasOn = on != 0;
         }
-        bool down = vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
-        if (down && !was && GameHasFocus())
+        bool down = focus && vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
+        if (down && !was)
         {
             // A numbered mark with the time on the PC clock, so a tester's
             // note ("mark 3: enemy in the floor") finds its place in the log.
@@ -6933,7 +6952,7 @@ static DWORD WINAPI KeyThread(LPVOID)
                 else InterlockedExchange(&g_captureBusy, 0);
             }
         }
-        was = down;
+        was = down || !focus;
     }
 }
 
@@ -7593,6 +7612,7 @@ static DWORD WINAPI InitThread(LPVOID)
             SafeModeNoExitWatch();
         MonoGcInit(g_files.iniPath, Log, GpHookCode);   // GLIDEPATH 0.6.9: [Mono] GCParams - first: Mono starts early
         GpuDiagInit(g_files.iniPath, Log, GpHookCode);               // GLIDEPATH 0.6.9: [Diagnostics] GpuTimer, RtBuildLog
+        FocusLogInit(g_files.iniPath, Log);
         BenchInit(g_files.iniPath, Log);                             // GLIDEPATH 0.6.9: [Benchmark] Summary, FrameDumpSeconds
         HookExport("gdi32.dll", "D3DKMTWaitForSynchronizationObjectFromCpu", (void*)h_KmtWait,
                    (void**)&o_KmtWait, "residency wait (D3DKMTWaitForSynchronizationObjectFromCpu)");
@@ -7770,6 +7790,17 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID)
                     if (!allOff && _stricmp(eff, ini)) UeApplyEngineIni(eff, g_ueSummary, sizeof(g_ueSummary));
                     char log[MAX_PATH];
                     _snprintf_s(log, sizeof(log), _TRUNCATE, "%sglidepath.log", dir);
+                    // GLIDEPATH 0.8.1: a real session's log is kept, as at every other start (these few lines of a start
+                    // like this one aren't: they begin without the dashes)
+                    char head[64] = "";
+                    FILE* was = NULL;
+                    if (fopen_s(&was, log, "rb") == 0 && was) { fread(head, 1, sizeof(head) - 1, was); fclose(was); }
+                    if (strstr(head, "--- Glidepath v"))
+                    {
+                        char kept[MAX_PATH];
+                        _snprintf_s(kept, sizeof(kept), _TRUNCATE, "%sglidepath.last-launch.log", dir);
+                        MoveFileExA(log, kept, MOVEFILE_REPLACE_EXISTING);
+                    }
                     FILE* lf = NULL;
                     if (fopen_s(&lf, log, "wb") == 0 && lf)
                     {

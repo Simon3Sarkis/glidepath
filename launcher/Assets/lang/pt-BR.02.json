@@ -16,7 +16,6 @@
  "f4e6d93b1e": "16,7 ms = 60 fps, 8,3 ms = 120 fps.",
  "dd9b9624e1": "Cada quadro da sessão. Aponte para o gráfico para ler os valores.",
  "dd520f92e7": "Comparar (teste A/B)",
- "5d9d7f1d55": "Mostra se uma mudança ajudou. Jogue o mesmo trecho duas vezes, mudando uma configuração entre elas (por exemplo, a predefinição de carregamento), e depois escolha as duas sessões aqui.\n\nVerde significa que a sessão B foi mais suave; vermelho, que foi pior. Diferenças pequenas (alguns por cento) contam como iguais, porque nenhuma partida é idêntica a outra. As configurações que diferem entre as duas sessões aparecem abaixo.\n\nTeste rápido em uma sessão: aperte a tecla liga/desliga no jogo (F9 por padrão) para desligar a correção de movimento por um tempo e ligar de novo. As partes com a correção ligada e desligada também são comparadas.",
  "f8ce4b3a81": "Jogue pelo menos 2–3 minutos por sessão para uma comparação justa.",
  "40faee99a0": "Compare duas sessões para ver se uma mudança ajudou.",
  "be56263695": "Jogue a mesma parte do jogo duas vezes com uma configuração mudada e depois compare. As últimas 20 sessões são guardadas.",

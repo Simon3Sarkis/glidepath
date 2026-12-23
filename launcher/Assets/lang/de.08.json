@@ -32,7 +32,6 @@
 "ec18b95352": "{0} Shader geladen ({1} MB). Werden für {2} vorbereitet...",
 "caa792f46f": "Bereite {0} von {1} Shadern vor · {2} pro Sekunde",
 "6af401e476": "Fertig: {0} Shader in {1} s vorbereitet ({2} übersprungen)",
-"6bb4c10137": "Der Vorkompilierer wurde mit Code {0} beendet",
 "11d391ebd4": "Keine Glidepath-Shader-Aufzeichnung.",
 "a8d45cc56a": "{0} Pipelines und {1} Root-Signaturen; {2} Shader ({3} MB Code) ausgelassen",
 "528b62f5e5": "; Effekt-Shader, die niemand aufgezeichnet hat, können auch gebaut werden",

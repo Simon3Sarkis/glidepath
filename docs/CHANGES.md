@@ -7,6 +7,60 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 
 ## Next version
 
+- Antivirus programs (2026-12-23). The 0.8.0 DLL is flagged by 11 of 70 on VirusTotal eight days after its release, the same DLL
+  with version information by 2 of 68 after three days, and Windows Defender takes that one away ("Contebrew.A!ml", a guess by
+  its machine learning). What changed:
+  - The DLL players get leaves out the tools that are only for finding causes (`keyprobe.cpp`, `gpudiag.cpp`, `scachelog.cpp`,
+    `bench.cpp`, `input.cpp`, `functimer.cpp`, `w3rt.cpp`, the shader scout's log): a fifth of its code, 1.80 MB before and
+    1.44 MB now. No switch in the Manager used them. `build.bat dev` builds the DLL with them; its log says "dev".
+  - `glidepath-precompile.exe` leaves out the reader for a game's own shader files (`build_precompile.bat dev` has it), 423 KB
+    before and 255 KB now. It has a manifest, so folders and Windows user names with any letters work ("Prepare shaders" failed
+    there), runs at lower priority, and starts its copy from the app's own folder instead of %TEMP%.
+  - The key for the benchmark, the stats panel or a mark is only looked at while the game is in front.
+  - Both programs have a checksum and name their debug file (`winmm.pdb`, kept with the build), so a player's crash address can
+    be looked up. The Manager's exe is no longer compressed.
+  - `tools/release_check.py` also asks Windows Defender, and refuses development builds and recipes with shader code in them.
+- **The log no longer holds the titles of other windows.** From 0.6.9 to 0.8.0 `glidepath.log` got the title of any window that
+  came in front of the game: a web page, a mail, a chat. Now it only says that another window came to the front (with "Diagnose
+  stutters" on also the program's name), and "Export report" takes the titles out of older logs.
+- Shader recipes never hold shader code any more, nor pipelines that need a layout with shader code in it: a game, or the
+  upscaler in it, can hand over a whole compiled shader as a pipeline's layout, and that went into the recipe (16 in Khazan's).
+  Khazan's and Lies of P's recipes are gone, their setups don't use them.
+- Lies of P: `Ahead` and `SuballocateZeroed` are off, as in the Nexus downloads since 2026-12-20. A player with an 8 GB card got
+  freezes and "device removed" from the second launch on with them (issue 6).
+- DLL: the keys Insert, Home, End and Scroll Lock work. The Manager has offered them since 0.5.6, and pressing them did nothing
+  (Pause can't be read this way and is off the list).
+- DLL: safe mode also switches off `AheadLibrary`, `SuballocateSystemBuffers`, `TimeSliceBeforeMatchStart`, `[UE.Live]`, `[Mono]`
+  `GCParams` and `Diagnose`, which kept running, and tries the troubleshooting tools back like every other part. A start with
+  Glidepath switched off keeps the log of the session before it.
+- DLL: `[UE.Live] DumpAfter = 0` really writes no list, and is the built-in value now (it was 60; 0 still wrote one after 5 s).
+  NVIDIA's shader extension is found in older shaders (SM 5.0 / 5.1) at the right register. The log says "cold driver cache
+  rebuilt" only when building took long per shader, which limit ended the keeping of ray tracing pipelines, and the card and
+  driver also on cards without memory pools (GTX 10 and older).
+- Glidepath Manager:
+  - "Shaders are ready" after playing: a session builds every recorded shader too. Only a new graphics driver or card, or an
+    emptied cache, asks for them to be prepared again. The driver has the name its maker gives it (610.88, not 32.0.16.1088).
+  - A driver installed while the app is open is noticed. One game that fails doesn't stop the others from being prepared, a run
+    that stopped halfway isn't "ready", and shaders recorded with an older version of the game aren't offered.
+  - Back from a game, its page shows the session that was just played.
+  - When an antivirus took Glidepath's file, the app says so and how to get it back; before, it said "not installed", or
+    "Build it with build.bat first". An update the antivirus blocks leaves the game the version it had.
+  - The Overview says when a game doesn't use its tested setup, with a button for it, and shows safe mode, DirectX 11 games and
+    extra fixes that stay on. The switch replaces "Everything off", and after "Clear everything" it brings the game's own setup back.
+  - A setup made for this version also updates an older Glidepath in the game (CONTROL Resonant could crash with the old one);
+    a locked game is asked about first, also when its glidepath.ini or DLL is missing.
+  - "Tune for my PC" leaves shader settings off that the tested setup has off, and doesn't suggest a bigger upload pool on small
+    cards. A stutter test doesn't start while Glidepath is off.
+  - The ⋯ menu holds six or seven entries, the rest comes with "Show advanced"; "Put my old settings back" and "Export report"
+    are in it. Extra fixes (Black Myth: Wukong) are asked about one by one, and their console window stays closed.
+  - Updating games, reading big recordings and comparing sessions no longer hold up the window or list differences that aren't.
+  - The other languages: the questions before uninstalling or clearing a game and every "Couldn't ...: " message came out in
+    English, and texts put together from several came out half translated. `tools/tunetest` checks all of them now.
+  - Opening another game during "Look for games again" no longer jumps back, or loses what was typed.
+  - A game's own setup is what the stutter analysis goes by: it doesn't offer what that setup leaves off after testing (Lies of P).
+- Profiles, documents: game notes are two short sentences and the same everywhere, warnings and wrong comments corrected,
+  `glidepath.default.ini` explains every setting a setup or the Manager uses and is in the download,
+  `THIRD-PARTY-NOTICES.txt` is new.
 - Simpler game profiles (2026-12-21). Every game keeps exactly the settings it had:
   - A profile lists only what differs from the DLL's built-in values, with one plain line on what each setting does. A line
     that isn't there means the built-in value. RE4: 45 settings before, 17 now; High on Life 43, now 12.

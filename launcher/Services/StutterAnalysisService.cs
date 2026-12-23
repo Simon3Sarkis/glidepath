@@ -93,8 +93,11 @@ public static class StutterAnalysisService
     }
     static bool On(Dictionary<string, string> ini, string section, string key) => Get(ini, section, key) is not ("0" or "");
 
-    public static StutterReport Analyze(GameEntry g, LogSummary log, Dictionary<string, string> ini, HardwareInfo hw, SessionData? frames = null)
+    /// <param name="tested">The settings of the game's tested setup; null when it has none.</param>
+    public static StutterReport Analyze(GameEntry g, LogSummary log, Dictionary<string, string> ini, HardwareInfo hw, SessionData? frames = null, Dictionary<string, string>? tested = null)
     {
+        // off in the game's tested setup, where it was tried: Lies of P froze with these two on (GitHub issue 6), Khazan ran worse
+        bool TestedOff(string section, string key) => tested != null && !On(tested, section, key);
         var r = new StutterReport();
         var pacing = frames != null ? Pacing(frames, ini) : null;
         if (!log.HasLog || log.StatsWindows.Count == 0)
@@ -170,10 +173,11 @@ public static class StutterAnalysisService
             shaders.Verdict = FixVerdict.MayHelp;
             shaders.VerdictText = "These shaders were already remembered but weren't ready in time (often because the game asked for them while the preparing at startup was still running).";
         }
-        if (g.HasRecipesInstalled && !On(ini, "Shaders", "Ahead"))
+        if (g.HasRecipesInstalled && !On(ini, "Shaders", "Ahead") && !TestedOff("Shaders", "Ahead"))
             shaders.Changes.Add(new("Shaders", "Ahead", "1", "builds the game's known shaders while a level loads"));
         if (On(ini, "Shaders", "Async") && (log.StandInsAvgMs >= 200 || log.StandInsDrawsSkipped >= 100) &&
-            int.TryParse(Get(ini, "Shaders", "AsyncMaxQueue"), out int aq) && aq > 256)
+            int.TryParse(Get(ini, "Shaders", "AsyncMaxQueue"), out int aq) && aq > 256 &&
+            !(tested != null && Get(tested, "Shaders", "AsyncMaxQueue") == Get(ini, "Shaders", "AsyncMaxQueue")))
         {
             shaders.Changes.Add(new("Shaders", "AsyncMaxQueue", "256", "keeps loading bursts compiling normally instead of building a multi-second stand-in backlog"));
         }
@@ -208,7 +212,7 @@ public static class StutterAnalysisService
                     memory.Changes.Add(new("Fix", "MaxResourceKB", wantMaxKb.ToString(), "lets larger requests and screen buffers be pooled"));
             }
             int zeroedLeft = log.LeftWithGame.Where(kv => kv.Key.StartsWith("heap flags", StringComparison.OrdinalIgnoreCase)).Sum(kv => kv.Value);
-            if (zeroedLeft >= 50 && !On(ini, "Fix", "SuballocateZeroed"))
+            if (zeroedLeft >= 50 && !On(ini, "Fix", "SuballocateZeroed") && !TestedOff("Fix", "SuballocateZeroed"))
             {
                 why.Add($"{zeroedLeft} requests for cleared memory were left to the game");
                 memory.Changes.Add(new("Fix", "SuballocateZeroed", "1", "pools memory the game wants cleared, too"));
@@ -218,7 +222,8 @@ public static class StutterAnalysisService
                 why.Add($"{zeroedLeft + rtLeft} requests used the not-resident flag (0x800) and stayed with the game");
                 memory.Changes.Add(new("Fix", "SuballocateNotResident", "1", "pools not-resident memory requests inside Glidepath's resident blocks"));
             }
-            if (log.FellBackAtCap > 0 && hw.RamMB >= 24000 && int.TryParse(Get(ini, "Fix", "MaxHostPoolMB"), out int hostCap) && hostCap < 2048)
+            // not on a small card: with 64 / 2048 Lies of P lost the graphics device on an 8 GB one (GitHub issue 6)
+            if (log.FellBackAtCap > 0 && hw.RamMB >= 24000 && (hw.VramMB == 0 || hw.VramMB >= 11500) && int.TryParse(Get(ini, "Fix", "MaxHostPoolMB"), out int hostCap) && hostCap < 2048)
             {
                 why.Add($"{log.FellBackAtCap} requests hit a pool size cap");
                 if (int.TryParse(Get(ini, "Fix", "HostBlockMB"), out int hb) && hb < 64)
@@ -251,7 +256,15 @@ public static class StutterAnalysisService
         {
             bool ueEnabled = ini.TryGetValue("UE:Enabled", out var ueEn) && ueEn.Trim() != "0";   // off unless the ini turns it on, like the DLL
             var ueLines = EngineTweaksService.ReadSection(IniService.IniPath(g), EngineTweaksService.Section);
-            if ((!ueEnabled || ueLines.Count == 0) && ueStreamingSpikes > 0)
+            if (!ueEnabled && tested != null && On(tested, "UE", "Enabled"))
+            {
+                game.VerdictText = "This is in the game's own code. This game's tested setup has Unreal Engine settings against it, but they are switched off in this game. “Use the tested setup” on the Overview brings them back.";
+            }
+            else if (!ueEnabled && g.HasProfile)
+            {
+                game.VerdictText = "This is in the game's own code. This game's tested setup leaves the Unreal Engine settings off on purpose. Turn on Diagnose stutters (For troubleshooting) and play once: it names what the game was doing in each of these.";
+            }
+            else if ((!ueEnabled || ueLines.Count == 0) && ueStreamingSpikes > 0)
             {
                 game.Verdict = FixVerdict.CanFix;
                 game.VerdictText = $"{ueStreamingSpikes} of these look like Unreal Engine level streaming or forced garbage collection stalls on the game thread, and Glidepath's UE streaming tweaks are currently off. Click Tune for my PC on the Settings tab to turn them on.";
@@ -409,7 +422,7 @@ public static class StutterAnalysisService
         {
             var grp = Fill(new StutterGroup { Title = shadersRef.Title, Glyph = shadersRef.Glyph }, sh);
             int bg = sh.Count(c => c.Kind == "shaderbg");
-            grp.Explanation = shadersRef.Explanation + (bg > 0 ? " " + Loc.F("{0} of these were built on a background thread that the frame then waited for.", bg) : "");
+            grp.Explanation = Loc.Join(Loc.T(shadersRef.Explanation), bg > 0 ? Loc.F("{0} of these were built on a background thread that the frame then waited for.", bg) : "");
             grp.Verdict = shadersRef.Verdict; grp.VerdictText = shadersRef.VerdictText; grp.Changes = shadersRef.Changes;
             groups.Add(grp);
         }
@@ -430,10 +443,10 @@ public static class StutterAnalysisService
         if (unknown.Count > 0)
         {
             var grp = Fill(new StutterGroup { Title = "Cause not named yet", Glyph = gameRef.Glyph }, unknown);
-            grp.Explanation = "None of Glidepath's checks explains these: no screen was built, nothing was read from disk, no shader or graphics memory work took the time. The game's own code did something else.";
+            grp.Explanation = Loc.T("None of Glidepath's checks explains these: no screen was built, nothing was read from disk, no shader or graphics memory work took the time. The game's own code did something else.");
             int withBg = unknown.Count(c => c.Detail.Contains("shader build(s) on background threads"));
             if (withBg >= unknown.Count / 2 && withBg > 0)
-                grp.Explanation += " " + Loc.F("In {0} of them the game was building shaders on background threads at the same time, so that is the lead to follow.", withBg);
+                grp.Explanation = Loc.Join(grp.Explanation, Loc.F("In {0} of them the game was building shaders on background threads at the same time, so that is the lead to follow.", withBg));
             grp.Verdict = FixVerdict.Info;
             grp.VerdictText = "What the game's threads were doing is in \"What the game was doing in the hitches\" below. Export report… sends it to the Glidepath developer to name.";
             groups.Add(grp);

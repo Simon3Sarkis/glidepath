@@ -95,17 +95,18 @@ public static partial class SystemCheckService
         bool amd = hw.GpuName.Contains("AMD", StringComparison.OrdinalIgnoreCase) || hw.GpuName.Contains("Radeon", StringComparison.OrdinalIgnoreCase);
         if (nvidia)
         {
-            long bytes = FolderBytes(Path.Combine(local, "NVIDIA", "DXCache"));
-            if (bytes < 0) return new("Graphics driver shader cache", "Not found", "NVIDIA keeps built shaders in %LOCALAPPDATA%\\NVIDIA\\DXCache. If it's missing, the cache may be turned off: set Shader Cache Size to 10 GB or Unlimited in NVIDIA Control Panel › Manage 3D settings.", CheckState.Consider);
+            var sizes = ShaderStateService.CacheFolders(nvidia: true).Select(FolderBytes).Where(b => b >= 0).ToList();   // older drivers keep it in LocalLow
+            long bytes = sizes.Count > 0 ? sizes.Sum() : -1;
+            if (bytes < 0) return new("Graphics driver shader cache", "Not found", "NVIDIA keeps built shaders in %LOCALAPPDATA%\\NVIDIA\\DXCache. If it's missing, the cache may be turned off: set Shader Cache Size to Unlimited in NVIDIA Control Panel › Manage 3D settings.", CheckState.Consider);
             double gb = bytes / 1073741824.0;
-            const string how = "In NVIDIA Control Panel › Manage 3D settings, set Shader Cache Size to 10 GB or Unlimited (the default keeps about 4 GB).";
+            const string how = "In NVIDIA Control Panel › Manage 3D settings, set Shader Cache Size to Unlimited (the default keeps about 16 GB, older drivers 4 GB).";
             const string full = "When the cache is full, the driver throws away older shaders and games build them again, which brings shader stutter back. ";
             // the driver's own size setting can't be read here, so judge by how much is in use
-            if (gb >= 3.6 && gb < 4.4)
+            if (gb >= 14.4 && gb < 16.6)
                 return new("Graphics driver shader cache", $"{gb:F1} GB used, near the default size", full + how, CheckState.Consider);
             if (gb >= 9.4 && gb < 10.2)
                 return new("Graphics driver shader cache", $"{gb:F1} GB used, near 10 GB", full + "If you set it to 10 GB, Unlimited keeps more (NVIDIA Control Panel › Manage 3D settings › Shader Cache Size).", CheckState.Consider);
-            return gb >= 4.4
+            return gb >= 16.6
                 ? new("Graphics driver shader cache", $"{gb:F1} GB used", "More than the driver's default allows, so the cache size has been raised. Shaders of many games can stay cached.", CheckState.Good)
                 : new("Graphics driver shader cache", $"{gb:F1} GB used", "Room to spare. With many big games installed, a bigger cache keeps their shaders: " + how, CheckState.Good);
         }
@@ -140,7 +141,7 @@ public static partial class SystemCheckService
     {
         if (!hw.IsDualCcdX3D) return null;
         return new("Processor with two dies", $"{hw.BigL3MB} MB + {hw.SmallL3MB} MB L3 cache",
-            "Games run fastest on the die with the extra cache. AMD's driver only moves games it recognizes there. If a game runs worse than expected, try “Keep the game on the V-Cache cores” in that game's settings.",
+            "Games run fastest on the die with the extra cache. Windows' Game Bar and AMD's driver move the games they recognize there. If one runs worse than expected, open Game Bar in it (Win+G), Settings, and tick “Remember this is a game”.",
             CheckState.Info);
     }
 }

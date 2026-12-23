@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Builds the engine's own shaders (lighting, shadows, reflections, post-processing) at the title screen, gives new effects and decals stand-ins instead of making the game wait, and keeps shadow textures in memory set aside early. Nothing in the game's Engine.ini is changed."
+  "notes": "The engine's own shaders (lighting, shadows, reflections, post-processing) are built at the title screen and other new ones in the background, so a new effect or bullet mark may show up a moment late the first time. The game's Engine.ini isn't changed."
 }

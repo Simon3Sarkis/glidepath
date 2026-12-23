@@ -43,6 +43,8 @@ public class ProfileSpec
     [JsonPropertyName("recipesFile")] public string? RecipesFile { get; set; }
     [JsonPropertyName("githubRepo")] public string? GithubRepo { get; set; }
     [JsonPropertyName("notes")] public string Notes { get; set; } = "";
+    /// <summary>What the player has to do for the fixes to work (a game that starts in DirectX 11 by itself), shown on the Overview.</summary>
+    [JsonPropertyName("start")] public string? Start { get; set; }
     [JsonPropertyName("steamAppId")] public int? SteamAppId { get; set; }
     /// <summary>The game's pack folder under profiles\ (pack.json, settings, recipe, extras).</summary>
     [JsonPropertyName("pack")] public string? Pack { get; set; }
@@ -76,6 +78,17 @@ public class HardwareInfo
     public uint SmallL3MB { get; set; }
     public string GpuName { get; set; } = "";
     public string DriverVersion { get; set; } = "unknown";
+    public bool IsNvidia => GpuName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || GpuName.Contains("GeForce", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The driver as its maker names it: NVIDIA's number is the last five digits of Windows' one (32.0.16.1088 = 610.88).</summary>
+    public string DriverName() => DriverName(DriverVersion, GpuName);
+    public static string DriverName(string windows, string gpu)
+    {
+        if (!gpu.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) && !gpu.Contains("GeForce", StringComparison.OrdinalIgnoreCase)) return windows;
+        var p = windows.Split('.');
+        // the third part is 10 to 16 so far; AMD has 21030 there and Intel 101 (the number from before the card was changed)
+        if (p.Length != 4 || !int.TryParse(p[2], out int c) || !int.TryParse(p[3], out int d) || d > 9999 || c is < 10 or > 19) return windows;
+        return $"{c % 10 * 100 + d / 100}.{d % 100:00}";
+    }
     public ulong VramMB { get; set; }
     public ulong RamMB { get; set; }
 }
@@ -187,13 +200,17 @@ public class GameEntry : Observable
     /// <summary>An older version that isn't locked: what "Update games" offers to update.</summary>
     public bool WantsUpdate => Install == InstallState.UpdateAvailable && !IsLocked;
 
+    bool _dllRemoved;
+    /// <summary>Glidepath was in this game and its DLL is gone: most likely an antivirus took it.</summary>
+    public bool DllRemoved { get => _dllRemoved; set { if (Set(ref _dllRemoved, value)) Status(); } }
+
     public InstallState Install => !IsInstalled ? InstallState.NotInstalled
         : string.IsNullOrEmpty(InstalledVersion) || VersionCompare(InstalledVersion, LatestVersion) >= 0 ? InstallState.UpToDate
         : InstallState.UpdateAvailable;
 
     public string StatusText => Install switch
     {
-        InstallState.NotInstalled => !CanUseGlidepath ? $"{ApiText} only" : "Not installed",
+        InstallState.NotInstalled => !CanUseGlidepath ? $"{ApiText} only" : DllRemoved ? "File removed" : "Not installed",
         _ when IsLocked => string.IsNullOrEmpty(InstalledVersion) ? "Locked" : $"Locked · v{InstalledVersion}",
         InstallState.UpdateAvailable => $"Update available",
         _ => string.IsNullOrEmpty(InstalledVersion) ? "Installed" : $"Installed · v{InstalledVersion}",
@@ -201,14 +218,17 @@ public class GameEntry : Observable
 
     public string StatusLong => Install switch
     {
-        InstallState.NotInstalled => "Glidepath is not installed in this game.",
+        InstallState.NotInstalled => DllRemoved ? "Glidepath's file is gone from this game." : "Glidepath is not installed in this game.",
         InstallState.UpdateAvailable when IsLocked => $"Glidepath v{InstalledVersion} is installed and locked. v{LatestVersion} is available.",
         _ when IsLocked => $"Glidepath v{InstalledVersion} is installed and locked.",
         InstallState.UpdateAvailable => $"Glidepath v{InstalledVersion} is installed. v{LatestVersion} is available.",
         _ => string.IsNullOrEmpty(InstalledVersion) ? "Glidepath is installed." : $"Glidepath v{InstalledVersion} is installed and up to date.",
     };
 
-    public ShaderState Shaders => !HasPipelinesFile ? ShaderState.NotRecorded : NeedsRebake ? ShaderState.NeedsPreparing : ShaderState.Ready;
+    bool _recordingOutdated;
+    /// <summary>The recorded shaders are from another version of the game: Glidepath starts a new recording at its next start.</summary>
+    public bool RecordingOutdated { get => _recordingOutdated; set { if (Set(ref _recordingOutdated, value)) Status(); } }
+    public ShaderState Shaders => !HasPipelinesFile || RecordingOutdated ? ShaderState.NotRecorded : NeedsRebake ? ShaderState.NeedsPreparing : ShaderState.Ready;
 
     public string ShaderText => Shaders switch
     {

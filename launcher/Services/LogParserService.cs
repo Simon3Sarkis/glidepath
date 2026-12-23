@@ -33,6 +33,15 @@ public static class LogParserService
     private static readonly Regex RxPlaced = new(@"placed (\d+)", RegexOptions.Compiled);
     private static readonly Regex RxStandIns = new(@"ready after avg ([0-9.]+) ms.*?draws skipped (\d+)", RegexOptions.Compiled);
 
+    /// <summary>A log line without the time "Log detail: Everything" puts in front of each ("    12.345| SHADERS: ...").</summary>
+    public static string Bare(string line)
+    {
+        int bar = line.IndexOf("| ", StringComparison.Ordinal);
+        if (bar is < 5 or > 24) return line;
+        for (int i = 0; i < bar; i++) if (line[i] is not (' ' or '.' or (>= '0' and <= '9'))) return line;
+        return line[(bar + 2)..];
+    }
+
     public static LogSummary Parse(string binDir)
     {
         var sum = new LogSummary();
@@ -59,6 +68,7 @@ public static class LogParserService
         string? line;
         while ((line = sr.ReadLine()) != null)
         {
+            line = Bare(line);
             if (string.IsNullOrEmpty(sum.VersionLine) && line.StartsWith("--- Glidepath v"))
             {
                 sum.VersionLine = line.Trim();

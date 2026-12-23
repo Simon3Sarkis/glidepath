@@ -21,17 +21,20 @@ GpWarm  - With the loader's JIT mode, the game compiles C# the first time it
           runs - in the middle of play. Glidepath records what was compiled
           ([Mono] JitRecord in glidepath.ini); GpWarm compiles that list ahead
           of time at the title screen, on a low-priority thread. It runs no
-          game code. It helps from the second launch on (the first one records).
-          Everything it compiled is kept in Mods\GpWarm\warm_keep.txt, so a
-          method stays warmed after it drops out of the record.
+          game code. The first launch uses the list from the tester's play;
+          what your own play adds helps from the next launch on. Everything it
+          compiled is kept in Mods\GpWarm\warm_keep.txt, so a method stays
+          warmed after it drops out of the record.
 
 Install
 -------
-With Glidepath Manager (0.7.0 and later): open Black Myth: Wukong, Settings tab,
-Game pack card, keep "C# fixes" ticked and press "Install this pack". It copies
-the files below into b1\Binaries\Win64 and keeps your own b1cs.ini and gpfix.ini
-if you already have them. Uninstalling Glidepath in the Manager offers to take
-them out again.
+With Glidepath Manager: open Black Myth: Wukong and click "Install Glidepath".
+The C# fixes belong to the tested setup, and the app asks about them. To add
+them later, click "Show advanced", open the Settings tab, tick "C# fixes" in the
+"Setup" card and click "Use this setup".
+The Manager copies the files below into b1\Binaries\Win64 and keeps your own
+b1cs.ini and gpfix.ini if you already have them. Uninstalling Glidepath in the
+Manager offers to take them out again.
 
 By hand:
 1. Install Glidepath for Black Myth: Wukong in Glidepath Manager first.
@@ -41,11 +44,14 @@ By hand:
        CSharpLoader\   (with Mods\GpFix and Mods\GpWarm inside)
    If another mod already uses version.dll, see B1CSharpLoader-README.en.md
    ("Compatibility with Other Plugins").
-3. Start the game. A console window opens with the loader's log - leave it
-   open (set Console=0 in CSharpLoader\b1cs.ini to hide it).
+3. Start the game.
+
+The loader can show its log in a black console window. That is switched off here;
+set Console=1 in CSharpLoader\b1cs.ini if you want to see it, and leave the
+window open while you play.
 
 Mods\GpWarm\warm_keep.txt and Mods\GpFix\preload.txt come filled in from the
-tester's play, so the first launch is already warmed; both keep growing with yours.
+tester's play; both keep growing with yours.
 
 Remove: delete version.dll and the CSharpLoader folder from b1\Binaries\Win64.
 
@@ -60,9 +66,11 @@ B1CSharpLoader's CSharpModBase + Harmony).
 Credits and licenses
 --------------------
 - B1CSharpLoader 0.0.8 by chenstack (czastack):
-  https://github.com/czastack/B1CSharpLoader - included unchanged (files\version.dll,
-  files\CSharpLoader\, B1CSharpLoader-README.en.md). All credit for the loader goes to
-  its author; if you like it, support the original project.
+  https://github.com/czastack/B1CSharpLoader - its programs and its readme are
+  included unchanged (files\version.dll, files\CSharpLoader\,
+  B1CSharpLoader-README.en.md); in its settings file b1cs.ini the console window
+  is switched off. All credit for the loader goes to its author; if you like it,
+  support the original project.
 - It ships these libraries, each under the MIT License:
   Harmony (0Harmony.dll) - Copyright (c) 2017 Andreas Pardeike,
     https://github.com/pardeike/Harmony

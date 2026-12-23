@@ -68,7 +68,6 @@
  "80f7a21d68": "Jogos com o Glidepath instalado.",
  "435859bfef": "Jogos que você ocultou. Clique com o botão direito em um para mostrá-lo de novo.",
  "915a444cc1": "Como os jogos são encontrados",
- "d81cf22e67": "O Glidepath lê as listas de jogos da Steam, Epic, GOG, Ubisoft Connect, app da EA, Battle.net, Rockstar e Xbox, e procura nas pastas de jogos comuns (X:\\Games, Epic Games, GOG Games) e nas pastas que você adicionar nas Configurações do app.\n\nDe cada jogo ele lê o programa para saber o motor (Unreal Engine 4 ou 5, Unity, RE Engine…) e se usa DirectX 12. Só jogos DirectX 12 aparecem aqui.\n\nJogos com uma configuração pronta do Glidepath recebem essa configuração; os demais recebem uma configuração geral para o motor deles.\n\nFaltou um jogo? Use o + da barra superior e escolha o .exe dele. Clique com o botão direito em um jogo para ocultá-lo.",
  "cf9b77061f": "Abrir",
  "d5b090b7b1": "Abrir a pasta do jogo",
  "73fca64ece": "Escolher imagem de capa…",

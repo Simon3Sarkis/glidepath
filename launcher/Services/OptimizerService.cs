@@ -102,10 +102,15 @@ public static class OptimizerService
     public static int FitNewSettings(IniService files, GameEntry g, HardwareInfo hw, string? template = null)
     {
         string path = IniService.IniPath(g);
-        if (hw.VramMB == 0 || !System.IO.File.Exists(path)) return 0;
+        if (!System.IO.File.Exists(path)) return 0;
         var ini = IniService.Read(path);
         if (ini.TryGetValue("Glidepath:Enabled", out var all) && all.Trim() == "0") return 0;   // everything off
         var tpl = template != null ? IniService.Read(template) : ini;
+        // another DirectX 12 mod in the folder (d3d12.dll: OptiScaler, RE4RS): with DirectX 12 loaded early such a game may not start
+        if (System.IO.File.Exists(System.IO.Path.Combine(g.BinDir, "d3d12.dll")) && Get(ini, "Advanced", "LoadD3D12Early") != "0" &&
+            Get(ini, "Advanced", "LoadD3D12Early") == Get(tpl, "Advanced", "LoadD3D12Early"))
+            files.Write(g, new[] { ("Advanced", "LoadD3D12Early", "0") });
+        if (hw.VramMB == 0) return 0;
         int n = 0;
         if (LimitsMemory(ini))   // shader caching only or everything off: no memory to limit
         {
@@ -184,7 +189,7 @@ public static class OptimizerService
                     Want("Shaders", key, "0", $"{hw.LogicalProcessors} CPU threads: automatic leaves the game enough of them for {label}");
         }
         // CacheCores: never switched on here (user, 2026-12-14) - only by hand.
-        if (Get(ini, "Shaders", "Async") == "1" && int.TryParse(Get(ini, "Shaders", "AsyncMaxQueue"), out int aq) && aq > 256)
+        if (!g.HasProfile && Get(ini, "Shaders", "Async") == "1" && int.TryParse(Get(ini, "Shaders", "AsyncMaxQueue"), out int aq) && aq > 256)
             Want("Shaders", "AsyncMaxQueue", "256", "keeps loading bursts compiling normally instead of building a multi-second stand-in backlog");
 
         // ---- how the last session went
@@ -212,12 +217,14 @@ public static class OptimizerService
                 }
                 else if (g.HasProfile && c.Section.Equals("Fix", StringComparison.OrdinalIgnoreCase) && !c.Key.Equals("Suballocate", StringComparison.OrdinalIgnoreCase))
                     held.Add(c);
+                else if (g.HasProfile && c.Section.Equals("Shaders", StringComparison.OrdinalIgnoreCase) && c.Value != "0" && Get(ini, c.Section, c.Key) == "0")
+                    held.Add(c);   // off in the tested setup, often for a reason (Khazan: frame rate bumps with shaders built ahead)
                 else Want(c.Section, c.Key, c.Value, c.Reason);
             }
             if (held.Count > 0)
-                plan.Tips.Add($"This game has a tested setup, so these were left for you to try (and compare with the A/B test): {string.Join(", ", held.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Last session › Why it stuttered.");
+                plan.Tips.Add($"This game has a tested setup, so these were left for you to try (and compare with the A/B test): {string.Join(", ", held.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Sessions › Why it stuttered.");
             if (experimental.Count > 0)
-                plan.Tips.Add($"Experimental, so left for you to try one at a time (turn it off again if the game crashes or shows glitches): {string.Join(", ", experimental.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Last session › Why it stuttered.");
+                plan.Tips.Add($"Experimental, so left for you to try one at a time (turn it off again if the game crashes or shows glitches): {string.Join(", ", experimental.Select(c => $"{c.Label} {c.ValueText}"))}. They're under Sessions › Why it stuttered.");
             if (log != null && log.VramBudgetMB > 0 && log.MaxVramMB >= log.VramBudgetMB * 0.9)
                 plan.Tips.Add($"The game used {log.MaxVramMB / 1024.0:F1} of {log.VramBudgetMB / 1024.0:F1} GB of video memory. Lower texture quality one step in the game's settings.");
             if (log != null && log.MaxSystemRamSpillMB >= 1024 && log.VramBudgetMB > 0 && log.MaxVramMB >= log.VramBudgetMB * 0.8)

@@ -16,7 +16,6 @@
  "f4e6d93b1e": "16,7 ms = 60 fps, 8,3 ms = 120 fps.",
  "dd9b9624e1": "Jeder Frame der Sitzung. Zeig auf die Grafik, um die Werte abzulesen.",
  "dd520f92e7": "Vergleichen (A/B-Test)",
- "5d9d7f1d55": "Zeigt, ob eine Änderung geholfen hat. Spiele denselben Abschnitt zweimal, ändere dazwischen eine Einstellung (zum Beispiel die Streaming-Voreinstellung) und wähle hier die beiden Sitzungen.\n\nGrün heißt, Sitzung B war flüssiger, Rot, dass sie schlechter war; kleine Unterschiede (ein paar Prozent) gelten als gleich, weil keine zwei Durchläufe identisch sind. Die Einstellungen, die sich zwischen den Sitzungen unterscheiden, stehen darunter.\n\nSchnelltest in einer Sitzung: Drücke die An/Aus-Taste im Spiel (standardmäßig F9), um den Bewegungs-Fix eine Weile aus- und wieder einzuschalten. Die Abschnitte mit und ohne Fix werden dann ebenfalls verglichen.",
  "f8ce4b3a81": "Spiele für einen fairen Vergleich mindestens 2–3 Minuten pro Sitzung.",
  "40faee99a0": "Vergleiche zwei Sitzungen, um zu sehen, ob eine Änderung geholfen hat.",
  "be56263695": "Spiele denselben Teil des Spiels zweimal mit einer geänderten Einstellung und vergleiche dann. Die letzten 20 Sitzungen werden behalten.",

@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Graphics memory pooling (including screen buffers), Unreal streaming settings, the game's shader-compile threads at the lowest priority and the garbage collection after an area streams out spread over several frames (fewer drops when a new area loads; cold runs 2026-12-14)."
+  "notes": "New areas load over more frames and get their graphics memory from blocks made ahead. The game's own shader builds run at the lowest priority, and the memory clean-up after an area is spread over several frames."
 }

@@ -8,7 +8,7 @@
   "created": "2026-12-08",
   "glidepathVersion": "0.7.0",
   "settings": "Khazan.ini",
-  "recipe": "khazan.recipes.bin",
+  "recipe": null,
   "extras": [],
   "data": [],
   "testedOn": {
@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Essentials: the setup the game ran smoothly with: Engine.ini streaming settings, the memory pool, shader recording and stand-ins. Building shaders ahead, holding shaders and the extra memory pool kinds are off (they caused frame-rate bumps at the first load); the full setup with them on is under Ready-made."
+  "notes": "New areas load over more frames, and new shaders are built in the background. The game starts in DirectX 11, where the stutter fixes don't work: set bUseD3D12InGame=True in its GameUserSettings.ini first."
 }

@@ -106,12 +106,25 @@ public static class RecipeService
             char kind = (char)src[q];
             int n = BitConverter.ToInt32(src, q + 1);
             if (n < 0 || q + 5 + n > src.Length || (kind != 'S' && kind != 'R' && kind != 'O')) break;
-            if (kind != 'S') outMs.Write(src, q, 5 + n);
+            if (kind != 'S' && !(kind == 'R' && HoldsShader(src, q + 13, n - 8))) outMs.Write(src, q, 5 + n);
             if (kind == 'O') objects++;
             q += 5 + n;
         }
         File.WriteAllBytes(recipePath, outMs.ToArray());
         return objects;
+    }
+
+    /// <summary>Does a recorded pipeline (its parts: type, length, data) use one of these layouts? Part 0 is the layout's hash.</summary>
+    static bool UsesLayout(byte[] b, int at, int end, HashSet<ulong> layouts)
+    {
+        while (at + 8 <= end)
+        {
+            int type = BitConverter.ToInt32(b, at), len = BitConverter.ToInt32(b, at + 4);
+            if (len < 0 || at + 8 + len > end) return false;
+            if (type == 0) return len >= 8 && layouts.Contains(BitConverter.ToUInt64(b, at + 8));
+            at += 8 + len;
+        }
+        return false;
     }
 
     /// <summary>Makes a recipe file from a recording. Returns a line saying what's in it.</summary>
@@ -126,6 +139,16 @@ public static class RecipeService
         var shaders = new Dictionary<string, (int off, int len)>();
         var compute = new List<(string cs, byte[]? rs, string shape)>();
         int nP = 0, nR = 0, nS = 0; long shaderBytes = 0;
+        // layouts that hold a whole shader stay out (below), and with them the pipelines that use one: nothing could be built
+        // from them alone
+        var leftOut = new HashSet<ulong>();
+        for (int i = 16; i + 5 <= src.Length;)
+        {
+            int n = BitConverter.ToInt32(src, i + 1);
+            if (n < 0 || i + 5 + n > src.Length) break;
+            if (src[i] == 'R' && n > 8 && HoldsShader(src, i + 13, n - 8)) leftOut.Add(BitConverter.ToUInt64(src, i + 5));
+            i += 5 + n;
+        }
         int q = 16;
         while (q + 5 <= src.Length)
         {
@@ -142,11 +165,13 @@ public static class RecipeService
                 w.Write(src, pay, 16);
                 w.Write(Crc32(src, pay + 16, n - 16));
             }
+            else if (kind == 'R' && HoldsShader(src, pay + 8, n - 8)) { }
             else
             {
                 if (kind == 'R') nR++;
                 if (kind == 'P')
                 {
+                    if (leftOut.Count > 0 && UsesLayout(src, pay + 4, pay + n, leftOut)) { q += 5 + n; continue; }
                     nP++;
                     int k = pay + 4, end = pay + n;
                     string? cs = null; byte[]? rs = null;
@@ -198,6 +223,23 @@ public static class RecipeService
         return $"{nP:N0} pipelines and {nR:N0} root signatures; {nS:N0} shaders ({shaderBytes / 1048576.0:F0} MB of code) left out" +
                (compute.Count > 0 ? rule ? "; effect shaders nobody recorded can be built too" : "" : "") +
                $" · {outMs.Length / 1048576.0:F1} MB";
+    }
+
+    /// <summary>
+    /// A game (or the upscaler in it) may hand over a whole compiled shader as a pipeline's layout. A recipe never holds shader
+    /// code, so only a layout by itself (part RTS0) is kept; the pipelines using another one just aren't built ahead.
+    /// </summary>
+    static bool HoldsShader(byte[] b, int off, int len)
+    {
+        if (len < 32 || Encoding.ASCII.GetString(b, off, 4) != "DXBC") return false;
+        int parts = BitConverter.ToInt32(b, off + 28);
+        for (int c = 0; c < parts; c++)
+        {
+            if (36L + c * 4L > len) return true;
+            int at = BitConverter.ToInt32(b, off + 32 + c * 4);
+            if (at < 0 || at + 8L > len || Encoding.ASCII.GetString(b, off + at, 4) is not ("RTS0" or "HASH")) return true;
+        }
+        return false;
     }
 
     /// <summary>A DXBC shader's stage (5 = compute) and its highest constant buffer register + 1.</summary>

@@ -7,7 +7,8 @@ holds none of the game's code, so it can ship with a release; with
 [Shaders] Ahead = 1 Glidepath finds the shaders in the game's own memory and
 builds the pipelines before the game asks for them.
 
-Records kept: 'R' root signatures, 'P' pipelines. Added: 'H' = a shader's hash
+Records kept: 'R' root signatures (not one the game handed over inside a whole
+shader: that would be its code), 'P' pipelines. Added: 'H' = a shader's hash
 and a CRC-32 of its code (so a copy taken from memory can be checked), and
 'L' = for compute pipelines, which root signature goes with how many constant
 buffers the shader declares - written only if that holds for every compute
@@ -17,6 +18,7 @@ nobody recorded.
   python tools/make_recipes.py <glidepath_pipelines.bin> <glidepath_recipes.bin>
 """
 import struct, sys, zlib, collections
+from recipe_records import holds_shader, records
 
 
 def stage_and_cbs(code):
@@ -53,12 +55,17 @@ assert src[:8] == b"GPPSO001", "not a Glidepath recording"
 out = bytearray(b"GPRCP001" + src[8:16])          # the game's exe size carries over
 q = 16; counts = {"S": 0, "R": 0, "P": 0}; shader_bytes = 0
 shaders = {}; compute = []
+# layouts that hold a whole shader stay out, and with them the pipelines that use one: they couldn't be built
+left_out = {pay[:8] for kind, pay in records(src) if kind == "R" and holds_shader(pay[8:])}
+without = 0
 while q + 5 <= len(src):
     kind = chr(src[q]); n = struct.unpack_from("<I", src, q + 1)[0]
     if q + 5 + n > len(src) or kind not in counts: break
     counts[kind] += 1
     pay = src[q + 5:q + 5 + n]
-    if kind == "S":
+    if kind == "R" and holds_shader(pay[8:]):
+        counts["R"] -= 1
+    elif kind == "S":
         shader_bytes += n
         shaders[pay[:16]] = pay[16:]
         h = pay[:16] + struct.pack("<I", zlib.crc32(pay[16:]) & 0xFFFFFFFF)
@@ -72,6 +79,9 @@ while q + 5 <= len(src):
                 if ty == 6 and struct.unpack_from("<I", p, 16)[0]: cs = p[:16]
                 elif ty == 0: rs = p
                 shape.append((ty, None if ty in (0, 6) else p))
+            if rs is not None and rs[:8] in left_out:
+                counts["P"] -= 1; without += 1; q += 5 + n
+                continue
             if cs is not None: compute.append((cs, rs, tuple(shape)))
         # --no-compute (a test): leave every compute pipeline out, so all of them have to be guessed
         if not (cs is not None and "--no-compute" in sys.argv): out += src[q:q + 5 + n]
@@ -92,7 +102,8 @@ if rule:
         pay = struct.pack("<I", cbs) + next(iter(v))
         out += b"L" + struct.pack("<I", len(pay)) + pay
 open(sys.argv[2], "wb").write(out)
-print(f"{counts['P']} pipelines, {counts['R']} root signatures kept; {counts['S']} shaders ({shader_bytes / 1048576:.0f} MB of code) left out")
+print(f"{counts['P']} pipelines, {counts['R']} root signatures kept; {counts['S']} shaders ({shader_bytes / 1048576:.0f} MB of code) left out"
+      + (f"; {without} pipelines left out, their layout is a whole shader" if without else ""))
 print(f"compute pipelines: {len(compute)}; layout rule (constant buffers -> root signature): "
       + (f"holds, {len(table)} layouts written" if rule else "does NOT hold in this recording - compute pipelines nobody recorded won't be guessed"))
 print(f"{sys.argv[2]}: {len(out) / 1048576:.1f} MB")

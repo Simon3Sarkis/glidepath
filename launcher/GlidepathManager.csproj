@@ -11,7 +11,7 @@
     <Authors>Simon3Sarkis</Authors>
     <Product>Glidepath Manager</Product>
     <AssemblyTitle>Glidepath Manager - installs and updates the Glidepath stutter fix in your games</AssemblyTitle>
-    <Company>Glidepath (open source)</Company>
+    <Company>Glidepath</Company>
     <Description>Glidepath Manager - installs and updates the Glidepath stutter fix in your games</Description>
     <Copyright>Glidepath contributors. Based on Ishimura Patch by lukeman3000. See LICENSE.</Copyright>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
@@ -22,5 +22,6 @@
     <Resource Include="Assets\glidepath.ico" />
     <Resource Include="Assets\glidepath-256.png" />
     <EmbeddedResource Include="Assets\lang\*.json" LogicalName="lang.%(Filename).json" />
+    <EmbeddedResource Include="..\tools\dll_defaults.json" LogicalName="dll_defaults.json" />
   </ItemGroup>
 </Project>

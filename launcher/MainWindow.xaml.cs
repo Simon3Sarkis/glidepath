@@ -63,6 +63,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); Toast.Visibility = Visibility.Collapsed; };
         Loaded += async (_, _) => await StartAsync();
         Closing += MainWindow_Closing;
+        Activated += Window_Activated;
     }
 
     // ------------------------------------------------------------------ startup / library
@@ -73,8 +74,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _warm = _precompile.LoadWarmRecords();
         _hw = await HardwareService.DetectAsync(_paths.PrecompileExe);
         TxtHardware.Text = Loc.T(HardwareLine());
+        _precompile.CleanStage();
         await RescanAsync();
         CheckDriverChange();
+        _started = true;
 
         string[] args = Environment.GetCommandLineArgs();
         int u = Array.IndexOf(args, "--updated-from");
@@ -105,35 +108,110 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(_hw.GpuName))
             parts.Add($"{_hw.GpuName}" + (_hw.VramMB > 0 ? $" ({_hw.VramMB / 1024.0:F0} GB)" : "") +
-                      (_hw.DriverVersion != "unknown" ? " · " + Loc.F("driver {0}", _hw.DriverVersion) : ""));
+                      (_hw.DriverVersion != "unknown" ? " · " + Loc.F("driver {0}", _hw.DriverName()) : ""));
         parts.Add(_hw.IsDualCcdX3D ? Loc.F("{0} (extra V-Cache on one die)", _hw.CpuName) : _hw.CpuName);
         return string.Join("   ·   ", parts);
     }
 
+    /// <summary>
+    /// The graphics card and driver, read again: a driver can be installed while this window is open. True when the driver or card
+    /// is another one now; every game's shader state is then looked at again.
+    /// </summary>
+    async Task<bool> RefreshHardwareAsync()
+    {
+        if (_hwReading) return false;
+        _hwReading = true;
+        try
+        {
+            var now = await HardwareService.DetectAsync(_paths.PrecompileExe);
+            _hwReadAt = DateTime.UtcNow;
+            if (now.DriverVersion == "unknown" || (now.DriverVersion == _hw.DriverVersion && now.GpuName == _hw.GpuName)) return false;   // no answer while a driver is being installed
+            _hw = now;
+            TxtHardware.Text = Loc.T(HardwareLine());
+            var warm = new Dictionary<string, WarmRecord>(_warm, StringComparer.OrdinalIgnoreCase);
+            var games = _games.ToList();
+            await Task.Run(() => { foreach (var g in games) _discovery.RefreshGameStatus(g, now, warm); });
+            return true;
+        }
+        catch { return false; }
+        finally { _hwReading = false; }
+    }
+    bool _hwReading;
+    DateTime _hwReadAt = DateTime.UtcNow;
+
+    /// <summary>Back in this window: what the last session left behind, and a graphics driver installed meanwhile.</summary>
+    async void Window_Activated(object? sender, EventArgs e)
+    {
+        if (!_started) return;
+        BackFromGame();
+        if (_prepareCts == null && DateTime.UtcNow - _hwReadAt > TimeSpan.FromSeconds(30) && await RefreshHardwareAsync())
+        {
+            CheckDriverChange();
+            if (_game != null) RefreshShaderTab();
+        }
+    }
+    bool _started;
+    (DateTime, DateTime, bool) _pageStamp;
+    System.Windows.Threading.DispatcherTimer? _gameEnds;
+
+    void BackFromGame()
+    {
+        _gameEnds?.Stop();
+        if (!IsActive || _game is not { } g || GamePage.Visibility != Visibility.Visible) return;
+        var stamp = SessionStamp(g);
+        if (stamp == _pageStamp) return;
+        if (StutterTestService.IsRunning(g))
+        {
+            // its window is gone, but the game needs a moment to end (or it goes on behind this window): look again
+            if (_gameEnds == null)
+            {
+                _gameEnds = new() { Interval = TimeSpan.FromSeconds(2) };
+                _gameEnds.Tick += (_, _) => BackFromGame();
+            }
+            _gameEnds.Start();
+            return;
+        }
+        _pageStamp = stamp;
+        _discovery.RefreshGameStatus(g, _hw, _warm);
+        CheckCrashAfterOptimize(g);
+        TxtGameSub.Text = $"{Loc.T(g.CardSubText)}   ·   {Loc.T(g.StatusLong)}";
+        RefreshSafeBanner();
+        RefreshMainButtons();
+        RefreshSession();
+        RefreshShaderTab();
+        RefreshLibraryHeader();
+    }
+
+    /// <summary>Changes when the game was played, or its Glidepath files changed, since the page was filled.</summary>
+    static (DateTime, DateTime, bool) SessionStamp(GameEntry g) =>
+        (File.GetLastWriteTimeUtc(Path.Combine(g.BinDir, "glidepath.log")), File.GetLastWriteTimeUtc(SafeModeService.StatePath(g)),
+         VersionKeepService.CurrentDll(g) != null);
+
     async Task RescanAsync()
     {
         TxtLibrarySub.Text = Loc.T("Looking for games…");
-        string? keep = _game?.Id;
+        if (_started && _prepareCts == null) await RefreshHardwareAsync();
         var extra = _settings.Current.ExtraLibraryFolders.ToList();
         _scanning = true;
         var scanProgress = new Progress<string>(t => TxtLibrarySub.Text = Loc.T(t));
         var warmCopy = new Dictionary<string, WarmRecord>(_warm, StringComparer.OrdinalIgnoreCase);   // the scan runs while shader preparing may add to _warm
         try { _games = await Task.Run(() => _discovery.DiscoverGames(_registry, _hw, warmCopy, extra, scanProgress)); }
         finally { _scanning = false; }
+        // the game that is open now, which may not be the one from before the search
+        string? keep = GamePage.Visibility == Visibility.Visible ? _game?.Id : null;
+        bool unsaved = keep != null && (_rows.Any(r => r.IsDirty) || EngineDirty);
+        int at = keep == null ? -1 : _games.FindIndex(g => g.Id == keep);
+        if (unsaved && at >= 0) _games[at] = _game!;   // its page stays as it is, with what was typed
         var hidden = new HashSet<string>(_settings.Current.HiddenGames, StringComparer.OrdinalIgnoreCase);
         foreach (var g in _games) g.IsHidden = hidden.Contains(g.Id);
         ApplyFilter();
         RefreshLibraryHeader();
         GridBatch.ItemsSource = null;
-        var withShaders = _games.Where(g => g.HasPipelinesFile).ToList();
+        var withShaders = _games.Where(CanPrepare).ToList();
         foreach (var g in withShaders) g.SelectedForBatch = g.NeedsRebake;
         GridBatch.ItemsSource = withShaders;
         TxtBatchEmpty.Visibility = withShaders.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (keep != null && GamePage.Visibility == Visibility.Visible)
-        {
-            var again = _games.FirstOrDefault(g => g.Id == keep);
-            if (again != null) ShowGame(again, askToSave: false);
-        }
+        if (at >= 0 && !unsaved) ShowGame(_games[at], askToSave: false);
         foreach (var g in _games.Where(IsDx12Visible)) _ = _covers.LoadAsync(g);
     }
 
@@ -214,7 +292,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         RefreshLibraryHeader();
         ShowToast(g.IsHidden ? $"{g.Name} hidden. Find it under “Hidden”." : $"{g.Name} is back in the library.");
     }
-    async void Rescan_Click(object sender, RoutedEventArgs e) { await RescanAsync(); ShowToast("Looked for games again."); }
+    async void Rescan_Click(object sender, RoutedEventArgs e)
+    {
+        if (GamePage.Visibility == Visibility.Visible && !ConfirmLeave()) return;   // the page is filled again from the file
+        await RescanAsync();
+        CheckDriverChange();
+        ShowToast("Looked for games again.");
+    }
 
     // ------------------------------------------------------------------ navigation
 
@@ -312,6 +396,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         bool otherGame = _game != g;
         _game = g;
         _discovery.RefreshGameStatus(g, _hw, _warm);
+        _pageStamp = SessionStamp(g);
 
         TxtGameTitle.Text = Loc.T(g.Name);
         TxtGameSub.Text = $"{Loc.T(g.CardSubText)}   ·   {Loc.T(g.StatusLong)}";
@@ -320,28 +405,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         g.PropertyChanged -= Game_PropertyChanged;
         g.PropertyChanged += Game_PropertyChanged;
 
-        TxtInstall.Text = Loc.T(g.Install switch
-        {
-            InstallState.NotInstalled => "Install Glidepath",
-            InstallState.UpdateAvailable => $"Update to v{g.LatestVersion}",
-            _ => "Reinstall",
-        });
-        IcoInstall.Text = Loc.T(g.Install == InstallState.UpToDate ? "" : "");
-        BtnInstall.ToolTip = Loc.T(g.Install switch
-        {
-            InstallState.NotInstalled => $"Copies Glidepath ({g.ProxyDll}) and its settings into the game's folder.",
-            InstallState.UpdateAvailable => "Replaces the Glidepath DLL with the newest one. Your settings are kept.",
-            _ => "Copies the Glidepath DLL again. Your settings are kept.",
-        });
         RefreshVersionButtons();
-        MenuUninstall.IsEnabled = g.IsInstalled;
+        MenuUninstall.IsEnabled = g.IsInstalled || g.DllRemoved;
         MenuRemoveGame.Header = Loc.T(g.IsCustom ? "Remove from library" : g.HideMenuText);
         ConflictList.ItemsSource = Warnings(g);
         CheckCrashAfterOptimize(g);
         NotInstalledNote.Visibility = g.IsInstalled ? Visibility.Collapsed : Visibility.Visible;
 
-        // GLIDEPATH 0.7.6: the first one is the game's essentials (a game without a tested setup: shader caching only),
-        // and every game can be set to "Everything off"
+        // GLIDEPATH 0.7.6: the first one is the game's essentials (a game without a tested setup: shader caching only).
+        // Switching everything off is the Overview's switch.
         _variants = g.Spec is { DefaultProfile.Length: > 0 } spec
             ? new List<ProfileVariant> { new() { Label = "Tested setup (recommended)", File = spec.DefaultProfile } }
             : new List<ProfileVariant>
@@ -351,7 +423,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 new() { Label = "Other DirectX 12 game (more fixes)", File = "Generic-DX12.ini" },
             };
         _defaultVariant = _variants[0];
-        _variants.Add(new() { Label = "Everything off", File = CleanupService.EverythingOffFile });
         RefreshSetupCard();
         RefreshStutterTestCard();
 
@@ -668,6 +739,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             foreach (var r in _rows) r.Reload(values.TryGetValue($"{r.Def.Section}:{r.Def.Key}", out var v) ? v : null);
             LoadEngineCard(values, IniService.IniPath(_game));
             UpdateSaveBar();
+            RefreshSafeBanner();   // changed settings end safe mode
             RefreshOverview();
             return true;
         }
@@ -695,6 +767,34 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         LoadEngineCard(IniService.Read(source), source);
     }
 
+    /// <summary>
+    /// A setup is made for this Glidepath: a game that still has an older one gets the new DLL with it (an old DLL may not know the
+    /// settings, or crash on them: CONTROL Resonant did). The old one is saved for "Go back". False = locked, and the player said no.
+    /// </summary>
+    bool BringUpToDate(GameEntry g)
+    {
+        if (g.Install != InstallState.UpdateAvailable) return true;
+        if (g.IsLocked && !ConfirmUnlock(g)) return false;
+        _ini.InstallOrUpdate(g, null, overwriteIni: false, evenIfLocked: true);
+        return true;
+    }
+
+    /// <summary>The player locked this game's Glidepath, and that DLL isn't there any more (an antivirus took it).</summary>
+    static bool LockedButGone(GameEntry g) => VersionKeepService.IsLocked(g) && VersionKeepService.CurrentDll(g) == null;
+
+    bool ConfirmOtherVersion(GameEntry g)
+    {
+        string was = VersionKeepService.LockedVersion(g);
+        return was.Length == 0 || was == g.LatestVersion ||
+               Loc.Box(this, Loc.F("{0} was locked to Glidepath {1}, because it runs well with it. That file is gone; this app has version {2}.\n\nInstall {2} instead?", g.Name, was, g.LatestVersion),
+                       "Keep this version", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>The game is locked to the version it has: only with the player's yes.</summary>
+    bool ConfirmUnlock(GameEntry g) =>
+        Loc.Box(this, Loc.F("{0} is locked to the Glidepath version it has now, because it runs well.\n\nReplace it with v{1} anyway? The version it has now is saved, so you can go back.", g.Name, g.LatestVersion),
+                "Keep this version", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+
     void UseSetup_Click(object sender, RoutedEventArgs e)
     {
         if (_game == null) return;
@@ -704,26 +804,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         string src = _ini.TemplateFor(_game, v.File);
         if (!File.Exists(src)) { ShowError($"The setup file {v.File} is missing from the profiles folder."); return; }
         if (!ConfirmLeave()) return;   // unsaved changes would be gone, and missing from the copy that is kept
-        bool off = v.File == CleanupService.EverythingOffFile;
         if (File.Exists(IniService.IniPath(_game)) &&
-            Loc.Box(this, off ? Loc.F("Turn everything off in {0}?\n\nGlidepath stays installed but does nothing, and its lines come out of the game's Engine.ini. Your current settings are kept, so you can put them back from the ⋯ menu.", _game.Name)
-                              : Loc.F("Replace {0}'s settings with “{1}”?\n\nYour current settings are kept, so you can put them back from the ⋯ menu.", _game.Name, Loc.T(v.Label)),
+            Loc.Box(this, Loc.F("Replace {0}'s settings with “{1}”?\n\nYour current settings are kept, so you can put them back from the ⋯ menu.", _game.Name, Loc.T(v.Label)),
                             "Use this setup", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try
         {
+            if (!BringUpToDate(_game)) return;
             string ini = IniService.IniPath(_game);
-            if (off) CleanupService.RemoveEngineLines(_game);   // before the ini that names the lines is replaced
             IniService.KeepBeforeSetup(ini);
             File.Copy(src, ini, true);
             bool sized = OptimizerService.FitNewSettings(_ini, _game, _hw) > 0;
-            LoadSettings();
-            ShowSetupDetails();
-            RefreshOverview();
-            ShowToast(off ? Loc.F("Everything is off in {0}.", _game.Name)
-                    : sized ? Loc.F("Now using “{0}”, with its memory use sized for your graphics card ({1} GB).", Loc.T(v.Label), $"{_hw.VramMB / 1024.0:F0}")
+            ShowGame(_game, askToSave: false);
+            RefreshLibraryHeader();
+            ShowToast(sized ? Loc.F("Now using “{0}”, with its memory use sized for your graphics card ({1} GB).", Loc.T(v.Label), $"{_hw.VramMB / 1024.0:F0}")
                     : Loc.F("Now using “{0}”.", Loc.T(v.Label)));
         }
-        catch (Exception ex) { ShowError("Couldn't change the setup: " + ex.Message); }
+        catch (Exception ex) { ShowError("Couldn't change the setup: ", ex); }
     }
 
     // ------------------------------------------------------------------ (!) explanations
@@ -767,11 +863,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             bool wasInstalled = _game.IsInstalled;
-            if (_game.IsLocked && _ini.WouldReplace(_game) &&
-                Loc.Box(this, Loc.F("{0} is locked to the Glidepath version it has now, because it runs well.\n\nReplace it with v{1} anyway? The version it has now is saved, so you can go back.", _game.Name, _game.LatestVersion),
-                        "Keep this version", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (_game.IsLocked && _ini.WouldReplace(_game) && !ConfirmUnlock(_game)) return;
+            bool lockedGone = LockedButGone(_game);
+            if (lockedGone && !ConfirmOtherVersion(_game)) return;
             string? setup = SelectedVariant?.File;
             _ini.InstallOrUpdate(_game, setup, overwriteIni: !File.Exists(IniService.IniPath(_game)), evenIfLocked: true);
+            if (lockedGone) VersionKeepService.SetLocked(_game, true);   // locked still, now to this version
             // a first install: the setup's memory use sized for this card; what the player set before installing stays
             bool sized = !wasInstalled && OptimizerService.FitNewSettings(_ini, _game, _hw, _ini.TemplateFor(_game, setup)) > 0;
             ShowGame(_game, askToSave: false);
@@ -798,11 +895,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (w.ShowDialog() != true) return;
         var list = w.Chosen;
         var errors = new List<string>();
-        foreach (var g in list)
+        BtnUpdateAll.IsEnabled = false;
+        try
         {
-            try { _ini.InstallOrUpdate(g, null, overwriteIni: false, evenIfLocked: true); }   // ticked by hand when locked
-            catch (Exception ex) { errors.Add($"{g.Name}: {Loc.T(ex.Message)}"); }
+            for (int i = 0; i < list.Count; i++)
+            {
+                var g = list[i];
+                TxtLibrarySub.Text = Loc.F("Updating {0} ({1} of {2})…", g.Name, i + 1, list.Count);
+                try { await Task.Run(() => _ini.InstallOrUpdate(g, null, overwriteIni: false, evenIfLocked: true)); }   // ticked by hand when locked
+                catch (Exception ex)
+                {
+                    errors.Add($"{g.Name}: {Loc.T(ex.Message)}");
+                    if (AntivirusService.Blocked(ex)) break;   // it would say the same about every game
+                }
+            }
         }
+        finally { BtnUpdateAll.IsEnabled = true; }
         await RescanAsync();
         if (errors.Count == 0) ShowToast(list.Count == 1 ? "1 game updated. Settings were kept." : $"{list.Count} games updated. Settings were kept.");
         else ShowError("Some games couldn't be updated:\n\n" + string.Join("\n", errors));
@@ -813,8 +921,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void RefreshVersionButtons()
     {
         if (_game == null) return;
-        BtnLock.Visibility = _game.IsInstalled && Advanced ? Visibility.Visible : Visibility.Collapsed;
-        MenuLock.Visibility = _game.IsInstalled ? Visibility.Visible : Visibility.Collapsed;
+        bool dll = _game.IsInstalled || _game.IsLocked;   // a locked DLL without its glidepath.ini can still be unlocked
+        BtnLock.Visibility = dll && Advanced ? Visibility.Visible : Visibility.Collapsed;
+        MenuLock.Visibility = dll ? Visibility.Visible : Visibility.Collapsed;
         MenuLock.IsChecked = _game.IsLocked;
         MenuGoBack.Visibility = _game.PreviousVersion != null ? Visibility.Visible : Visibility.Collapsed;
         IcoLock.Text = _game.IsLocked ? "\uE72E" : "\uE785";
@@ -898,7 +1007,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void ClearEverything_Click(object sender, RoutedEventArgs e)
     {
         if (_game == null) return;
-        if (Loc.Box(this, Loc.F("Clear everything Glidepath added to {0}?\n\nThis deletes its settings, remembered shaders, recipes, logs and game pack add-ons, and takes its lines out of the game's Engine.ini. Glidepath stays installed with everything off; choose a setup to turn it back on.", _game.Name),
+        bool stays = VersionKeepService.CurrentDll(_game) != null;
+        if (Loc.Box(this, stays
+                    ? Loc.F("Clear everything Glidepath added to {0}?\n\nThis deletes its settings, remembered shaders, recipes, logs and game pack add-ons, and takes its lines out of the game's Engine.ini. Glidepath stays installed but switched off; the switch on the Overview brings the game's own setup back.", _game.Name)
+                    : Loc.F("Delete everything Glidepath left in {0}'s folder?\n\nThis deletes its settings, remembered shaders, recipes, logs and game pack add-ons, and takes its lines out of the game's Engine.ini.", _game.Name),
                     "Clear everything", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         try
         {
@@ -906,7 +1018,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             foreach (var r in _rows) r.Value = r.Original;
             ShowGame(_game, askToSave: false);
             RefreshLibraryHeader();
-            ShowToast(Loc.F("Cleared. Glidepath is installed in {0} with everything off.", _game.Name));
+            ShowToast(stays ? Loc.F("Cleared. Glidepath is still in {0}, switched off.", _game.Name) : Loc.F("Cleared. Nothing of Glidepath is left in {0}.", _game.Name));
         }
         catch (Exception ex) { ShowError(Loc.F("Couldn't clear everything: {0}\n\nIf the game is running, close it first.", ex.Message)); }
     }
@@ -914,6 +1026,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void Play_Click(object sender, RoutedEventArgs e)
     {
         if (_game == null) return;
+        if (_prepareCts != null)
+        {
+            // building shaders takes nearly the whole processor: the game would stutter
+            if (Loc.Box(this, "Shaders are being prepared, and that takes nearly the whole processor.\n\nStop preparing and start the game? What is finished stays finished.", "Prepare shaders now",
+                        MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            _prepareCts?.Cancel();
+        }
         try
         {
             if (_game.SteamAppId is int id)
@@ -934,6 +1053,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void More_Click(object sender, RoutedEventArgs e)
     {
+        MenuOldSettings.Visibility = _game != null && File.Exists(IniService.IniPath(_game) + ".before-pack") ? Visibility.Visible : Visibility.Collapsed;
+        MenuExport.Visibility = _game != null && File.Exists(Path.Combine(_game.BinDir, "glidepath.log")) ? Visibility.Visible : Visibility.Collapsed;
         MoreMenu.PlacementTarget = BtnMore;
         MoreMenu.Placement = PlacementMode.Bottom;
         MoreMenu.IsOpen = true;
@@ -1098,9 +1219,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return IniService.Read(File.Exists(iniPath) ? iniPath : _ini.TemplateFor(g, SelectedSetupFile));
     }
 
+    /// <summary>What the game's tested setup says; null when it has none.</summary>
+    Dictionary<string, string>? TestedSettings(GameEntry g) => g.HasProfile ? IniService.Read(_ini.TemplateFor(g, null)) : null;
+
     void FillWhy(LogSummary log, SessionData? frames)
     {
-        var report = StutterAnalysisService.Analyze(_game!, log, CurrentIniValues(), _hw, frames);
+        var report = StutterAnalysisService.Analyze(_game!, log, CurrentIniValues(), _hw, frames, TestedSettings(_game!));
         WhyCard.Visibility = report.HasData ? Visibility.Visible : Visibility.Collapsed;
         if (!report.HasData) { ListWhy.ItemsSource = null; return; }
         TxtWhyHeadline.Text = Loc.T(report.Headline);
@@ -1155,6 +1279,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_game == null) return;
         var g = _game;
         if (!g.IsInstalled) { ShowToast("Install Glidepath in this game first.", error: true); return; }
+        if (!IsSwitchedOn(CurrentIniValues())) { ShowToast("Glidepath is off in this game. Switch it on first.", error: true); return; }
         if (_rows.Any(r => r.IsDirty) || EngineDirty)
         {
             if (Loc.Box(this, "You have unsaved changes. Tuning saves them together with its own changes.\n\nGo on?", "Tune for my PC",
@@ -1164,7 +1289,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var log = LogParserService.Parse(g.BinDir);
         SessionData? frames = null;
         try { var newestSession = SessionService.List(g).FirstOrDefault(); if (newestSession != null) frames = LoadSession(newestSession); } catch { }
-        var report = StutterAnalysisService.Analyze(g, log, ini, _hw, frames);
+        var report = StutterAnalysisService.Analyze(g, log, ini, _hw, frames, TestedSettings(g));
         // Memory of the card not read: the budget Windows gave the game in its last session says about as much
         if (_hw.VramMB == 0 && log.VramBudgetMB > 0) _hw.VramMB = (ulong)(log.VramBudgetMB * 1.04);
         var gameLines = g.HasProfile ? EngineTweaksService.ReadSection(_ini.TemplateFor(g, SelectedVariant?.File), EngineTweaksService.Section) : new List<string>();
@@ -1230,6 +1355,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DeleteOptimizeBackup(_game);
         OptimizeCard.Visibility = Visibility.Collapsed;
         LoadSettings();
+        RefreshSafeBanner();
+        RefreshOverview();
         ShowToast("The settings are back to how they were.");
     }
 
@@ -1325,7 +1452,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         OptimizeCrashBanner.Visibility = Visibility.Collapsed;
         OptimizeCard.Visibility = Visibility.Collapsed;
         LoadSettings();
+        RefreshSafeBanner();
         RefreshSession();
+        RefreshOverview();
         ShowToast("The settings from before tuning are back.");
     }
 
@@ -1479,7 +1608,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         sb.AppendLine($"Program:     {g.ExeName}");
         sb.AppendLine($"Engine:      {g.EngineText} · {g.ApiText}{(g.HasAntiCheat ? " · anti-cheat: " + g.AntiCheat : "")}");
         sb.AppendLine($"Glidepath:   {(g.IsInstalled ? "v" + g.InstalledVersion + " as " + g.ProxyDll : "not installed")}");
-        sb.AppendLine($"GPU:         {_hw.GpuName} ({_hw.VramMB / 1024.0:F0} GB), driver {_hw.DriverVersion}");
+        sb.AppendLine($"GPU:         {_hw.GpuName} ({_hw.VramMB / 1024.0:F0} GB), driver {_hw.DriverName()} ({_hw.DriverVersion})");
         sb.AppendLine($"CPU:         {_hw.CpuName}, {_hw.LogicalProcessors} threads{(_hw.IsDualCcdX3D ? $", two dies (L3 {_hw.BigL3MB} + {_hw.SmallL3MB} MB)" : "")}");
         sb.AppendLine($"RAM:         {_hw.RamMB / 1024.0:F0} GB");
         sb.AppendLine($"Windows:     {Environment.OSVersion.VersionString}");
@@ -1516,13 +1645,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         TxtCacheDetail.Text = Loc.T(g.CacheDetail);
         TxtRecipe.Text = Loc.T(g.RecipesText);
         bool tool = File.Exists(_paths.PrecompileExe);
-        BtnPrepare.IsEnabled = g.HasPipelinesFile && tool && _prepareCts == null;
+        BtnPrepare.IsEnabled = CanPrepare(g) && tool && _prepareCts == null;
         if (_prepareCts == null)
             TxtPrepare.Text = Loc.T(!tool ? "The shader preparer (glidepath-precompile.exe) isn't next to this app."
-                : !g.HasPipelinesFile ? "Play the game once with Glidepath installed first." : "");
+                : !CanPrepare(g) ? "Play the game once with Glidepath installed first." : "");
         RefreshRecipeCard();
         RefreshOverview();
     }
+
+    /// <summary>There are recorded shaders, made with the game's present version.</summary>
+    static bool CanPrepare(GameEntry g) => g.HasPipelinesFile && !g.RecordingOutdated;
 
     // ------------------------------------------------------------------ graphics driver updated
 
@@ -1531,32 +1663,40 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         string now = _hw.DriverVersion;
         if (string.IsNullOrEmpty(now) || now == "unknown") return;
         string before = _settings.Current.LastDriverVersion;
-        if (!string.Equals(before, now, StringComparison.OrdinalIgnoreCase))
-        {
-            _settings.Current.LastDriverVersion = now;
-            try { _settings.Save(); } catch { }
-        }
-        if (before.Length == 0 || string.Equals(before, now, StringComparison.OrdinalIgnoreCase)) return;
-        int n = _games.Count(g => g.HasPipelinesFile && g.NeedsRebake);
-        if (n == 0 || !File.Exists(_paths.PrecompileExe)) return;
-        TxtDriverTitle.Text = Loc.T($"Graphics driver updated ({before} → {now})");
-        TxtDriverBody.Text = n == 1
-            ? Loc.T("The update emptied the driver's shader cache. Prepare the recorded shaders again so the first session of this game doesn't stutter. It takes a few minutes and doesn't start any game.")
-            : Loc.F("The update emptied the driver's shader cache. Prepare the recorded shaders again so the first session of these {0} games doesn't stutter. It takes a few minutes and doesn't start any game.", n);
+        if (string.Equals(before, now, StringComparison.OrdinalIgnoreCase)) { DriverBanner.Visibility = Visibility.Collapsed; return; }
+        if (before.Length == 0) { DriverSeen(); return; }
+        int n = _games.Count(g => CanPrepare(g) && g.NeedsRebake);
+        if (n == 0 || !File.Exists(_paths.PrecompileExe)) { DriverSeen(); return; }
+        TxtDriverTitle.Text = Loc.T($"Graphics driver changed ({HardwareInfo.DriverName(before, _hw.GpuName)} → {_hw.DriverName()})");
+        // measured: 84,000 of Silent Hill 2's took 12 minutes, 22,000 of Resident Evil 4's one minute; a recorded shader is about 10 KB
+        long mb = _games.Where(g => CanPrepare(g) && g.NeedsRebake).Sum(g => g.PipelinesBytes) >> 20;
+        string time = mb < 300 ? Loc.T("It takes a few minutes.") : mb < 2000 ? Loc.T("It can take 10 to 30 minutes.") : Loc.T("It can take an hour or more; you can stop it any time.");
+        TxtDriverBody.Text = (n == 1
+            ? Loc.T("A new driver starts with an empty shader cache. Prepare the recorded shaders so the first session of this game doesn't stutter, or wait a minute or two in its main menu: Glidepath builds them there too.")
+            : Loc.F("A new driver starts with an empty shader cache. Prepare the recorded shaders of {0} games so their first session doesn't stutter, or wait a minute or two in each game's main menu: Glidepath builds them there too.", n))
+            + " " + time + " " + Loc.T("No game is started, but the processor is busy, so don't play meanwhile.");
         BtnDriverPrepare.Content = Loc.T(n == 1 ? "Prepare 1 game" : $"Prepare {n} games");
         DriverBanner.Visibility = Visibility.Visible;
     }
 
-    async void DriverPrepare_Click(object sender, RoutedEventArgs e)
+    /// <summary>The player has answered (or there was nothing to ask): the next start doesn't bring this driver up again.</summary>
+    void DriverSeen()
     {
         DriverBanner.Visibility = Visibility.Collapsed;
-        var list = _games.Where(g => g.HasPipelinesFile && g.NeedsRebake).ToList();
-        foreach (var g in _games.Where(x => x.HasPipelinesFile)) g.SelectedForBatch = g.NeedsRebake;
+        _settings.Current.LastDriverVersion = _hw.DriverVersion;
+        try { _settings.Save(); } catch { }
+    }
+
+    async void DriverPrepare_Click(object sender, RoutedEventArgs e)
+    {
+        DriverSeen();
+        var list = _games.Where(g => CanPrepare(g) && g.NeedsRebake).ToList();
+        foreach (var g in _games.Where(CanPrepare)) g.SelectedForBatch = g.NeedsRebake;
         NavShaders.IsChecked = true;
         if (list.Count > 0) await PrepareAsync(list, single: false);
     }
 
-    void DriverLater_Click(object sender, RoutedEventArgs e) => DriverBanner.Visibility = Visibility.Collapsed;
+    void DriverLater_Click(object sender, RoutedEventArgs e) => DriverSeen();
 
     async void Prepare_Click(object sender, RoutedEventArgs e)
     {
@@ -1565,17 +1705,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     async void PrepareSelected_Click(object sender, RoutedEventArgs e)
     {
-        var list = _games.Where(g => g.HasPipelinesFile && g.SelectedForBatch).ToList();
+        var list = _games.Where(g => CanPrepare(g) && g.SelectedForBatch).ToList();
         if (list.Count == 0) { ShowToast("Tick at least one game first.", error: true); return; }
         await PrepareAsync(list, single: false);
     }
 
     void SelectNeeded_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var g in _games.Where(x => x.HasPipelinesFile)) g.SelectedForBatch = g.NeedsRebake;
+        foreach (var g in _games.Where(CanPrepare)) g.SelectedForBatch = g.NeedsRebake;
     }
 
     void CancelPrepare_Click(object sender, RoutedEventArgs e) => _prepareCts?.Cancel();
+
+    GameEntry? _preparing;   // the game being prepared right now, for its Overview
+    string _preparingText = "";
+    double _preparingPct;
 
     async Task PrepareAsync(List<GameEntry> games, bool single)
     {
@@ -1583,37 +1727,52 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!File.Exists(_paths.PrecompileExe)) { ShowError("The shader preparer (glidepath-precompile.exe) isn't next to this app."); return; }
         _prepareCts = new CancellationTokenSource();
         BtnPrepare.IsEnabled = false; BtnPrepareSelected.IsEnabled = false;
-        BtnOvPrepare.IsEnabled = false;
-        if (single) { BtnOvPrepare.Visibility = Visibility.Collapsed; BtnOvCancel.Visibility = ProgOv.Visibility = Visibility.Visible; ProgOv.Value = 0; }
+        await RefreshHardwareAsync();   // a driver installed while the app was open
+        if (_prepareCts.IsCancellationRequested) { _prepareCts.Dispose(); _prepareCts = null; if (_game != null) RefreshShaderTab(); BtnPrepareSelected.IsEnabled = true; return; }
+        _preparing = games[0]; _preparingText = Loc.T("Starting…"); _preparingPct = 0;
+        if (_game != null) RefreshOverview();
         BtnCancelPrepare.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
         BtnCancelBatch.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
         var bar = single ? ProgPrepare : ProgBatch;
         var text = single ? TxtPrepare : TxtBatch;
         bar.Visibility = Visibility.Visible; bar.Value = 0;
+        var failed = new List<string>();
+        int prepared = 0;
         try
         {
             for (int i = 0; i < games.Count; i++)
             {
                 var g = games[i];
                 int index = i;
+                _preparing = g; _preparingText = Loc.T("Starting…"); _preparingPct = 0;
+                if (_game != null) RefreshOverview();
                 var progress = new Progress<PrecompileProgress>(p =>
                 {
                     double pct = p.Total > 0 ? 100.0 * p.Done / p.Total : 0;
                     bar.Value = single ? pct : (index + pct / 100.0) / games.Count * 100.0;
-                    if (single) { ProgOv.Value = pct; TxtOvShadersSub.Text = p.StatusLine; }
-                    text.Text = single ? p.StatusLine : $"{g.Name} ({index + 1} of {games.Count}): {p.StatusLine}";
+                    string line = Loc.T(p.StatusLine);
+                    if (_preparing == g) { _preparingPct = pct; _preparingText = line; if (_game?.Id == g.Id) ShowPreparing(); }
+                    text.Text = single ? line : Loc.F("{0} ({1} of {2}): {3}", g.Name, index + 1, games.Count, line);
                 });
-                var record = await _precompile.WarmGameAsync(g, _hw, threads: 0, progress, _prepareCts.Token);
-                if (record != null)
+                try
                 {
-                    _warm[g.Id] = record;
-                    _precompile.SaveWarmRecords(_warm);
-                    _discovery.RefreshGameStatus(g, _hw, _warm);
+                    var record = await _precompile.WarmGameAsync(g, _hw, threads: 0, progress, _prepareCts.Token);
+                    if (record != null)
+                    {
+                        _warm[g.Id] = record;
+                        _precompile.SaveWarmRecords(_warm);
+                        _discovery.RefreshGameStatus(_games.FirstOrDefault(x => x.Id == g.Id) ?? g, _hw, _warm);   // a rescan meanwhile made new entries
+                    }
+                    prepared++;
                 }
+                // one game that fails doesn't keep the others from being prepared
+                catch (Exception ex) when (ex is not OperationCanceledException) { failed.Add($"{g.Name}: {ex.Message}"); }
             }
             bar.Value = 100;
-            text.Text = games.Count == 1 ? $"Shaders prepared for {games[0].Name}." : $"Shaders prepared for {games.Count} games.";
-            ShowToast(text.Text);
+            text.Text = failed.Count > 0 ? Loc.F("Shaders prepared for {0} of {1} games.", prepared, games.Count)
+                : games.Count == 1 ? $"Shaders prepared for {games[0].Name}." : $"Shaders prepared for {games.Count} games.";
+            if (failed.Count > 0) ShowError(Loc.T("The shaders of these games couldn't all be prepared; Glidepath builds the rest when you play:") + "\n\n" + string.Join("\n", failed));
+            else ShowToast(text.Text);
         }
         catch (OperationCanceledException) { text.Text = "Cancelled."; }
         catch (Exception ex) { text.Text = ""; ShowError("Preparing shaders failed: " + ex.Message); }
@@ -1621,10 +1780,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             _prepareCts.Dispose();
             _prepareCts = null;
+            _preparing = null;
+            _precompile.CleanStage();
             bar.Visibility = Visibility.Collapsed;
             BtnCancelPrepare.Visibility = Visibility.Collapsed;
             BtnCancelBatch.Visibility = Visibility.Collapsed;
-            BtnOvCancel.Visibility = ProgOv.Visibility = Visibility.Collapsed;
             BtnPrepareSelected.IsEnabled = true;
             if (_game != null) RefreshShaderTab();
         }
@@ -1634,6 +1794,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     async void AddGame_Click(object sender, RoutedEventArgs e)
     {
+        if (GamePage.Visibility == Visibility.Visible && !ConfirmLeave()) return;   // the page is filled again afterwards
         var dlg = new OpenFileDialog
         {
             Title = "Choose the game's program (.exe)",
@@ -1845,4 +2006,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     void ShowError(string message) => Loc.Box(this, message, "Glidepath", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    /// <summary>What failed, with the reason behind it. The antivirus message says it all by itself, in several paragraphs.</summary>
+    void ShowError(string what, Exception ex) => ShowError(AntivirusService.Blocked(ex) ? ex.Message : Loc.T(what) + Loc.T(ex.Message));
 }

@@ -1580,46 +1580,9 @@ static void DriverSecond(LONGLONG now)
     s_drvSecStart = now;
 }
 
-// GLIDEPATH 0.6.9: FOCUS lines. In Wukong runs 60-62 (2026-12-07) every recurring 16-45 ms gameplay stall followed
-// the game's window losing the foreground for ~10 ms (an admin console, the taskbar's search host, explorer) and
-// taking it back: the display planes are reconfigured and the NVIDIA kernel driver's flip for that spun 17-33 ms
-// on the display scheduler thread, with the game's own paging and command submission queued behind it. One
-// GetForegroundWindow per frame; a line only when the owner changes, naming who took it.
-static void FocusFrame()
-{
-    static HWND last = (HWND)(intptr_t)-1;
-    static double lostAt = -1;
-    static int lines = 0;
-    HWND fg = GetForegroundWindow();
-    if (fg == last) return;
-    last = fg;
-    if (lines >= 400) return;                                   // a focus-stealing loop must not flood the log
-    DWORD pid = 0;
-    if (fg) GetWindowThreadProcessId(fg, &pid);
-    double now = NowMs();
-    if (pid == GetCurrentProcessId())
-    {
-        if (lostAt >= 0 && ++lines) s_log("FOCUS: at %.1f ms the game is the foreground window again, %.1f ms after losing it", now, now - lostAt);
-        lostAt = -1;
-        return;
-    }
-    char cls[128] = "", title[160] = "", exe[MAX_PATH] = "";
-    if (fg) { GetClassNameA(fg, cls, sizeof cls); GetWindowTextA(fg, title, sizeof title); }   // cached title, no cross-process message
-    if (pid)
-    {
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (h) { DWORD n = MAX_PATH; if (!QueryFullProcessImageNameA(h, 0, exe, &n)) exe[0] = 0; CloseHandle(h); }
-        else strcpy_s(exe, "(elevated process - name not readable)");
-    }
-    const char* base = strrchr(exe, '\\'); base = base ? base + 1 : exe;
-    lostAt = now; ++lines;
-    s_log("FOCUS: at %.1f ms another window took the foreground: class '%s' title '%s' pid %lu %s", now, cls, title, (unsigned long)pid, base);
-}
-
 // ---- per frame (Glidepath's present hook) ------------------------------------------------------------------------
 void GpuDiagFrame()
 {
-    FocusFrame();
     if (s_drvLog) { LARGE_INTEGER n; QueryPerformanceCounter(&n); DriverSecond(n.QuadPart); }
     if (s_rtLog && o_BuildAS)
     {

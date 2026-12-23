@@ -135,7 +135,8 @@ public class PackService
             var info = File.Exists(src) ? RecipeService.Read(src) : null;
             ulong exe = RecipeService.ExeSize(g.ExePath);
             if (info == null) warn.Add("The pack's shader recipe is missing or damaged, so it wasn't used.");
-            else if (exe != 0 && info.ExeSize != exe) warn.Add("The pack's shader recipe was made for another version of the game, so it wasn't used.");
+            // Glidepath's own setup: nothing the player can do about it, and the setup works without the recipe
+            else if (exe != 0 && info.ExeSize != exe) { if (!pack.BuiltIn) warn.Add("The pack's shader recipe was made for another version of the game, so it wasn't used."); }
             else
             {
                 File.Copy(src, Path.Combine(g.BinDir, "glidepath_recipes.bin"), true);
@@ -151,7 +152,7 @@ public class PackService
             var info = File.Exists(src) ? RecipeService.ReadRt(src) : null;
             ulong exe = RecipeService.ExeSize(g.ExePath);
             if (info == null || info.Recording) warn.Add("The pack's ray tracing recipe is missing or damaged, so it wasn't used.");
-            else if (exe != 0 && info.ExeSize != exe) warn.Add("The pack's ray tracing recipe was made for another version of the game, so it wasn't used.");
+            else if (exe != 0 && info.ExeSize != exe) { if (!pack.BuiltIn) warn.Add("The pack's ray tracing recipe was made for another version of the game, so it wasn't used."); }
             else
             {
                 File.Copy(src, Path.Combine(g.BinDir, "glidepath_rtrecipe.bin"), true);
@@ -509,7 +510,7 @@ public class PackService
         if (o.Machine)
             pack.TestedOn = new PackMachine
             {
-                Cpu = hw.CpuName.Trim(), Gpu = hw.GpuName, Driver = hw.DriverVersion,
+                Cpu = hw.CpuName.Trim(), Gpu = hw.GpuName, Driver = hw.DriverName(),
                 RamGB = hw.RamMB > 0 ? (int)Math.Round(hw.RamMB / 1024.0) : null, Resolution = o.Resolution.Trim(),
             };
         if (o.Results && pv.Result != null) pack.Results.Add(pv.Result);

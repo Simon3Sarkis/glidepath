@@ -29,21 +29,20 @@ public partial class MainWindow
         var g = _game!;
         bool sameGame = _setupGameId == g.Id;
         _setupGameId = g.Id;
-        var keep = sameGame ? CmbSetup.SelectedItem as SetupChoice : null;
+        // out of sight in the simple view: a game without Glidepath then starts from its usual setup, not from a choice made earlier
+        var keep = sameGame && (g.IsInstalled || Advanced) ? CmbSetup.SelectedItem as SetupChoice : null;
         var items = new List<SetupChoice>();
-        // one tested setup per game (its pack), then packs players shared; "Everything off" comes last
+        // one tested setup per game (its pack), then packs players shared
         var packs = Packs.PacksFor(g).ToList();
         var builtIn = packs.FirstOrDefault(p => p.BuiltIn);
         if (builtIn != null) items.Add(new(Loc.T("Tested setup (recommended)"), builtIn, null));
-        foreach (var v in _variants.Where(v => v.File != CleanupService.EverythingOffFile))
+        foreach (var v in _variants)
         {
             if (builtIn != null && v == _defaultVariant) continue;   // the same settings file
             items.Add(new(Loc.T(v.Label), null, v));
         }
         foreach (var p in packs.Where(p => !p.BuiltIn))
             items.Add(new(Loc.F("Shared pack: {0}", p.Title), p, null));
-        foreach (var v in _variants.Where(v => v.File == CleanupService.EverythingOffFile))
-            items.Add(new(Loc.T(v.Label), null, v));
         var rec = Packs.Record(g);
         _packFilling = true;
         CmbSetup.ItemsSource = items;
@@ -101,9 +100,7 @@ public partial class MainWindow
             TxtPackWarn.Visibility = Visibility.Collapsed;
             TxtSetupWhat.Visibility = Visibility.Visible;
             string file = (c.Variant ?? _defaultVariant)?.File ?? "";
-            TxtSetupWhat.Text = file == CleanupService.EverythingOffFile
-                ? Loc.T("Glidepath stays installed but does nothing: nothing is hooked or recorded, and its lines come out of the game's Engine.ini.")
-                : file == CleanupService.EssentialsFile
+            TxtSetupWhat.Text = file == CleanupService.EssentialsFile
                 ? Loc.T("Shader caching only: the shaders the game builds while you play are remembered and built at the next start. Nothing about memory or the game's Engine.ini changes. Turn on more below if the game still stutters.")
                 : g.HasProfile
                 ? Loc.F("Settings made for {0}.", g.Name)
@@ -190,10 +187,16 @@ public partial class MainWindow
         bool hadIni = File.Exists(IniService.IniPath(g));
         keepSettings &= hadIni;
         var boxes = PackExtras.Children.OfType<CheckBox>().ToList();
+        if (!Advanced)
+            // the tick boxes and what they mean are on the Settings tab, out of sight: ask about each here
+            foreach (var box in boxes.Where(b => b.IsChecked == true))
+                if ((p.BuiltIn ? p : Packs.BuiltIn(g))?.Extras.FirstOrDefault(x => x.Id == (string)box.Tag) is { } extra && !Packs.ExtraPresent(g, extra))
+                    box.IsChecked = Loc.Box(this, Loc.T("There are extra fixes for this game:") + "\n\n" + Loc.T(extra.Label) + "\n" + Loc.T(extra.Info) + "\n\n" +
+                                                  Loc.T("Add them? You can also do that later: Show advanced, Settings, Setup."), "Install Glidepath", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
         var ids = boxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
 
         var what = new List<string>();
-        if (!g.IsInstalled) what.Add($"• Glidepath ({g.ProxyDll})");
+        if (!g.IsInstalled || (!keepSettings && g.Install == InstallState.UpdateAvailable)) what.Add($"• Glidepath ({g.ProxyDll})");   // or its newest version
         if (!string.IsNullOrEmpty(p.Settings) && !keepSettings) what.Add(hadIni
             ? "• its settings (your current ones are kept as glidepath.ini.before-pack)" : "• its settings");
         if (!string.IsNullOrEmpty(p.Recipe)) what.Add("• its shader recipe");
@@ -205,7 +208,15 @@ public partial class MainWindow
             return;
         try
         {
-            if (!g.IsInstalled) _ini.InstallOrUpdate(g, SelectedSetupFile, overwriteIni: false);   // makes a glidepath.ini only when there is none
+            if (!g.IsInstalled)
+            {
+                bool locked = g.IsLocked && _ini.WouldReplace(g);   // its DLL is there and locked, only glidepath.ini is missing
+                bool lockedGone = LockedButGone(g);
+                if (locked && !ConfirmUnlock(g) || lockedGone && !ConfirmOtherVersion(g)) return;
+                _ini.InstallOrUpdate(g, SelectedSetupFile, overwriteIni: false, evenIfLocked: locked);   // makes a glidepath.ini only when there is none
+                if (lockedGone) VersionKeepService.SetLocked(g, true);
+            }
+            else if (!keepSettings && !BringUpToDate(g)) return;
             var res = Packs.Install(g, p, ids, keepSettings, newSettings: !hadIni);
             // what the player set before installing isn't sized, only what still is as the setup has it
             if (!string.IsNullOrEmpty(p.Settings) && OptimizerService.FitNewSettings(_ini, g, _hw, keepSettings ? SelectedSetupFile : null) > 0) res.Done.Add("memory limits for this graphics card");
@@ -214,7 +225,7 @@ public partial class MainWindow
             if (res.Warnings.Count > 0)
                 Loc.Box(this, $"“{p.Title}” is installed, with these notes:\n\n" + string.Join("\n\n", res.Warnings), "Install a game pack",
                                 MessageBoxButton.OK, MessageBoxImage.Information);
-            else ShowToast($"“{p.Title}” installed: " + string.Join(", ", res.Done) + ".");
+            else ShowToast(Loc.F("“{0}” installed: ", Loc.T(p.Title)) + string.Join(Loc.T(", "), res.Done.Select(Loc.T)) + Loc.T("."));
         }
         catch (UnauthorizedAccessException)
         {
@@ -224,7 +235,7 @@ public partial class MainWindow
         {
             ShowError("The game is running, so its files are in use. Close the game and try again.");
         }
-        catch (Exception ex) { ShowError("Couldn't install the pack: " + ex.Message); }
+        catch (Exception ex) { ShowError("Couldn't install the pack: ", ex); }
     }
 
     void PackUndo_Click(object sender, RoutedEventArgs e)

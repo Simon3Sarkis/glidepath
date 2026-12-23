@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Stand-in shaders (including blended VFX, volumetric fog, decals and UI), live DXIL compute build-ahead, and DX12 resource pooling eliminate cold-boot gameplay shader stutters."
+  "notes": "The engine's own effect shaders are built at the title screen and other new shaders in the background, so a new object or effect may show up a moment late the first time. Menus aren't covered: opening the menu can still stutter."
 }

@@ -53,19 +53,20 @@ static const int SAFE_MIN_SECONDS = 120;
 // name it (the code's own default - it decides whether the player has the part on).
 struct Item { const char* sec; const char* key; const char* off; const char* def; };
 // Groups are tried in this order, so a group that needs another (needs = its index) comes after it.
-struct Group { const char* name; Item items[4]; int needs; bool testable; };
+struct Group { const char* name; Item items[6]; int needs; bool testable; };
 static const Group GROUPS[] =
 {
-    { "Unreal Engine settings",                           { { "UE", "Enabled", "0", "0" } }, -1, true },
+    { "Unreal Engine settings",                           { { "UE", "Enabled", "0", "0" }, { "UE.Live", "Enabled", "0", "0" } }, -1, true },
     { "the zeroed memory pool",                           { { "Fix", "SuballocateZeroed", "0", "0" } }, -1, true },
     { "cleared GPU-written textures in the zeroed pool",  { { "Fix", "ZeroedGpuWrittenTextures", "0", "0" }, { "Fix", "FreshGpuWrittenTextures", "0", "0" } }, 1, true },
     { "screen buffers in the pool",                       { { "Fix", "SuballocateRenderTargets", "0", "0" }, { "Fix", "RenderTargetsNotZeroed", "0", "0" } }, -1, true },
-    { "not-resident memory in the pool",                  { { "Fix", "SuballocateNotResident", "0", "0" } }, -1, true },
+    { "not-resident memory in the pool",                  { { "Fix", "SuballocateNotResident", "0", "0" }, { "Fix", "SuballocateSystemBuffers", "0", "0" } }, -1, true },
     { "GPU-written textures in the pool",                 { { "Advanced", "SuballocateGpuWrittenTextures", "0", "0" } }, -1, true },
     { "freeing memory in the background",                 { { "Fix", "DeferVirtualFree", "0", "0" } }, -1, true },
     { "the adjusted video memory report",                 { { "Fix", "AdjustVramReport", "0", "1" } }, -1, true },
     { "stand-in shaders",                                 { { "Shaders", "Async", "0", "0" }, { "Shaders", "AsyncCompute", "0", "0" } }, -1, true },
-    { "building shaders ahead",                           { { "Shaders", "Ahead", "0", "0" }, { "Shaders", "AheadCompute", "0", "1" }, { "Shaders", "Scout", "0", "0" } }, -1, true },
+    { "building shaders ahead",                           { { "Shaders", "Ahead", "0", "0" }, { "Shaders", "AheadCompute", "0", "1" }, { "Shaders", "AheadLibrary", "0", "0" },
+                                                            { "Shaders", "Scout", "0", "0" } }, -1, true },
     { "keeping the game on the cache cores",              { { "Advanced", "CacheCores", "0", "0" } }, -1, true },
     { "loading Direct3D 12 early",                        { { "Advanced", "LoadD3D12Early", "0", "1" } }, -1, true },
     { "the short frame queue",                            { { "FrameRate", "LowLatency", "0", "0" } }, -1, true },
@@ -76,17 +77,18 @@ static const Group GROUPS[] =
     { "private memory for the graphics driver",           { { "Fix", "DriverHeaps", "0", "0" } }, -1, true },
     { "environment variables for the game",               { { "Environment", "Enabled", "0", "1" } }, -1, true },
     { "ray tracing builds held together",                 { { "Fix", "BatchAccelBuilds", "0", "0" } }, -1, true },
-    // test tools: always off in safe mode, never tried back
-    { "test tools",                                       { { "Diagnostics", "HitchRecorder", "0", "0" }, { "Input", "Mode", "off", "off" },
-                                                            { "Advanced", "DebugLayer", "0", "0" }, { "Advanced", "FakeVramMB", "0", "0" } }, -1, false },
+    // tried like the others since 0.8.1: until then they stayed off untried, and a crash of theirs came back without a name.
+    // (Diagnose switches the recorder and its hooks back on, whatever their own settings say)
+    { "the troubleshooting tools",                                       { { "Diagnostics", "Diagnose", "0", "0" }, { "Diagnostics", "HitchRecorder", "0", "0" }, { "Input", "Mode", "off", "off" },
+                                                            { "Advanced", "DebugLayer", "0", "0" }, { "Advanced", "FakeVramMB", "0", "0" } }, -1, true },
     // 0.7.7: the game-code fixes added since (after the old ones, so a saved Step / Kept / Blamed keeps its meaning; the
     // masks are 32-bit ints: 31 groups at most). KeepExtraDevices is left out on purpose: it is a crash fix (Stalker 2).
     { "Witcher 3 parallel proximity work",                { { "Witcher3", "ParallelProximity", "0", "0" } }, -1, true },
-    { "the faster garbage clean-up",                      { { "Fix", "GcIncrementalPurge", "0", "0" } }, -1, true },
+    { "the faster garbage clean-up",                      { { "Fix", "GcIncrementalPurge", "0", "0" }, { "Mono", "GCParams", "", "" }, { "Mono", "JitRecord", "0", "0" } }, -1, true },
     { "fast area checks",                                 { { "Fix", "AreaSweepFast", "0", "0" }, { "Fix", "SkyLightNoWait", "0", "0" }, { "Fix", "SkyRecaptureOnChange", "0", "0" },
                                                             { "Fix", "ReflectionUploadsPerFrame", "0", "0" } }, -1, true },
     { "keeping memory size answers",                      { { "Fix", "CacheAllocationInfo", "0", "0" } }, -1, true },
-    { "level streaming in time slices",                   { { "Streaming", "TimeSliceBlockingLevels", "0", "0" } }, -1, true },
+    { "level streaming in time slices",                   { { "Streaming", "TimeSliceBlockingLevels", "0", "0" }, { "Streaming", "TimeSliceBeforeMatchStart", "0", "0" } }, -1, true },
     { "ray tracing without waits",                        { { "Shaders", "RayTracingNoWait", "0", "0" }, { "Shaders", "RayTracingAhead", "0", "0" },
                                                             { "Shaders", "RayTracingBuildPriority", "0", "0" }, { "Shaders", "RayTracingKeepPipeline", "0", "0" } }, -1, true },
     { "loading game files ahead",                         { { "Preload", "Preload", "0", "0" }, { "Preload", "Learn", "0", "0" }, { "Preload", "Keep", "0", "0" } }, -1, true },

@@ -6,6 +6,7 @@ shader library ('S'): Glidepath finds each library's code in the game's own memo
     python tools/rt_recipe.py <glidepath_rtpipelines.bin> <out glidepath_rtrecipe.bin>
 """
 import struct, sys
+from recipe_records import holds_shader
 
 def main(src, dst):
     b = open(src, 'rb').read()
@@ -18,7 +19,9 @@ def main(src, dst):
         if q + 5 + ln > len(b) or kind not in n:
             break
         n[kind] += 1
-        if kind != 'S':
+        if kind == 'R' and holds_shader(b[q + 13:q + 5 + ln]):
+            n['R'] -= 1   # a whole shader handed over as a root signature: its code stays out
+        elif kind != 'S':
             out += b[q:q + 5 + ln]
         q += 5 + ln
     open(dst, 'wb').write(out)

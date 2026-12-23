@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Upload and readback buffers made while playing come from Glidepath's pools; screen buffers and not-resident memory are pooled too. The game's memory library is told to keep unused memory instead of handing it back in the middle of a frame, which caused single long frames."
+  "notes": "New textures, screen images and upload buffers get their memory from blocks made ahead, and new shaders are built in the background. The game's memory library keeps unused memory instead of giving it back in the middle of a frame, which caused single long frames."
 }

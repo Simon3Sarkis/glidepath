@@ -10,7 +10,8 @@ games and sets everything up.
 
 **[Download the latest version](https://github.com/Simon3Sarkis/glidepath/releases/latest)** ·
 [What's new](https://github.com/Simon3Sarkis/glidepath/releases) ·
-[Supported games](docs/SUPPORTED_GAMES.md) · [Install](#install) · [Guides](#guides)
+[Supported games](docs/SUPPORTED_GAMES.md) · [Install](#install) ·
+[Antivirus](#my-antivirus-says-its-a-virus) · [Guides](#guides)
 
 It works on the two kinds of stutter most games have:
 
@@ -32,8 +33,8 @@ STAR WARS Galactic Racer · Senua's Saga: Hellblade II
 ➡️ **[Test notes for each game](docs/SUPPORTED_GAMES.md)**: how it was tested, what still stutters,
 and what to know before you play.
 
-Other DirectX 12 games get a general setup. DirectX 11 games get the frame rate tools only, not the
-stutter fixes.
+Other DirectX 12 games start with shader caching, and the app has a general setup for when that isn't
+enough. DirectX 11 games get the frame rate tools only, not the stutter fixes.
 
 ## Install
 
@@ -43,19 +44,38 @@ stutter fixes.
 2. Run `GlidepathManager.exe`. You don't need to install .NET.
 3. Pick a game and click **Install Glidepath**, then start the game as usual.
 
-Each game starts with its tested setup; a game without one starts with shader caching only. Later
-versions install themselves from inside the app.
+A game from the list above uses its tested setup by itself; any other game starts with shader caching
+only. The app tells you when there is a new version, and **Update now** installs it.
 
 **To remove it**, open the game's **⋯** menu and click **Uninstall Glidepath**. Only Glidepath's own
-files are removed. **Clear everything** in the same menu also deletes the shaders it remembered.
+files are removed. The shaders it remembered and your benchmark runs stay, in case you install it again.
+To remove those too, click **Show advanced**, then **Clear everything** in the same menu, and
+**Uninstall Glidepath** after that.
 
 <details>
 <summary>Install without the Manager</summary>
 
-1. Copy `glidepath.dll` next to the game's `.exe` and rename it `winmm.dll`. For Galactic Racer and
+1. Find the folder with the game's real `.exe`. In Unreal Engine games that is
+   `<Game>\Binaries\Win64` inside the game's folder (Stellar Blade: `SB\Binaries\Win64`), not the
+   small `.exe` at the top.
+2. Copy `glidepath.dll` into that folder and rename it `winmm.dll`. For Galactic Racer and
    Stellar Blade use `version.dll`, and for WILD HEARTS `dxgi.dll`.
-2. Copy the game's settings file from `profiles/<Game>/` to the same folder and rename it
+3. Copy the game's settings file from `profiles/<Game>/` to the same folder and rename it
    `glidepath.ini`. No file for your game? Use `profiles/Essentials.ini`.
+4. Two games also have a recipe file. Copy it to the same folder and rename it:
+   - Stellar Blade: `stellar-blade.recipes.bin` becomes `glidepath_recipes.bin`
+   - Cronos: `cronos.rtrecipe.bin` becomes `glidepath_rtrecipe.bin`
+
+The setups were made on a 24 GB graphics card, and the Manager lowers their memory limits for cards
+with 16 GB or less. By hand, set `PrewarmBlocks = 2` in `glidepath.ini` on such a card: change that line
+if it is there, or add it under `[Fix]`.
+
+If another mod in that folder is called `d3d12.dll`, set `LoadD3D12Early = 0` under `[Advanced]` the same
+way. Otherwise the game may not start.
+
+To remove it by hand, write `[Glidepath]` and `Enabled = 0` as the first two lines of `glidepath.ini` and
+start the game once. That takes Glidepath's lines out of the game's `Engine.ini`. Then delete the DLL and
+everything in that folder whose name starts with `glidepath`.
 
 </details>
 
@@ -63,6 +83,26 @@ files are removed. **Clear everything** in the same menu also deletes the shader
 > Unreal Engine setups add lines to the game's `Engine.ini`; uninstalling takes them out again.
 >
 > Don't use it in games with anti-cheat or in online modes that forbid mods.
+
+## My antivirus says it's a virus
+
+Some antivirus programs, Windows Defender among them, sometimes flag Glidepath. The names they show
+(`Contebrew.A!ml`, `DLLhijack`, `MalwareX-gen`, `Ulise` and others) are automatic guesses.
+
+**Why they guess that:** Glidepath has to load under the name of a Windows file (`winmm.dll`,
+`version.dll` or `dxgi.dll`) and change what DirectX 12 does inside the game. Malware does such things
+too. And Glidepath has no digital signature, because those cost money.
+
+**What you can do:**
+
+- **Check the download.** The [release page](https://github.com/Simon3Sarkis/glidepath/releases/latest)
+  shows a SHA-256 for each file. `Get-FileHash Glidepath-<version>.zip` in PowerShell must give the
+  same one (capital or small letters don't matter).
+- **Look at the code.** All of it is here, and you can [build Glidepath yourself](docs/BUILDING.md).
+- **If you trust it**, restore the file and allow it in your antivirus. In Windows Security that is
+  under **Virus & threat protection > Protection history**.
+
+If an antivirus takes Glidepath's file out of a game, the Manager says so on that game's page.
 
 ## What it does
 
@@ -85,12 +125,14 @@ In-game keys: **F7** benchmark · **F8** mark a stutter · **F10** stats panel (
 | [Supported games](docs/SUPPORTED_GAMES.md) | Test results and notes per game |
 | [Glidepath Manager](docs/MANAGER.md) | Everything the app can do, and sharing setups |
 | [How it works](docs/HOW_IT_WORKS.md) | Each fix explained, with its setting |
+| [Settings](glidepath.default.ini) | What the settings in `glidepath.ini` do, each with its built-in value |
 | [Building](docs/BUILDING.md) | Build it from source |
 | [Release notes](https://github.com/Simon3Sarkis/glidepath/releases) | What's new and what's fixed in each version |
 | [Changes from Ishimura Patch](docs/CHANGES.md) | The technical list of what was added, by version |
 
 **Something wrong?** [Open an issue](https://github.com/Simon3Sarkis/glidepath/issues) and attach
-the zip from **Export report** in the Manager. Your Windows user name is taken out of it.
+the zip from the Manager: the game's **⋯** menu > **Export report**. Your Windows user name is taken
+out of it.
 
 ## License and credits
 
@@ -100,10 +142,11 @@ engine maker.
 
 - **[Ishimura Patch](https://github.com/lukeman3000/ishimura-patch)** by lukeman3000: the memory,
   logging and crash report code this is built on.
-- **MinHook** by Tsuda Kageyu (`third_party/minhook`, its own license).
+- **MinHook** by Tsuda Kageyu, inside the DLL, and Microsoft's **.NET**, inside the app: their license
+  texts are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 - **[B1CSharpLoader](https://github.com/czastack/B1CSharpLoader)** by chenstack (czastack): runs the
-  Black Myth: Wukong C# fixes. Included unchanged with Harmony, Mono.Cecil and SharpDX (MIT, notices
-  in `profiles/BlackMythWukong`).
+  Black Myth: Wukong C# fixes. Its programs are included unchanged, with Harmony, Mono.Cecil and
+  SharpDX (MIT, notices in `profiles/BlackMythWukong`).
 - **[WukongTweak](https://github.com/Lyall/WukongTweak)** by Lyall (MIT): the byte pattern and object
   layout used to find Unreal's console variables. Reimplemented, no code copied.
 - **Silent Hill 2 Stuttering Fix** by xNestya and other community Unreal Engine research: informed the

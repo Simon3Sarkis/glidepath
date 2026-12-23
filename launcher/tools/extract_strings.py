@@ -51,9 +51,12 @@ STOP |= {'Segoe UI', 'ddd d MMM', 'Epic Games', 'GOG Games', '(presents frames)'
 # setting sections, and the anti-cheat programs' files and names (ScanService)
 STOP |= {'ddd MMM d HH:mm:ss yyyy', 'Timeline', 'Diagnostics:', 'Streaming', 'UE.Live', 'UE.Live.Set', 'Witcher3', 'Mono',
          'EA AntiCheat', 'Ricochet', 'Anti-Cheat Expert', 'NetEase Anti-Cheat', 'HoYoverse anti-cheat', 'Denuvo Anti-Cheat', 'Riot Vanguard'}
+# log lines, registry names and setting names the code reads, never shown (0.8.1)
+STOP |= {'SHADERS: no glidepath_pipelines.bin yet', 'SHADERS:', 'SHADERS: ', "SHADERS: the game's exe changed since the pipelines were recorded", ' - starting a new one', '- starting a new one', 'Glidepath - everything off', 'UE.SystemSettings:', 'UE.Live:Enabled', 'UE.Live:DumpAfter', 'UE.Live:DumpEvery', 'Version', 'GCParams', 'JitRecord', 'HardwareInformation.qwMemorySize',
+         'DriverDesc', 'DriverVersion', '4d36e968-e325-11ce-bfc1-08002be10318'}
 STOP_RE = re.compile(r'\\[dsS(]|\[0-9|MD5 = ')  # regexes the log parsers use
 
-LOWER_OK = {'on', 'off', 'empty', 'blocks', 'shaders', 'unknown', 'none', 'driver', 'applies while playing', 'applies at next launch'}
+LOWER_OK = {'on', 'off', 'empty', 'blocks', 'shaders', 'unknown', 'none', 'driver', 'settings', 'applies while playing', 'applies at next launch'}
 
 out = []
 seen = set()
@@ -198,6 +201,19 @@ for f in sorted(glob.glob('**/*.cs', recursive=True)):
             add(full)
             # a long chain's single pieces are sometimes used alone too
         k = j + 1
+
+# what the app shows from the profiles: each game's notes and start hint, and a pack's extra fixes. All of it is text
+# for players, so it skips the filters above (a Windows path in it looked like a regex to them)
+def add_text(s):
+    if s and s not in seen:
+        seen.add(s); out.append(s)
+for g in json.load(open('../profiles/registry.json', encoding='utf-8-sig'))['games']:
+    for k in ('notes', 'start'):
+        add_text(g.get(k))
+for f in sorted(glob.glob('../profiles/*/pack.json')):
+    pk = json.load(open(f, encoding='utf-8-sig'))
+    for t in [pk.get('title'), pk.get('notes')] + [x.get(k) for x in pk.get('extras', []) for k in ('label', 'info')]:
+        add_text(t)
 
 json.dump(out, open('Assets/lang/en.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=0)
 words = sum(len(x.split()) for x in out)

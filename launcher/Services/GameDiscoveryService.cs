@@ -12,25 +12,28 @@ public class AppPaths
     public string ProfilesDir { get; }
     public string DistDir { get; }
     public string PrecompileExe { get; }
-    public string CoreDll { get; }
+    /// <summary>The DLL that is copied into games. Looked for each time: an antivirus may take it away, or give it back, while the app runs.</summary>
+    public string CoreDll => FirstExisting(Path.Combine(AppContext.BaseDirectory, "glidepath.dll"), Path.Combine(DistDir, "winmm.dll"), Path.Combine(AppContext.BaseDirectory, "winmm.dll"));
     public string AppDataDir { get; }
     public string CustomGamesPath { get; }
     public string WarmStatePath { get; }
+    public string GameMemoryPath { get; }
     public string SettingsPath { get; }
     public string CoversDir { get; }
 
-    public AppPaths()
+    /// <param name="appData">Where the app keeps its own files; the tests use a folder of their own.</param>
+    public AppPaths(string? appData = null)
     {
         RootDir = FindRootDir();
         ProfilesDir = Path.Combine(RootDir, "profiles");
         DistDir = Path.Combine(RootDir, "dist");
         PrecompileExe = FirstExisting(Path.Combine(AppContext.BaseDirectory, "glidepath-precompile.exe"), Path.Combine(DistDir, "glidepath-precompile.exe"));
-        CoreDll = FirstExisting(Path.Combine(DistDir, "winmm.dll"), Path.Combine(AppContext.BaseDirectory, "glidepath.dll"), Path.Combine(AppContext.BaseDirectory, "winmm.dll"));
 
-        AppDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlidepathManager");
+        AppDataDir = appData ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlidepathManager");
         Directory.CreateDirectory(AppDataDir);
         CustomGamesPath = Path.Combine(AppDataDir, "custom_games.json");
         WarmStatePath = Path.Combine(AppDataDir, "warm_state.json");
+        GameMemoryPath = Path.Combine(AppDataDir, "games.json");
         SettingsPath = Path.Combine(AppDataDir, "settings.json");
         CoversDir = Path.Combine(AppDataDir, "covers");
         Directory.CreateDirectory(CoversDir);
@@ -56,7 +59,9 @@ public class GameDiscoveryService
     private readonly AppPaths _paths;
     private Dictionary<string, int>? _steamInstallDirs;   // steamapps\common\<installdir> (full path) -> appid
 
-    public GameDiscoveryService(AppPaths paths) => _paths = paths;
+    private readonly GameMemory _memory;
+
+    public GameDiscoveryService(AppPaths paths) { _paths = paths; _memory = new GameMemory(paths); }
 
     public RegistryRoot LoadRegistry()
     {
@@ -182,7 +187,6 @@ public class GameDiscoveryService
         string proxyPath = Path.Combine(g.BinDir, g.ProxyDll);
         string iniPath = Path.Combine(g.BinDir, "glidepath.ini");
         string logPath = Path.Combine(g.BinDir, "glidepath.log");
-        string pipePath = Path.Combine(g.BinDir, "glidepath_pipelines.bin");
 
         var oursList = AllProxyDlls
             .Select(name => (name, path: Path.Combine(g.BinDir, name)))
@@ -190,6 +194,9 @@ public class GameDiscoveryService
             .ToList();
         bool proxyOurs = oursList.Any(x => x.name.Equals(g.ProxyDll, StringComparison.OrdinalIgnoreCase));
         g.IsInstalled = oursList.Count > 0 && File.Exists(iniPath);
+        // it was put in here or ran here, and its settings are still there (uninstalling takes them away), but the DLL is gone or can't be read
+        g.DllRemoved = oursList.Count == 0 && File.Exists(iniPath) && (File.Exists(logPath) || _memory.WasInstalled(g.BinDir)) &&
+                       (!File.Exists(proxyPath) || AntivirusService.IsBlocked(proxyPath));
         g.HasRecipesInstalled = File.Exists(Path.Combine(g.BinDir, "glidepath_recipes.bin"));
 
         string version = "";
@@ -210,36 +217,18 @@ public class GameDiscoveryService
             if (version.Length == 0) version = DetectDllVersion(dll);
         }
         g.InstalledVersion = version;
-        g.IsLocked = g.IsInstalled && VersionKeepService.IsLocked(g);
+        g.IsLocked = oursList.Count > 0 && VersionKeepService.IsLocked(g);   // also without its glidepath.ini: the DLL is what's locked
         g.PreviousVersion = g.IsInstalled ? VersionKeepService.Previous(g)?.Version : null;
 
-        if (File.Exists(pipePath))
-        {
-            var fi = new FileInfo(pipePath);
-            g.HasPipelinesFile = fi.Length >= 16;
-            g.PipelinesBytes = fi.Length;
-        }
-        else { g.HasPipelinesFile = false; g.PipelinesBytes = 0; }
-
         warmRecords.TryGetValue(g.Id, out var warm);
-        g.LastWarm = warm;
-        if (!g.HasPipelinesFile) { g.CacheDetail = "Play the game once with Glidepath installed to record its shaders."; g.NeedsRebake = false; }
-        else if (warm == null) { g.CacheDetail = "Recorded shaders haven't been prepared for your graphics driver yet."; g.NeedsRebake = true; }
-        else if (hw.DriverVersion != "unknown" && !string.Equals(warm.DriverVersion, hw.DriverVersion, StringComparison.OrdinalIgnoreCase))
-        { g.CacheDetail = $"Your graphics driver changed ({warm.DriverVersion} → {hw.DriverVersion}). Prepare the shaders again."; g.NeedsRebake = true; }
-        else if (warm.GpuName.Length > 0 && !hw.GpuName.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) && hw.GpuName.Length > 0 &&
-                 !string.Equals(warm.GpuName, hw.GpuName, StringComparison.OrdinalIgnoreCase))
-        { g.CacheDetail = $"Your graphics card changed ({warm.GpuName} → {hw.GpuName}). Prepare the shaders again."; g.NeedsRebake = true; }
-        else if (Math.Abs(warm.PipelinesFileSize - g.PipelinesBytes) > 4096)
-        { g.CacheDetail = "New shaders were recorded since they were last prepared."; g.NeedsRebake = true; }
-        else { g.CacheDetail = $"Prepared for driver {warm.DriverVersion} on {warm.WarmedAtUtc.ToLocalTime():d MMM yyyy}."; g.NeedsRebake = false; }
+        ShaderStateService.Refresh(g, hw, warm, _memory);
 
         g.Conflicts.Clear();
         if (oursList.Count > 1)
             g.Conflicts.Add($"Glidepath is installed more than once ({string.Join(", ", oursList.Select(x => x.name))}). Click Update or remove the extra one.");
-        else if (File.Exists(proxyPath) && !proxyOurs)
+        else if (File.Exists(proxyPath) && !proxyOurs && !AntivirusService.IsBlocked(proxyPath))
             g.Conflicts.Add($"Another mod already uses {g.ProxyDll} in this folder, so Glidepath can't be installed under that name.");
-        if (File.Exists(Path.Combine(g.BinDir, "d3d12.dll")))
+        if (g.IsInstalled && File.Exists(Path.Combine(g.BinDir, "d3d12.dll")) && SetupService.Value(IniService.Read(iniPath), "Advanced:LoadD3D12Early") != "0")
             g.Conflicts.Add("Another DirectX 12 mod (d3d12.dll, such as OptiScaler) is in this folder. Keep 'Load DirectX 12 early' off.");
         string dxgiPath = Path.Combine(g.BinDir, "dxgi.dll");
         if (File.Exists(dxgiPath) && !IniService.IsGlidepathDll(dxgiPath))

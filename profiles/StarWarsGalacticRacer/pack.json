@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Installs as version.dll."
+  "notes": "Installs as version.dll. New areas load over more frames and get their graphics memory from blocks made ahead, and the shaders the game builds are remembered for the next start."
 }

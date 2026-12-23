@@ -2,6 +2,5 @@
  "53440e448e": "La prueba de {0} no cuenta: el juego seguía en marcha con los ajustes anteriores. Cierra el juego, vuelve a iniciarlo y repite la prueba.",
  "2775686058": "El nombre de la carpeta del juego tiene letras que las funciones de archivos antiguas de Windows no pueden leer, y la DLL de Glidepath usa esas funciones. Puede que no encuentre allí sus ajustes. Mueve el juego a una carpeta con letras simples si Glidepath no hace nada.",
  "67862b84a1": "Permitido: 0, o {0}–{1}",
- "aa33cf3ac7": "Tu tarjeta gráfica ha cambiado ({0} → {1}). Prepara los shaders de nuevo.",
  "2b55040fc5": "La descarga llegó dañada (no es el archivo que indica GitHub), así que no se cambió nada. Inténtalo de nuevo."
 }

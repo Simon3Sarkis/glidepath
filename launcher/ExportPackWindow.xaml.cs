@@ -36,7 +36,7 @@ public partial class ExportPackWindow : Window
         ChkResults.IsEnabled = r != null;
         ChkResults.IsChecked = r != null;
 
-        ChkMachine.Content = Loc.T($"Your PC: {hw.CpuName.Trim()}, {hw.GpuName}, driver {hw.DriverVersion}, {hw.RamMB / 1024.0:F0} GB");
+        ChkMachine.Content = Loc.T($"Your PC: {hw.CpuName.Trim()}, {hw.GpuName}, driver {hw.DriverName()}, {hw.RamMB / 1024.0:F0} GB");
     }
 
     void Save_Click(object sender, RoutedEventArgs e)

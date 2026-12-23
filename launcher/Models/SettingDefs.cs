@@ -62,7 +62,7 @@ public static class SettingCatalog
     {
         new("", "Off"), new("F1", "F1"), new("F2", "F2"), new("F3", "F3"), new("F4", "F4"), new("F5", "F5"),
         new("F6", "F6"), new("F7", "F7"), new("F8", "F8"), new("F9", "F9"), new("F10", "F10"), new("F11", "F11"),
-        new("F12", "F12"), new("Pause", "Pause"), new("ScrollLock", "Scroll Lock"), new("Insert", "Insert"),
+        new("F12", "F12"), new("ScrollLock", "Scroll Lock"), new("Insert", "Insert"),
         new("Home", "Home"), new("End", "End"),
     };
 
@@ -157,7 +157,7 @@ public static class SettingCatalog
             Hint: "More are added by themselves when needed."),
         new(GMemory, "Fix", "MaxPoolMB", "Most video memory to reserve",
             "The most graphics memory the pool may hold. 0 = automatic: 30% of what Windows gives the game (40% from " +
-            "12 GB, 50% from 18 GB; at least 512 MB on cards under 6 GB), and it never grows once the card is 90% full.\n\nOnly set a number if the game runs out of video memory.",
+            "12 GB, 50% from 18 GB; at least 512 MB on cards under 6 GB), and it never grows once the card is 80% full.\n\nOnly set a number if the game runs out of video memory.",
             SettingKind.Number, "0", Advanced: true, Min: 0, Max: 16384, MinOn: 256, Unit: "MB (0 = automatic)",
             Hint: "0 picks a safe amount for your card. Only change it if the game runs out of video memory."),
         new(GMemory, "Fix", "MaxResourceKB", "Largest piece handed out",
@@ -229,7 +229,7 @@ public static class SettingCatalog
             SettingKind.Number, "0", Advanced: true, Min: 0, Max: 64, Unit: "threads (0 = automatic)",
             Hint: "0 picks a good number for your CPU."),
         new(GShaders, "Shaders", "AheadThreads", "CPU threads for building ahead",
-            "How many CPU threads build shaders ahead of the game. 0 = automatic (all but two, or a third of the CPU when it has under 12 threads).",
+            "How many CPU threads build shaders ahead of the game. 0 = automatic (at most 16, fewer on a CPU with under 12 threads).",
             SettingKind.Number, "0", Advanced: true, Min: 0, Max: 64, Unit: "threads (0 = automatic)",
             Hint: "0 picks a good number for your CPU."),
         new(GShaders, "Shaders", "AheadScanThreads", "CPU threads for finding shaders",
@@ -238,7 +238,7 @@ public static class SettingCatalog
             SettingKind.Number, "0", Advanced: true, Min: 0, Max: 32, Unit: "threads (0 = automatic)",
             Hint: "0 picks a good number for your CPU."),
         new(GShaders, "Shaders", "AsyncThreads", "CPU threads for stand-in builds",
-            "How many CPU threads build the real shaders behind stand-ins. 0 = automatic (all but two, or a third of the CPU when it has under 12 threads).",
+            "How many CPU threads build the real shaders behind stand-ins. 0 = automatic (at most 12, fewer on a CPU with under 12 threads).",
             SettingKind.Number, "0", Advanced: true, Min: 0, Max: 64, Unit: "threads (0 = automatic)",
             Hint: "0 picks a good number for your CPU."),
         new(GShaders, "Shaders", "AsyncMaxQueue", "Most stand-ins at once",
@@ -379,7 +379,7 @@ public static class SettingCatalog
             Options: new[] { new SettingOption("0", "Off"), new SettingOption("1", "Errors only"), new SettingOption("2", "Normal"), new SettingOption("3", "Everything") },
             Hint: "Normal is right for bug reports. The Sessions tab reads this log."),
         new(GTrouble, "Advanced", "FrameTimes", "Record frame times",
-            "Saves every frame's time to the glidepath_sessions folder next to the game (about 1 MB per hour), plus a " +
+            "Saves every frame's time to the glidepath_sessions folder next to the game (2-3 MB an hour at 100 fps), plus a " +
             "copy of the settings each session started with. The Sessions tab draws its graph, 1% lows and " +
             "comparisons from these. The last 20 sessions are kept.",
             SettingKind.Toggle, "1",

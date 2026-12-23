@@ -17,5 +17,5 @@
     "ramGB": 96
   },
   "results": [],
-  "notes": "Graphics memory pooling, Unreal streaming settings and remembered shaders."
+  "notes": "New areas load over more frames and get their graphics memory from blocks made ahead. The shaders the game builds are remembered for the next start."
 }

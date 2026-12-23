@@ -68,7 +68,6 @@
  "80f7a21d68": "已安装 Glidepath 的游戏。",
  "435859bfef": "你隐藏的游戏。右键单击可重新显示。",
  "915a444cc1": "如何找到游戏",
- "d81cf22e67": "Glidepath 会读取 Steam、Epic、GOG、Ubisoft Connect、EA 应用、Battle.net、Rockstar 和 Xbox 的游戏列表，并查看常见的游戏文件夹（X:\\Games、Epic Games、GOG Games）以及你在应用设置中添加的文件夹。\n\n它会读取每个游戏的程序，判断引擎（Unreal Engine 4 或 5、Unity、RE Engine…）以及是否使用 DirectX 12。这里只显示 DirectX 12 游戏。\n\n有现成 Glidepath 配置的游戏会使用它；其他游戏会获得适合其引擎的通用配置。\n\n缺少游戏？用顶部栏的 + 选择它的 .exe。右键单击游戏可将其隐藏。",
  "cf9b77061f": "打开",
  "d5b090b7b1": "打开游戏文件夹",
  "73fca64ece": "选择封面图片…",

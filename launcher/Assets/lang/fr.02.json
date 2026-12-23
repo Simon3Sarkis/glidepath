@@ -16,7 +16,6 @@
  "f4e6d93b1e": "16,7 ms = 60 fps, 8,3 ms = 120 fps.",
  "dd9b9624e1": "Chaque image de la session. Pointez le graphique pour lire les valeurs.",
  "dd520f92e7": "Comparer (test A/B)",
- "5d9d7f1d55": "Montre si une modification a aidé. Jouez deux fois le même passage du jeu en changeant un réglage entre les deux (par exemple le préréglage de chargement), puis choisissez les deux sessions ici.\n\nVert signifie que la session B était plus fluide, rouge qu'elle était pire ; les petites différences (quelques pour cent) comptent comme identiques, car deux parties ne sont jamais pareilles. Les réglages qui diffèrent entre les deux sessions sont listés en dessous.\n\nTest rapide dans une seule session : appuyez sur la touche marche/arrêt en jeu (F9 par défaut) pour désactiver un moment le correctif de déplacement, puis le réactiver. Les parties avec et sans correctif sont alors aussi comparées.",
  "f8ce4b3a81": "Jouez au moins 2-3 minutes par session pour une comparaison équitable.",
  "40faee99a0": "Comparez deux sessions pour voir si une modification a aidé.",
  "be56263695": "Jouez deux fois le même passage du jeu avec un réglage changé, puis comparez. Les 20 dernières sessions sont conservées.",

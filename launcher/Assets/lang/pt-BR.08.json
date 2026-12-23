@@ -32,7 +32,6 @@
 "ec18b95352": "{0} shaders carregados ({1} MB). Preparando para {2}...",
 "caa792f46f": "Preparando {0} de {1} shaders · {2} por segundo",
 "6af401e476": "Pronto: {0} shaders preparados em {1} s ({2} pulados)",
-"6bb4c10137": "O pré-compilador saiu com o código {0}",
 "11d391ebd4": "Não é uma gravação de shaders do Glidepath.",
 "a8d45cc56a": "{0} pipelines e {1} assinaturas raiz; {2} shaders ({3} MB de código) deixados de fora",
 "528b62f5e5": "; shaders de efeitos que ninguém gravou também podem ser compilados",

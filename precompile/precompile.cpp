@@ -7,7 +7,7 @@
 //
 //  Because NVIDIA indexes DXCache per executable filename, pass
 //    --stage-exe <GameExeName.exe>
-//  and this tool copies itself to %TEMP%\GlidepathWarm\<GameExeName.exe>,
+//  and this tool copies itself to %LOCALAPPDATA%\GlidepathManager\warm\<GameExeName.exe>,
 //  runs the compilation under that exact filename, and cleans up on exit.
 //
 //  Usage:
@@ -40,10 +40,12 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "shell32.lib")
 
+#ifdef GP_DEV   // GLIDEPATH 0.8.1: reading a game's own shader files (--library, --rule-check) is research so far: only in "build_precompile.bat dev"
 namespace shaderlib {
 int RunLibrary(const std::wstring& exe, ID3D12Device2* dev, int threads, int limit, const std::wstring& donePath, const std::string& driver);
 int RuleCheck(const std::wstring& path);
 }
+#endif
 
 static const char FILE_MAGIC[8] = { 'G', 'P', 'P', 'S', 'O', '0', '0', '1' };
 
@@ -403,9 +405,18 @@ static int StageAndRun(const std::string& exeName, const std::wstring& passArgs)
 
     char selfPath[MAX_PATH] = {};
     GetModuleFileNameA(NULL, selfPath, MAX_PATH);
-    char tempDir[MAX_PATH] = {};
-    GetTempPathA(MAX_PATH, tempDir);
-    std::string stageDir = std::string(tempDir) + "GlidepathWarm";
+    // The driver files its cache under the program's name, so this runs as a copy named like the game - in the app's own
+    // folder (until 0.8.0 in %TEMP%, where a program copying itself looks like malware).
+    char base[MAX_PATH] = {};
+    std::string stageDir;
+    DWORD la = GetEnvironmentVariableA("LOCALAPPDATA", base, MAX_PATH);
+    if (la && la < MAX_PATH - 64)
+    {
+        stageDir = std::string(base) + "\\GlidepathManager";
+        CreateDirectoryA(stageDir.c_str(), NULL);
+        stageDir += "\\warm";
+    }
+    else { GetTempPathA(MAX_PATH, base); stageDir = std::string(base) + "GlidepathWarm"; }
     CreateDirectoryA(stageDir.c_str(), NULL);
     std::string stagedExe = stageDir + "\\" + exeName;
 
@@ -443,6 +454,7 @@ static int StageAndRun(const std::string& exeName, const std::wstring& passArgs)
 
 int main(int argc, char** argv)
 {
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);   // the driver's own compile threads too: the player may be using the PC meanwhile
     std::string pipelinesPath, stageExe;
     int threads = 0, limit = 0;
     bool gpuInfoOnly = false, infoOnly = false;
@@ -460,7 +472,11 @@ int main(int argc, char** argv)
         }
         if (wv) LocalFree(wv);
     }
+#ifdef GP_DEV
     if (!ruleCheck.empty()) return shaderlib::RuleCheck(ruleCheck);
+#else
+    if (!ruleCheck.empty() || !libraryExe.empty()) { fprintf(stderr, "ERROR --library and --rule-check need the development build (build_precompile.bat dev)\n"); return 2; }
+#endif
     bool cacheProbe = false;
     for (int i = 1; i < argc; ++i) if (!strcmp(argv[i], "--cache-probe")) cacheProbe = true;
 
@@ -507,6 +523,7 @@ int main(int argc, char** argv)
     fflush(stdout);
 
     if (gpuInfoOnly) { adapter->Release(); return 0; }
+#ifdef GP_DEV
     if (!libraryExe.empty())
     {
         if (getenv("GP_D3D_DEBUG")) { ID3D12Debug* dbg = NULL; if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) { dbg->EnableDebugLayer(); dbg->Release(); printf("NOTE debug layer on\n"); } }
@@ -514,12 +531,11 @@ int main(int argc, char** argv)
         HRESULT lhr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&ldev));
         adapter->Release();
         if (FAILED(lhr) || !ldev) { fprintf(stderr, "ERROR D3D12CreateDevice failed (0x%08lX)\n", (unsigned long)lhr); return 14; }
-        // below-normal priority: the player may be using the PC meanwhile
-        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
         int rc = shaderlib::RunLibrary(libraryExe, ldev, threads, limit, donePath, gpuName + " " + drvVer);
         ldev->Release();
         return rc;
     }
+#endif
     if (pipelinesPath.empty()) { fprintf(stderr, "ERROR --pipelines required\n"); adapter->Release(); return 1; }
 
     FILE* f = NULL;

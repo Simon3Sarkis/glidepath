@@ -1288,7 +1288,9 @@ HRESULT RtCreate(ID3D12Device* d, const D3D12_STATE_OBJECT_DESC* desc, ID3D12Sta
     WakeAllConditionVariable(&s_cv);
     if (queue) { InterlockedIncrement(&s_repQueued); WakeConditionVariable(&s_jobCv); }
     InterlockedIncrement(o ? &s_made : &s_failed);
-    if (firstFull) RLOG("RT SHADERS: %ld state objects of the game's kept (%ld of them grown from another) - new ones aren't kept or recorded any more", s_kept, s_grown);
+    if (firstFull) RLOG("RT SHADERS: %ld state objects of the game's kept, %ld of them grown from another - %s", s_kept, s_grown,
+                        s_kept < MAX_KEPT ? "more grown ones aren't kept or recorded; collections and first pipelines still are"
+                                          : "no more of them are kept or recorded");
     if (o && !keep) o->Release();   // our reference only; the game has its own
     if (fresh) RecordNew(kh, key, parts);
     return hr;

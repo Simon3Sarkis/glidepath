@@ -33,6 +33,14 @@ public class PrecompileService
         File.WriteAllText(_paths.WarmStatePath, JsonSerializer.Serialize(records, opts));
     }
 
+    /// <summary>The preparer runs as a copy named like the game; one that was stopped can't delete that copy itself.</summary>
+    public void CleanStage()
+    {
+        foreach (string dir in new[] { Path.Combine(_paths.AppDataDir, "warm"), Path.Combine(Path.GetTempPath(), "GlidepathWarm") })
+            try { if (Directory.Exists(dir)) foreach (string f in Directory.GetFiles(dir, "*.exe")) File.Delete(f); }
+            catch { }   // still running
+    }
+
     public async Task<WarmRecord?> WarmGameAsync(
         GameEntry game,
         HardwareInfo hw,
@@ -64,15 +72,17 @@ public class PrecompileService
             try { if (!proc.HasExited) proc.Kill(true); } catch { }
         });
 
-        int finalBuilt = 0, finalFailed = 0, finalTotal = 0;
+        int finalBuilt = 0, finalFailed = 0, finalTotal = 0; bool finished = false;
         long finalMs = 0;
+        string driver = hw.DriverVersion, card = hw.GpuName;
 
         string? line;
         while ((line = await proc.StandardOutput.ReadLineAsync(ct)) != null)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 5 && parts[0] == "LOADED")
+            if (HardwareService.ParseGpuLine(line) is { } gpu) { card = gpu.Name; driver = gpu.Driver; }   // the driver that is really there now
+            else if (parts.Length >= 5 && parts[0] == "LOADED")
             {
                 int.TryParse(parts[1], out finalTotal);
                 progress.Report(new PrecompileProgress(0, finalTotal, 0, 0, 0,
@@ -91,6 +101,7 @@ public class PrecompileService
             }
             else if (parts.Length >= 5 && parts[0] == "DONE")
             {
+                finished = true;
                 int.TryParse(parts[1], out finalBuilt);
                 int.TryParse(parts[2], out finalFailed);
                 int.TryParse(parts[3], out finalTotal);
@@ -101,16 +112,19 @@ public class PrecompileService
         }
 
         await proc.WaitForExitAsync(ct);
-        if (proc.ExitCode != 0 && finalBuilt == 0)
+        // it goes by what was built: a driver that crashes while the program closes doesn't undo a finished run
+        if (!finished || finalBuilt + finalFailed < finalTotal)
         {
-            string err = await proc.StandardError.ReadToEndAsync();
-            throw new Exception(string.IsNullOrWhiteSpace(err) ? $"Pre-compiler exited with code {proc.ExitCode}" : err.Trim());
+            string err = (await proc.StandardError.ReadToEndAsync()).Trim();
+            // stopped halfway (the graphics driver was reset, or memory ran out): what was built stays in the driver's cache, but it isn't ready
+            if (finalBuilt > 0) throw new Exception(Loc.F("it stopped after {0} of {1} shaders", $"{finalBuilt:N0}", $"{finalTotal:N0}"));
+            throw new Exception(err.Length == 0 ? Loc.F("the shader preparer ended with code {0}", proc.ExitCode) : err);
         }
 
         return new WarmRecord
         {
-            DriverVersion = hw.DriverVersion,
-            GpuName = hw.GpuName,
+            DriverVersion = driver,
+            GpuName = card,
             PipelinesBuilt = finalBuilt,
             PipelinesTotal = finalTotal,
             PipelinesFileSize = new FileInfo(pipePath).Length,

@@ -254,7 +254,8 @@ static const unsigned ECVF_RenderThreadSafe = 0x20;
 // back 0 and were logged as "changed back by the game" while the game thread had the new values all along.)
 
 static UINT_PTR s_liveSingleton;            // address of IConsoleManager::Singleton (a pointer)
-static int      s_liveAfter = 60, s_liveEvery = 0;
+static int      s_liveAfter = 0, s_liveEvery = 0;
+static bool     s_liveWrite = false;   // a list is wanted (DumpAfter / DumpEvery above 0)
 static char     s_liveOut[MAX_PATH];
 struct LiveSet { char name[160]; char value[96]; wchar_t wname[160]; wchar_t wvalue[96]; int state; int sets; };   // 0 waiting, 1 set
 static LiveSet  s_liveSet[32]; static int s_nLiveSet;
@@ -573,8 +574,8 @@ static DWORD WINAPI LiveThread(LPVOID)
             bool pending = false;
             for (int i = 0; i < s_nLiveSet; ++i) pending |= s_liveSet[i].state == 0;
             DWORD el = (GetTickCount() - start) / 1000;
-            bool dumpDue = first ? el >= (DWORD)s_liveAfter : (s_liveEvery > 0 && el >= (DWORD)s_liveAfter);
-            if (dumpDue && !pending) break;
+            bool dumpDue = !s_liveWrite ? el >= 300 : first ? el >= (DWORD)s_liveAfter : (s_liveEvery > 0 && el >= (DWORD)s_liveAfter);
+            if ((dumpDue || !s_liveWrite) && !pending) break;
             if (pending || dumpDue)
             {
                 n = SafeEntries(ents, 60000);
@@ -620,6 +621,8 @@ static DWORD WINAPI LiveThread(LPVOID)
             if (dumpDue) break;
             Sleep(2000);
         }
+
+        if (!s_liveWrite) return 0;   // no list wanted (DumpAfter = 0): done once ours are set
 
         // a pass: every variable, sorted, to the file; changes since the last pass to the log
         n = SafeEntries(ents, 60000);
@@ -675,8 +678,9 @@ static DWORD WINAPI LiveThread(LPVOID)
 static void LiveInit(const char* ini)
 {
     if (!GetPrivateProfileIntA("UE.Live", "Enabled", 0, ini)) return;
-    s_liveAfter = GetPrivateProfileIntA("UE.Live", "DumpAfter", 60, ini);
+    s_liveAfter = GetPrivateProfileIntA("UE.Live", "DumpAfter", 0, ini);   // GLIDEPATH 0.8.1: 0 = no list (until 0.8.0 it was still written, 5 s in)
     s_liveEvery = GetPrivateProfileIntA("UE.Live", "DumpEvery", 0, ini);
+    s_liveWrite = s_liveAfter > 0 || s_liveEvery > 0;
     if (s_liveAfter < 5) s_liveAfter = 5;
     if (s_liveEvery > 0 && s_liveEvery < 10) s_liveEvery = 10;
     strncpy_s(s_liveOut, ini, _TRUNCATE);
@@ -704,8 +708,10 @@ static void LiveInit(const char* ini)
         e.state = 0; e.sets = 0;
         ++s_nLiveSet;
     }
-    CLOG("UE LIVE: on - list written %d s in%s, %d variable(s) to set", s_liveAfter,
-         s_liveEvery > 0 ? " and again every DumpEvery seconds" : "", s_nLiveSet);
+    if (!s_nLiveSet && !s_liveWrite) { CLOG("UE LIVE: nothing to set and no list wanted - off"); return; }
+    if (s_liveWrite) CLOG("UE LIVE: on - list written %d s in%s, %d variable(s) to set", s_liveAfter,
+                          s_liveEvery > 0 ? " and again every DumpEvery seconds" : "", s_nLiveSet);
+    else CLOG("UE LIVE: on - %d variable(s) to set", s_nLiveSet);
     s_gtDone = CreateEventA(NULL, FALSE, FALSE, NULL);
     HANDLE t = CreateThread(NULL, 0, LiveThread, NULL, 0, NULL);
     if (t) CloseHandle(t);

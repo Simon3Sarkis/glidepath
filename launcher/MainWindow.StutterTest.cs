@@ -30,6 +30,7 @@ public partial class MainWindow
         var g = _game;
         if (g == null) return;
         if (!g.IsInstalled) { ShowToast("Install Glidepath in this game first.", error: true); return; }
+        if (!IsSwitchedOn(CurrentIniValues())) { ShowToast("Glidepath is off in this game. Switch it on first.", error: true); return; }   // it would record nothing
         if (StutterTestService.IsRunning(g)) { ShowToast("Close the game first, then start the test.", error: true); return; }
         if (!ConfirmLeave()) return;
 
