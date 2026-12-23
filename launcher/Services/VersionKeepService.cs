@@ -82,7 +82,10 @@ public static class VersionKeepService
     public static void PutDll(string from, string to)
     {
         string trial = Path.Combine(Path.GetDirectoryName(to)!, "glidepath_update.tmp");
-        byte[]? old = File.Exists(to) ? File.ReadAllBytes(to) : null;
+        byte[]? old = null;
+        if (File.Exists(to))
+            try { AntivirusService.Touch(to); old = File.ReadAllBytes(to); }
+            catch (Exception ex) when (AntivirusService.Blocked(ex)) { }   // the old one is blocked: nothing to keep, writing over it works
         try
         {
             if (old != null)

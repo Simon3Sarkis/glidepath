@@ -104,7 +104,10 @@ foreach (var card in cards)
 }
 
 // ---- installing: the real install into an empty folder, then the memory limits, like the Manager does
-var paths = new AppPaths(Path.Combine(tmp, "appdata")); var files = new IniService(paths);   // never the player's own app data
+// never the player's own app data, and never the real DLL (AppPaths says why)
+string core = Path.Combine(tmp, "core.dll"); Directory.CreateDirectory(tmp);
+File.WriteAllText(core, string.Concat(Enumerable.Repeat("This is a text file that stands in for Glidepath v0.8.1 in the tests.\n", 60)));
+var paths = new AppPaths(Path.Combine(tmp, "appdata"), core); var files = new IniService(paths);
 Check(Path.GetFullPath(paths.ProfilesDir).Equals(Path.Combine(repo, "profiles"), StringComparison.OrdinalIgnoreCase), "profiles folder is " + paths.ProfilesDir);
 string inst = Path.Combine(tmp, "install", "Binaries", "Win64");
 string[] engineKeys = { "UE.SystemSettings" };
@@ -341,7 +344,7 @@ if (Part("state"))
         string game = Path.Combine(tmp, "av"); Directory.CreateDirectory(game);
         var a = new GameEntry { Id = "av", Name = "av", Engine = "DX12", ExeName = "T.exe", BinDir = game, ProxyDll = "winmm.dll", Spec = new ProfileSpec() };
         string dll = Path.Combine(game, "winmm.dll");
-        byte[] fresh = File.ReadAllBytes(paths.CoreDll), old = fresh.ToArray(); old[^1] ^= 0xFF;   // another Glidepath: the same marks, another file
+        byte[] fresh = File.ReadAllBytes(paths.CoreDll), old = System.Text.Encoding.ASCII.GetBytes("Another text file, for Glidepath v0.8.0.\n");
         IOException Virus() => new("virus", unchecked((int)0x800700E1));
         string? Install()
         {
@@ -375,6 +378,32 @@ if (Part("state"))
         CleanupService.ClearEverything(a, new PackService(paths), paths.ProfilesDir);
         Case(Directory.GetFileSystemEntries(game).Length == 0, "'Nothing of Glidepath is left' isn't true: " + string.Join(", ", Directory.GetFileSystemEntries(game).Select(Path.GetFileName)));
         discovery.RefreshGameStatus(a, hw, none); Case(!a.DllRemoved, "cleared, but still 'file removed'");
+
+        // the version that is there is blocked (Windows Defender does that to 0.8.0's since 2026-12-23): nobody can read or copy it
+        {
+            string blocked = Path.Combine(tmp, "av3"); Directory.CreateDirectory(blocked);
+            var b = new GameEntry { Id = "av3", Name = "av3", Engine = "DX12", ExeName = "T.exe", BinDir = blocked, ProxyDll = "winmm.dll", Spec = new ProfileSpec(), LatestVersion = "9.9.9" };
+            string there = Path.Combine(blocked, "winmm.dll"), lockFile = Path.Combine(blocked, VersionKeepService.LockFile);
+            void Block() => AntivirusService.Pretend = p => { if (File.Exists(p) && File.ReadAllBytes(p).AsSpan().SequenceEqual(old)) throw Virus(); };
+            string? Update()
+            {
+                Block();
+                try { files.InstallOrUpdate(b, null, overwriteIni: false, evenIfLocked: true); return null; } catch (Exception ex) { return ex.Message; } finally { AntivirusService.Pretend = null; }
+            }
+            File.WriteAllBytes(there, old); File.WriteAllText(IniService.IniPath(b), "[Fix]\nSuballocate = 1\n");
+            Case(Update()?.Contains("belongs to another mod") == true && File.ReadAllBytes(there).AsSpan().SequenceEqual(old), "a blocked file nobody can tell is Glidepath's was replaced");
+            File.WriteAllText(Path.Combine(blocked, "glidepath.log"), "--- Glidepath v0.8.0 ---\n"); File.WriteAllText(lockFile, "Version = 0.8.0\r\nMD5 = 00\r\n");
+            Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null;
+            Case(b.DllRemoved && b.CanUpdate && b.IsLocked && !b.WantsUpdate, "locked and blocked: listed in 'Update games', but not ticked");
+            File.Delete(lockFile); Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null;
+            Case(b.DllRemoved && b.WantsUpdate && b.Conflicts.Count == 0, "blocked: 'Update games' offers it, and no other mod is blamed: " + string.Join(" ", b.Conflicts));
+            File.WriteAllText(lockFile, "Version = 0.8.0\r\nMD5 = 00\r\n");
+            string? why = Update();
+            Case(why == null && File.ReadAllBytes(there).AsSpan().SequenceEqual(fresh), "the new version doesn't replace a blocked one: " + why);
+            Case(File.ReadAllText(IniService.IniPath(b)) == "[Fix]\nSuballocate = 1\n" && !File.ReadAllText(lockFile).Contains("MD5 = 00") && !Directory.Exists(Path.Combine(blocked, "glidepath_previous")), "settings kept, locked to the new version, nothing half saved");
+            discovery.RefreshGameStatus(b, hw, none); Case(b.IsInstalled && !b.DllRemoved && b.IsLocked, "installed again");
+        }
+
         File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");   // settings chosen before installing
         string other = Path.Combine(tmp, "av2"); Directory.CreateDirectory(other); a.BinDir = other; File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");
         discovery.RefreshGameStatus(a, hw, none); Case(!a.DllRemoved, "settings chosen before the first install look like a removed file");

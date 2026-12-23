@@ -58,7 +58,7 @@ To remove those too, click **Show advanced**, then **Clear everything** in the s
 1. Find the folder with the game's real `.exe`. In Unreal Engine games that is
    `<Game>\Binaries\Win64` inside the game's folder (Stellar Blade: `SB\Binaries\Win64`), not the
    small `.exe` at the top.
-2. Copy `glidepath.dll` into that folder and rename it `winmm.dll`. For Galactic Racer and
+2. Copy `dll\glidepath.dll` into that folder and rename it `winmm.dll`. For Galactic Racer and
    Stellar Blade use `version.dll`, and for WILD HEARTS `dxgi.dll`.
 3. Copy the game's settings file from `profiles/<Game>/` to the same folder and rename it
    `glidepath.ini`. No file for your game? Use `profiles/Essentials.ini`.

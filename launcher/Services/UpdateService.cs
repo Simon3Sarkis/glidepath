@@ -153,8 +153,9 @@ public class UpdateService
                     {
                         string kept = Path.Combine(keep, rel);
                         Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
-                        File.Copy(target, kept, true);
-                        replaced.Add((target, kept));
+                        // one an antivirus has blocked can't be copied, only written over
+                        try { File.Copy(target, kept, true); replaced.Add((target, kept)); }
+                        catch (Exception ex) when (AntivirusService.Blocked(ex)) { }
                     }
                     else added.Add(target);
                     File.Copy(file, target, true);
@@ -169,19 +170,20 @@ public class UpdateService
             throw;
         }
 
-        // the DLL used to ship as winmm.dll beside the app; it's glidepath.dll now
-        string oldDll = Path.Combine(appDir, "winmm.dll");
-        if (File.Exists(Path.Combine(appDir, "glidepath.dll")) && File.Exists(oldDll) && IniService.IsGlidepathDll(oldDll))
-            try { File.Delete(oldDll); } catch { }
-
         progress.Report((100, "Restarting…"));
         Process.Start(new ProcessStartInfo(exe, $"--updated-from {CurrentVersion}") { UseShellExecute = false, WorkingDirectory = appDir });
         try { Directory.Delete(work, true); } catch { }
     }
 
-    /// <summary>Removes the exe left behind by the last update (it was still running then).</summary>
+    /// <summary>
+    /// Removes what an update leaves behind: the old exe (it was still running then), and the DLL for the games, which lay beside
+    /// the app up to 0.8.0. It is in the folder "dll" now: 0.8.0 copies every file it is about to replace, and Windows Defender
+    /// lets nobody copy 0.8.0's DLL any more, so an update that brings a file of that name would stop there.
+    /// </summary>
     public static void CleanUpOldFiles()
     {
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "dll", "glidepath.dll")))
+            try { File.Delete(Path.Combine(AppContext.BaseDirectory, "glidepath.dll")); } catch { }
         if (Environment.ProcessPath is not string exe) return;
         string old = exe + ".old";
         for (int i = 0; i < 10 && File.Exists(old); i++)

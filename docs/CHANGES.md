@@ -5,11 +5,12 @@
 Marked `GLIDEPATH` in the source. Release notes for players are on the
 [Releases page](https://github.com/Simon3Sarkis/glidepath/releases).
 
-## Next version
+## 0.8.1
 
 - Antivirus programs (2026-12-23). The 0.8.0 DLL is flagged by 11 of 70 on VirusTotal eight days after its release, the same DLL
   with version information by 2 of 68 after three days, and Windows Defender takes that one away ("Contebrew.A!ml", a guess by
-  its machine learning). What changed:
+  its machine learning). Since 17:00 that day it also takes the 0.8.0 DLL from GitHub away ("Posilod.CA!cl", a verdict from its
+  cloud). What changed:
   - The DLL players get leaves out the tools that are only for finding causes (`keyprobe.cpp`, `gpudiag.cpp`, `scachelog.cpp`,
     `bench.cpp`, `input.cpp`, `functimer.cpp`, `w3rt.cpp`, the shader scout's log): a fifth of its code, 1.80 MB before and
     1.44 MB now. No switch in the Manager used them. `build.bat dev` builds the DLL with them; its log says "dev".
@@ -17,8 +18,9 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
     before and 255 KB now. It has a manifest, so folders and Windows user names with any letters work ("Prepare shaders" failed
     there), runs at lower priority, and starts its copy from the app's own folder instead of %TEMP%.
   - The key for the benchmark, the stats panel or a mark is only looked at while the game is in front.
-  - Both programs have a checksum and name their debug file (`winmm.pdb`, kept with the build), so a player's crash address can
-    be looked up. The Manager's exe is no longer compressed.
+  - Both programs have a checksum and name their debug file (`glidepath.pdb`, kept with the build), so a player's crash address
+    can be looked up. The DLL also calls itself `glidepath.dll` in its export table; until now it said `winmm.dll` there. The
+    Manager's exe is no longer compressed.
   - `tools/release_check.py` also asks Windows Defender, and refuses development builds and recipes with shader code in them.
 - **The log no longer holds the titles of other windows.** From 0.6.9 to 0.8.0 `glidepath.log` got the title of any window that
   came in front of the game: a web page, a mail, a chat. Now it only says that another window came to the front (with "Diagnose
@@ -45,6 +47,9 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
   - Back from a game, its page shows the session that was just played.
   - When an antivirus took Glidepath's file, the app says so and how to get it back; before, it said "not installed", or
     "Build it with build.bat first". An update the antivirus blocks leaves the game the version it had.
+  - An older version an antivirus has blocked can't be read or copied any more, but it can be replaced: "Update games" does that,
+    and puts Glidepath back into the games it was taken out of. In the download the DLL is `dll\glidepath.dll` now: 0.8.0 copies
+    every file it is about to replace, so its update would have stopped at its own blocked `glidepath.dll`.
   - The Overview says when a game doesn't use its tested setup, with a button for it, and shows safe mode, DirectX 11 games and
     extra fixes that stay on. The switch replaces "Everything off", and after "Clear everything" it brings the game's own setup back.
   - A setup made for this version also updates an older Glidepath in the game (CONTROL Resonant could crash with the old one);

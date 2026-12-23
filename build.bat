@@ -43,8 +43,8 @@ for /f tokens^=2^ delims^=^" %%v in ('findstr /c:"MOD_VERSION = " glidepath.cpp'
 if not defined GPVER (echo MOD_VERSION not found in glidepath.cpp & exit /b 1)
 rc /nologo /d GP_VER_NUM=%GPVER:.=,% /d "GP_VER_STR=\"%GPVER%\"" /fo %OUT%\obj\glidepath.res glidepath.rc || exit /b 1
 rem proxy_exports.h / glidepath.def come from tools\gen_proxy.py (committed)
-rem /Z7, /DEBUG and /PDBALTPATH: names for crash addresses in winmm.pdb (kept here, not shipped); the DLL itself only gets
-rem the file name "winmm.pdb". /OPT and /INCREMENTAL keep the code as it is without them. /RELEASE fills in the checksum.
+rem /Z7, /DEBUG and /PDBALTPATH: names for crash addresses in glidepath.pdb (kept here, not shipped); the DLL itself only gets
+rem the file name "glidepath.pdb". glidepath.def names the DLL inside (LIBRARY), whatever the game loads it as. /OPT and /INCREMENTAL keep the code as it is without them. /RELEASE fills in the checksum.
 rem Never /guard:cf: Glidepath calls functions inside the game that it finds by searching, and a game built with that
 rem protection would be closed by Windows at the first such call.
 cl /nologo /MP8 /LD /O2 /Z7 /MT /EHsc /W3 /std:c++17 %DEV% /Idist /Fo%OUT%\obj\ /Fe%OUT%\winmm.dll ^
@@ -52,7 +52,7 @@ cl /nologo /MP8 /LD /O2 /Z7 /MT /EHsc /W3 /std:c++17 %DEV% /Idist /Fo%OUT%\obj\ 
    third_party\minhook\src\hook.c third_party\minhook\src\buffer.c ^
    third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c ^
    %OUT%\obj\glidepath.res /link /DEF:glidepath.def /MAP:%OUT%\winmm.map ^
-   /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO /PDB:%OUT%\winmm.pdb /PDBALTPATH:winmm.pdb /RELEASE || exit /b 1
-del /q %OUT%\winmm.exp %OUT%\winmm.lib 2>nul
+   /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO /PDB:%OUT%\glidepath.pdb /PDBALTPATH:glidepath.pdb /RELEASE /IGNORE:4070 || exit /b 1
+del /q %OUT%\winmm.exp %OUT%\winmm.lib %OUT%\glidepath.exp %OUT%\glidepath.lib 2>nul
 copy /y %OUT%\winmm.dll %OUT%\version.dll >nul || exit /b 1
 echo Built %OUT%\winmm.dll (and the same file as %OUT%\version.dll)

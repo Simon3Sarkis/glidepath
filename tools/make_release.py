@@ -16,10 +16,11 @@ pub = root / "dist" / "manager-publish"
 out = root / "dist" / "release" / f"Glidepath-{version}.zip"
 top = f"Glidepath-{version}/"
 manager = pub / "GlidepathManager.exe"
-# shipped as glidepath.dll so Windows never loads it into the Manager itself;
+# shipped as dll/glidepath.dll so Windows never loads it into the Manager itself (and not beside the app, where 0.8.0 had
+# it: UpdateService.CleanUpOldFiles says why);
 # the Manager copies it into each game as winmm.dll or version.dll
 dll, preparer = root / "dist" / "winmm.dll", root / "dist" / "glidepath-precompile.exe"
-files = [(manager, "GlidepathManager.exe"), (dll, "glidepath.dll"), (preparer, "glidepath-precompile.exe")]
+files = [(manager, "GlidepathManager.exe"), (dll, "dll/glidepath.dll"), (preparer, "glidepath-precompile.exe")]
 files += [(root / n, n) for n in ("README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "glidepath.default.ini")]
 files += [(p, p.relative_to(root).as_posix()) for p in sorted((root / "docs").glob("*.md"))]   # the README links to them
 dirs = []   # empty folders the package needs (B1CSharpLoader's Data / Plugins)

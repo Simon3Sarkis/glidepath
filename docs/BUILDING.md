@@ -34,7 +34,7 @@ Self-tests are in `tools/`; each has its own `build_*.bat`. The Manager's own te
 3. Run `python tools\make_release.py`. It refuses a version that is already out, and checks everything
    it can before it builds the Manager. Then it packs `dist\release\Glidepath-<version>.zip` and runs
    `tools\release_check.py` on it. If that finds a problem, no zip is left behind. The zip holds the
-   Manager, the DLL (as `glidepath.dll`), the shader preparer, `profiles/`, `glidepath.default.ini`,
+   Manager, the DLL (as `dll\glidepath.dll`), the shader preparer, `profiles/`, `glidepath.default.ini`,
    the README, the guides in `docs/` and the licenses.
 4. For every other download (a zip for a single game, for example), run
    `python tools\release_check.py <zip> --version <x.y.z>` yourself. It fails when

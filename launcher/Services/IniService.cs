@@ -268,8 +268,10 @@ public class IniService
             throw new FileNotFoundException($"Glidepath's own file ({Path.GetFileName(_paths.CoreDll)}) is missing from the app's folder. An antivirus may have removed it by mistake. Unpack the download again, or restore the file in your antivirus.");
 
         string targetDll = Path.Combine(game.BinDir, game.ProxyDll);
-        if (AntivirusService.IsBlocked(targetDll)) throw AntivirusService.Error(game.ProxyDll);
-        if (File.Exists(targetDll) && !IsGlidepathDll(targetDll))
+        // An older version an antivirus has blocked (Windows Defender does that to 0.8.0's since 2026-12-23) can't be read or
+        // copied, only replaced. That is what an update is for, so it isn't a reason to stop.
+        bool blockedOwn = AntivirusService.IsBlocked(targetDll) && _memory.WasHere(game.BinDir);
+        if (!blockedOwn && File.Exists(targetDll) && !IsGlidepathDll(targetDll))
             throw new IOException($"{game.ProxyDll} in this game's folder belongs to another mod. Remove or rename it first, " +
                                   "or install Glidepath under a different name.");
         bool replacing = WouldReplace(game), locked = VersionKeepService.IsLocked(game);
@@ -306,7 +308,7 @@ public class IniService
             string dstRec = Path.Combine(game.BinDir, "glidepath_recipes.bin");
             if (File.Exists(srcRec) && WantsShippedRecipe(srcRec, dstRec, game.ExePath)) File.Copy(srcRec, dstRec, true);
         }
-        if (replacing && locked) VersionKeepService.SetLocked(game, true);   // still locked, now to this version
+        if (locked) VersionKeepService.SetLocked(game, true);   // still locked, now to this version
     }
 
     /// <summary>An update leaves the recipe that is there (often the player's own, from their play) unless ours is the better one for this game version.</summary>
@@ -361,6 +363,7 @@ public class IniService
     {
         try
         {
+            AntivirusService.Touch(path);
             var bytes = File.ReadAllBytes(path);
             return IndexOf(bytes, Encoding.ASCII.GetBytes("Glidepath")) >= 0;
         }

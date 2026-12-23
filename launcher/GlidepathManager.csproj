@@ -7,7 +7,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>GlidepathManager</AssemblyName>
     <RootNamespace>GlidepathManager</RootNamespace>
-    <Version>0.8.0</Version>
+    <Version>0.8.1</Version>
     <Authors>Simon3Sarkis</Authors>
     <Product>Glidepath Manager</Product>
     <AssemblyTitle>Glidepath Manager - installs and updates the Glidepath stutter fix in your games</AssemblyTitle>

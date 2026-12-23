@@ -13,7 +13,7 @@ public class AppPaths
     public string DistDir { get; }
     public string PrecompileExe { get; }
     /// <summary>The DLL that is copied into games. Looked for each time: an antivirus may take it away, or give it back, while the app runs.</summary>
-    public string CoreDll => FirstExisting(Path.Combine(AppContext.BaseDirectory, "glidepath.dll"), Path.Combine(DistDir, "winmm.dll"), Path.Combine(AppContext.BaseDirectory, "winmm.dll"));
+    public string CoreDll => _coreDll ?? FirstExisting(Path.Combine(AppContext.BaseDirectory, "dll", "glidepath.dll"), Path.Combine(DistDir, "winmm.dll"), Path.Combine(AppContext.BaseDirectory, "winmm.dll"));
     public string AppDataDir { get; }
     public string CustomGamesPath { get; }
     public string WarmStatePath { get; }
@@ -21,9 +21,13 @@ public class AppPaths
     public string SettingsPath { get; }
     public string CoversDir { get; }
 
-    /// <param name="appData">Where the app keeps its own files; the tests use a folder of their own.</param>
-    public AppPaths(string? appData = null)
+    readonly string? _coreDll;
+
+    /// <summary>The tests bring a data folder of their own, and a small text file in place of the DLL: hundreds of copies of the
+    /// real one, some of them changed, would go to Microsoft as samples and could turn Windows Defender against it.</summary>
+    public AppPaths(string? appData = null, string? coreDll = null)
     {
+        _coreDll = coreDll;
         RootDir = FindRootDir();
         ProfilesDir = Path.Combine(RootDir, "profiles");
         DistDir = Path.Combine(RootDir, "dist");
@@ -194,8 +198,8 @@ public class GameDiscoveryService
             .ToList();
         bool proxyOurs = oursList.Any(x => x.name.Equals(g.ProxyDll, StringComparison.OrdinalIgnoreCase));
         g.IsInstalled = oursList.Count > 0 && File.Exists(iniPath);
-        // it was put in here or ran here, and its settings are still there (uninstalling takes them away), but the DLL is gone or can't be read
-        g.DllRemoved = oursList.Count == 0 && File.Exists(iniPath) && (File.Exists(logPath) || _memory.WasInstalled(g.BinDir)) &&
+        // it was here, but the DLL is gone or can't be read
+        g.DllRemoved = oursList.Count == 0 && _memory.WasHere(g.BinDir) &&
                        (!File.Exists(proxyPath) || AntivirusService.IsBlocked(proxyPath));
         g.HasRecipesInstalled = File.Exists(Path.Combine(g.BinDir, "glidepath_recipes.bin"));
 
@@ -217,7 +221,7 @@ public class GameDiscoveryService
             if (version.Length == 0) version = DetectDllVersion(dll);
         }
         g.InstalledVersion = version;
-        g.IsLocked = oursList.Count > 0 && VersionKeepService.IsLocked(g);   // also without its glidepath.ini: the DLL is what's locked
+        g.IsLocked = (oursList.Count > 0 || g.DllRemoved) && VersionKeepService.IsLocked(g);   // also without its glidepath.ini: the DLL is what's locked
         g.PreviousVersion = g.IsInstalled ? VersionKeepService.Previous(g)?.Version : null;
 
         warmRecords.TryGetValue(g.Id, out var warm);

@@ -891,7 +891,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     async void UpdateAll_Click(object sender, RoutedEventArgs e)
     {
         // GLIDEPATH 0.7.9: the player picks the games; locked ones start unticked
-        var w = new UpdateGamesWindow(_games.Where(g => g.Install == InstallState.UpdateAvailable)) { Owner = this };
+        var w = new UpdateGamesWindow(_games.Where(g => g.CanUpdate)) { Owner = this };
         if (w.ShowDialog() != true) return;
         var list = w.Chosen;
         var errors = new List<string>();

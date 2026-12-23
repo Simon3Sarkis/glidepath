@@ -121,7 +121,8 @@ To find a cause that isn't named yet:
   everything optional off, Glidepath stays out of it, which shows whether the crashes are
   Glidepath's at all.
 - Updates itself: when a new release is out, a bar at the top offers **Update now**, then
-  **Update games** lets you pick which games get the new version. Their settings are kept.
+  **Update games** lets you pick which games get the new version. Their settings are kept. It also puts
+  Glidepath back into the games an antivirus took it out of.
 - **Keep this Glidepath version** (a game's ⋯ menu; **Keep this version** when you right-click its
   cover) locks a game that runs well: "Update games" lists it but leaves it unticked, and updating it
   by itself asks first.

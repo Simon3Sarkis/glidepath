@@ -15,7 +15,7 @@ public partial class UpdateGamesWindow : Window
         Loc.Attach(this);
         foreach (var g in games.OrderBy(g => g.IsLocked).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
         {
-            string versions = $"v{g.InstalledVersion} → v{g.LatestVersion}";
+            string versions = (g.DllRemoved ? Loc.T("File removed") : $"v{g.InstalledVersion}") + $" → v{g.LatestVersion}";
             var text = new StackPanel { Margin = new Thickness(4, 0, 0, 0) };
             text.Children.Add(new TextBlock { Text = g.Name, TextWrapping = TextWrapping.Wrap });
             text.Children.Add(new TextBlock

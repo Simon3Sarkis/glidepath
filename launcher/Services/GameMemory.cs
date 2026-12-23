@@ -48,6 +48,13 @@ public sealed class GameMemory
         catch { }   // only messages depend on it
     }
 
+    /// <summary>
+    /// Glidepath was put in this folder, or ran here, and its settings are still there (uninstalling takes them away): a DLL
+    /// under one of its names that can't be read is its own then, blocked by an antivirus.
+    /// </summary>
+    public bool WasHere(string binDir) =>
+        File.Exists(Path.Combine(binDir, "glidepath.ini")) && (File.Exists(Path.Combine(binDir, "glidepath.log")) || WasInstalled(binDir));
+
     public bool WasInstalled(string binDir) { lock (Gate) return All().TryGetValue(Key(binDir), out var e) && e.Installed; }
 
     public void SetInstalled(string binDir, bool installed)
