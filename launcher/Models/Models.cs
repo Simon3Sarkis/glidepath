@@ -198,7 +198,7 @@ public class GameEntry : Observable
     /// <summary>The version "Go back" would bring back; null = nothing to go back to.</summary>
     public string? PreviousVersion { get; set; }
     /// <summary>An older version that isn't locked: what "Update games" offers to update.</summary>
-    public bool WantsUpdate => CanUpdate && !IsLocked;
+    public bool WantsUpdate => (CanUpdate && !IsLocked) || DllRemoved;   // locked or not, a game an antivirus took it out of has none now
     /// <summary>"Update games" can do something here: an older version, or one an antivirus took away or blocked.</summary>
     public bool CanUpdate => Install == InstallState.UpdateAvailable || DllRemoved;
 

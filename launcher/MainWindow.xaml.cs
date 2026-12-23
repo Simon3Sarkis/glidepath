@@ -893,7 +893,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // GLIDEPATH 0.7.9: the player picks the games; locked ones start unticked
         var w = new UpdateGamesWindow(_games.Where(g => g.CanUpdate)) { Owner = this };
         if (w.ShowDialog() != true) return;
-        var list = w.Chosen;
+        // putting it back into a game is an install: the same question as there (anti-cheat)
+        var list = w.Chosen.Where(g => !g.DllRemoved || ConfirmRisk(g)).ToList();
+        if (list.Count == 0) return;
         var errors = new List<string>();
         BtnUpdateAll.IsEnabled = false;
         try
@@ -1834,7 +1836,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         var list = _discovery.LoadCustomGames();
         if (list.Any(c => string.Equals(c.ExePath, exePath, StringComparison.OrdinalIgnoreCase)) ||
-            _games.Any(g => string.Equals(g.ExePath, exePath, StringComparison.OrdinalIgnoreCase)))
+            _games.Any(g => IsDx12Visible(g) && string.Equals(g.ExePath, exePath, StringComparison.OrdinalIgnoreCase)))   // one the search found but hides (DirectX 11) can be added
         {
             ShowToast($"{name} is already in the library.");
             return;

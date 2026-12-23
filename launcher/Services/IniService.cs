@@ -270,7 +270,7 @@ public class IniService
         string targetDll = Path.Combine(game.BinDir, game.ProxyDll);
         // An older version an antivirus has blocked (Windows Defender does that to 0.8.0's since 2026-12-23) can't be read or
         // copied, only replaced. That is what an update is for, so it isn't a reason to stop.
-        bool blockedOwn = AntivirusService.IsBlocked(targetDll) && _memory.WasHere(game.BinDir);
+        bool blockedOwn = File.Exists(IniPath(game)) && AntivirusService.IsBlocked(targetDll);
         if (!blockedOwn && File.Exists(targetDll) && !IsGlidepathDll(targetDll))
             throw new IOException($"{game.ProxyDll} in this game's folder belongs to another mod. Remove or rename it first, " +
                                   "or install Glidepath under a different name.");

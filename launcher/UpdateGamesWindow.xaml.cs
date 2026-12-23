@@ -16,6 +16,9 @@ public partial class UpdateGamesWindow : Window
         foreach (var g in games.OrderBy(g => g.IsLocked).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
         {
             string versions = (g.DllRemoved ? Loc.T("File removed") : $"v{g.InstalledVersion}") + $" → v{g.LatestVersion}";
+            // the player may have taken it out of a game with anti-cheat by hand, to play online
+            bool risky = g.DllRemoved && (g.AntiCheat.Length > 0 || !g.CanUseGlidepath);
+            if (risky && g.AntiCheat.Length > 0) versions += $" · {g.AntiCheat}";
             var text = new StackPanel { Margin = new Thickness(4, 0, 0, 0) };
             text.Children.Add(new TextBlock { Text = g.Name, TextWrapping = TextWrapping.Wrap });
             text.Children.Add(new TextBlock
@@ -23,7 +26,7 @@ public partial class UpdateGamesWindow : Window
                 Text = g.IsLocked ? Loc.F("{0} · Locked by you", versions) : versions,
                 Style = (Style)FindResource("CaptionText"),
             });
-            var box = new CheckBox { Content = text, Tag = g, IsChecked = !g.IsLocked, Margin = new Thickness(0, 0, 0, 8) };
+            var box = new CheckBox { Content = text, Tag = g, IsChecked = !g.IsLocked && !risky, Margin = new Thickness(0, 0, 0, 8) };
             System.Windows.Automation.AutomationProperties.SetName(box, g.Name);
             box.Checked += (_, _) => Count();
             box.Unchecked += (_, _) => Count();

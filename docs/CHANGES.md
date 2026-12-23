@@ -48,7 +48,7 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
   - When an antivirus took Glidepath's file, the app says so and how to get it back; before, it said "not installed", or
     "Build it with build.bat first". An update the antivirus blocks leaves the game the version it had.
   - An older version an antivirus has blocked can't be read or copied any more, but it can be replaced: "Update games" does that,
-    and puts Glidepath back into the games it was taken out of. In the download the DLL is `dll\glidepath.dll` now: 0.8.0 copies
+    and puts Glidepath back into the games it was taken out of (it asks first where a game has anti-cheat). In the download the DLL is `dll\glidepath.dll` now: 0.8.0 copies
     every file it is about to replace, so its update would have stopped at its own blocked `glidepath.dll`.
   - The Overview says when a game doesn't use its tested setup, with a button for it, and shows safe mode, DirectX 11 games and
     extra fixes that stay on. The switch replaces "Everything off", and after "Clear everything" it brings the game's own setup back.
@@ -61,7 +61,8 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
   - Updating games, reading big recordings and comparing sessions no longer hold up the window or list differences that aren't.
   - The other languages: the questions before uninstalling or clearing a game and every "Couldn't ...: " message came out in
     English, and texts put together from several came out half translated. `tools/tunetest` checks all of them now.
-  - Opening another game during "Look for games again" no longer jumps back, or loses what was typed.
+  - Opening another game during "Look for games again" no longer jumps back, or loses what was typed. A game the search found but
+    doesn't show (DirectX 11) can be added with **+**; before, it was "already in the library".
   - A game's own setup is what the stutter analysis goes by: it doesn't offer what that setup leaves off after testing (Lies of P).
 - Profiles, documents: game notes are two short sentences and the same everywhere, warnings and wrong comments corrected,
   `glidepath.default.ini` explains every setting a setup or the Manager uses and is in the download,

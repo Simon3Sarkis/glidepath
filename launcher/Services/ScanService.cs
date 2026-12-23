@@ -357,7 +357,7 @@ public class ScanService
     // ------------------------------------------------------------------ main exe
 
     static readonly Regex HelperExe = new(
-        @"unins|setup|redist|vc_?redist|dxsetup|dxwebsetup|crash|report|bugsplat|launcher|easyanticheat|battleye|beservice|start_protected|prereq|dotnet|cef|helper|update|install|7z|ffmpeg|steamerror|quicksfv|oalinst|touchup|cleanup|activation|register|config|settings|editor|server|uploader|overlay|vrserver|python|node|java|unitycrashhandler|ue4prereq|ue5prereq|pbsvc|bootstrap|curl|vconsole|benchmark|handler|reporter|dumper|unrealcefsubprocess",
+        @"glidepath|unins|setup|redist|vc_?redist|dxsetup|dxwebsetup|crash|report|bugsplat|launcher|easyanticheat|battleye|beservice|start_protected|prereq|dotnet|cef|helper|update|install|7z|ffmpeg|steamerror|quicksfv|oalinst|touchup|cleanup|activation|register|config|settings|editor|server|uploader|overlay|vrserver|python|node|java|unitycrashhandler|ue4prereq|ue5prereq|pbsvc|bootstrap|curl|vconsole|benchmark|handler|reporter|dumper|unrealcefsubprocess",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly HashSet<string> SkipDirs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -366,7 +366,7 @@ public class ScanService
         "Manual", "Soundtrack", "OST", "Mods", "_Data", "crash_reporter", "CrashReporter", "CrashHandler", "Tools", "SDK",
     };
 
-    static string? FindMainExe(string installDir, string? hintExe)
+    public static string? FindMainExe(string installDir, string? hintExe)
     {
         var exes = new List<FileInfo>();
         var queue = new Queue<(string dir, int depth)>();

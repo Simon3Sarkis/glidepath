@@ -390,11 +390,19 @@ if (Part("state"))
                 Block();
                 try { files.InstallOrUpdate(b, null, overwriteIni: false, evenIfLocked: true); return null; } catch (Exception ex) { return ex.Message; } finally { AntivirusService.Pretend = null; }
             }
-            File.WriteAllBytes(there, old); File.WriteAllText(IniService.IniPath(b), "[Fix]\nSuballocate = 1\n");
-            Case(Update()?.Contains("belongs to another mod") == true && File.ReadAllBytes(there).AsSpan().SequenceEqual(old), "a blocked file nobody can tell is Glidepath's was replaced");
+            File.WriteAllBytes(there, old);
+            Case(Update()?.Contains("belongs to another mod") == true && File.ReadAllBytes(there).AsSpan().SequenceEqual(old), "a blocked file without Glidepath's settings beside it was replaced");
+            // installed with an older app and never started: no log. Seen blocked once, it is known after the antivirus took it away
+            File.WriteAllText(IniService.IniPath(b), "[Fix]\nSuballocate = 1\n");
+            Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null; File.Delete(there);
+            discovery.RefreshGameStatus(b, hw, none); Case(b.DllRemoved && b.WantsUpdate, "never started, blocked, then taken away: not known any more");
+            File.WriteAllBytes(there, old);
             File.WriteAllText(Path.Combine(blocked, "glidepath.log"), "--- Glidepath v0.8.0 ---\n"); File.WriteAllText(lockFile, "Version = 0.8.0\r\nMD5 = 00\r\n");
             Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null;
-            Case(b.DllRemoved && b.CanUpdate && b.IsLocked && !b.WantsUpdate, "locked and blocked: listed in 'Update games', but not ticked");
+            Case(b.DllRemoved && b.CanUpdate && b.IsLocked && b.WantsUpdate, "locked and blocked: 'Update games' isn't offered");
+            b.ProxyDll = "dxgi.dll"; File.Move(there, Path.Combine(blocked, "dxgi.dll")); Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null;
+            Case(b.DllRemoved && b.Conflicts.Count == 0, "its own blocked dxgi.dll is taken for another mod: " + string.Join(" ", b.Conflicts));
+            b.ProxyDll = "winmm.dll"; File.Move(Path.Combine(blocked, "dxgi.dll"), there);
             File.Delete(lockFile); Block(); discovery.RefreshGameStatus(b, hw, none); AntivirusService.Pretend = null;
             Case(b.DllRemoved && b.WantsUpdate && b.Conflicts.Count == 0, "blocked: 'Update games' offers it, and no other mod is blamed: " + string.Join(" ", b.Conflicts));
             File.WriteAllText(lockFile, "Version = 0.8.0\r\nMD5 = 00\r\n");
@@ -407,6 +415,15 @@ if (Part("state"))
         File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");   // settings chosen before installing
         string other = Path.Combine(tmp, "av2"); Directory.CreateDirectory(other); a.BinDir = other; File.WriteAllText(IniService.IniPath(a), "[Fix]\nSuballocate = 1\n");
         discovery.RefreshGameStatus(a, hw, none); Case(!a.DllRemoved, "settings chosen before the first install look like a removed file");
+    }
+
+    // the Manager itself is no game: not in its own folder, and not next to a game's smaller program
+    {
+        string own = Path.Combine(tmp, "Games", "Glidepath-9.9.9"); Directory.CreateDirectory(own);
+        File.WriteAllBytes(Path.Combine(own, "GlidepathManager.exe"), new byte[3_000_000]); File.WriteAllBytes(Path.Combine(own, "glidepath-precompile.exe"), new byte[2_000_000]);
+        Case(ScanService.FindMainExe(own, null) == null, "the Manager's own folder is taken for a game");
+        File.WriteAllBytes(Path.Combine(own, "Game.exe"), new byte[1_600_000]);
+        Case(Path.GetFileName(ScanService.FindMainExe(own, null)) == "Game.exe", "the Manager is taken for the game it was unpacked beside");
     }
 
     // only a real "everything off" file is taken for one: Essentials holds nothing but the switch either

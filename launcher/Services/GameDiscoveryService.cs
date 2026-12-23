@@ -198,9 +198,11 @@ public class GameDiscoveryService
             .ToList();
         bool proxyOurs = oursList.Any(x => x.name.Equals(g.ProxyDll, StringComparison.OrdinalIgnoreCase));
         g.IsInstalled = oursList.Count > 0 && File.Exists(iniPath);
-        // it was here, but the DLL is gone or can't be read
-        g.DllRemoved = oursList.Count == 0 && _memory.WasHere(g.BinDir) &&
-                       (!File.Exists(proxyPath) || AntivirusService.IsBlocked(proxyPath));
+        // Its DLL is gone, or there but blocked: beside a glidepath.ini that is its own. The antivirus takes it away in a moment, and
+        // then nothing shows any more that it was here when the game was never started, so that is remembered.
+        bool blocked = oursList.Count == 0 && File.Exists(iniPath) && AntivirusService.IsBlocked(proxyPath);
+        if (blocked) _memory.SetInstalled(g.BinDir, true);
+        g.DllRemoved = blocked || (oursList.Count == 0 && _memory.WasHere(g.BinDir) && !File.Exists(proxyPath));
         g.HasRecipesInstalled = File.Exists(Path.Combine(g.BinDir, "glidepath_recipes.bin"));
 
         string version = "";
@@ -230,12 +232,12 @@ public class GameDiscoveryService
         g.Conflicts.Clear();
         if (oursList.Count > 1)
             g.Conflicts.Add($"Glidepath is installed more than once ({string.Join(", ", oursList.Select(x => x.name))}). Click Update or remove the extra one.");
-        else if (File.Exists(proxyPath) && !proxyOurs && !AntivirusService.IsBlocked(proxyPath))
+        else if (File.Exists(proxyPath) && !proxyOurs && !blocked)
             g.Conflicts.Add($"Another mod already uses {g.ProxyDll} in this folder, so Glidepath can't be installed under that name.");
         if (g.IsInstalled && File.Exists(Path.Combine(g.BinDir, "d3d12.dll")) && SetupService.Value(IniService.Read(iniPath), "Advanced:LoadD3D12Early") != "0")
             g.Conflicts.Add("Another DirectX 12 mod (d3d12.dll, such as OptiScaler) is in this folder. Keep 'Load DirectX 12 early' off.");
         string dxgiPath = Path.Combine(g.BinDir, "dxgi.dll");
-        if (File.Exists(dxgiPath) && !IniService.IsGlidepathDll(dxgiPath))
+        if (File.Exists(dxgiPath) && !IniService.IsGlidepathDll(dxgiPath) && !(blocked && g.ProxyDll.Equals("dxgi.dll", StringComparison.OrdinalIgnoreCase)))
             g.Conflicts.Add("A dxgi.dll mod (such as ReShade or Special K) is in this folder. It usually works alongside Glidepath.");
     }
 
