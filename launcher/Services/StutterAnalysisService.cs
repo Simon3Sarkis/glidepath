@@ -96,7 +96,8 @@ public static class StutterAnalysisService
     /// <param name="tested">The settings of the game's tested setup; null when it has none.</param>
     public static StutterReport Analyze(GameEntry g, LogSummary log, Dictionary<string, string> ini, HardwareInfo hw, SessionData? frames = null, Dictionary<string, string>? tested = null)
     {
-        // off in the game's tested setup, where it was tried: Lies of P froze with these two on (GitHub issue 6), Khazan ran worse
+        // off in the game's tested setup, where it was tried: Khazan ran worse with it. (Lies of P has these two off because of
+        // GitHub issue 6, but that player's logs show the same stop without them)
         bool TestedOff(string section, string key) => tested != null && !On(tested, section, key);
         var r = new StutterReport();
         var pacing = frames != null ? Pacing(frames, ini) : null;
@@ -222,7 +223,8 @@ public static class StutterAnalysisService
                 why.Add($"{zeroedLeft + rtLeft} requests used the not-resident flag (0x800) and stayed with the game");
                 memory.Changes.Add(new("Fix", "SuballocateNotResident", "1", "pools not-resident memory requests inside Glidepath's resident blocks"));
             }
-            // not on a small card: with 64 / 2048 Lies of P lost the graphics device on an 8 GB one (GitHub issue 6)
+            // not on a small card: a player with an 8 GB one reported a crash in Lies of P after this advice (GitHub issue 6; the
+            // player's logs show the same stop with 32 / 1024, so it isn't the cause of that)
             if (log.FellBackAtCap > 0 && hw.RamMB >= 24000 && (hw.VramMB == 0 || hw.VramMB >= 11500) && int.TryParse(Get(ini, "Fix", "MaxHostPoolMB"), out int hostCap) && hostCap < 2048)
             {
                 why.Add($"{log.FellBackAtCap} requests hit a pool size cap");

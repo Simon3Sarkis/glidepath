@@ -85,14 +85,15 @@ stutter fixes need DirectX 12.
 
 ### Lies of P
 
+- **Known problem:** on one player's PC the game sometimes stops while a save is loading, right before the
+  first picture of the game world ([issue #6](https://github.com/Simon3Sarkis/glidepath/issues/6)). The
+  cause isn't known yet. In that player's good launches this is the moment when the game sets up AMD FSR 3
+  frame generation; the test of this setup ran without frame generation. If it happens to you too, please
+  add the file from **Export report** to that issue.
 - In the test, two more parts were on: building shaders from a recipe file (`Ahead`) and memory that has
-  to start out empty (`SuballocateZeroed`). They are off now, because a player's game froze or stopped
-  with a graphics card error while loading, on launches after the first (RTX 5060 8 GB,
-  [issue #6](https://github.com/Simon3Sarkis/glidepath/issues/6)). Without them a first launch can have
-  a few more short stutters.
-- If your game still freezes or stops while it loads, switch one more part off, as that player had to:
-  click **Show advanced**, then **Open glidepath.ini in Notepad** in the ⋯ menu, change
-  `AheadLibrary = 1` to `AheadLibrary = 0` and save.
+  to start out empty (`SuballocateZeroed`). They are off since 0.8.1 because of that problem, but that
+  player's logs show the same stop with both off, so they aren't the cause. Without them a first launch can
+  have a few more short stutters.
 - An update keeps the settings a game has. If you had Glidepath in Lies of P before this change, click
   **Use the tested setup** on the game's page to get the new ones.
 

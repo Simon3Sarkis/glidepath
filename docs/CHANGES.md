@@ -28,8 +28,9 @@ Marked `GLIDEPATH` in the source. Release notes for players are on the
 - Shader recipes never hold shader code any more, nor pipelines that need a layout with shader code in it: a game, or the
   upscaler in it, can hand over a whole compiled shader as a pipeline's layout, and that went into the recipe (16 in Khazan's).
   Khazan's and Lies of P's recipes are gone, their setups don't use them.
-- Lies of P: `Ahead` and `SuballocateZeroed` are off, as in the Nexus downloads since 2026-12-20. A player with an 8 GB card got
-  freezes and "device removed" from the second launch on with them (issue 6).
+- Lies of P: `Ahead` and `SuballocateZeroed` are off, as in the Nexus downloads since 2026-12-20, because a player's game stopped
+  while loading a save (issue 6). Correction after the release: that player's logs show the same stop with both off, so this
+  doesn't fix it. The cause isn't known yet.
 - DLL: the keys Insert, Home, End and Scroll Lock work. The Manager has offered them since 0.5.6, and pressing them did nothing
   (Pause can't be read this way and is off the list).
 - DLL: safe mode also switches off `AheadLibrary`, `SuballocateSystemBuffers`, `TimeSliceBeforeMatchStart`, `[UE.Live]`, `[Mono]`
