@@ -546,6 +546,11 @@ static const char* DEFAULT_INI =
 "; priority. 0 = off (default), 1 = on\n"
 "RaiseDirectQueue = 0\n"
 "\n"
+"; (read at launch) For Proton/Wine: when something else overwrites Present's hook, keep\n"
+"; timing frames at Present instead of the kernel present call, which may never arrive there.\n"
+"; 0 = off (default), 1 = on\n"
+"DxgiFrameClock = 0\n"
+"\n"
 "[Overlay]\n"
 "\n"
 "; (read at launch) An in-game panel with GPU, video memory, CPU, memory, frame\n"
@@ -4913,11 +4918,28 @@ static HRESULT STDMETHODCALLTYPE h_Present1(IDXGISwapChain1* sc, UINT sync, UINT
 // overlay still needs Present. These sit in the swap chain's vtable slot instead and call
 // Present's code, which now runs the other overlay's hook and then DXGI's own code - never
 // a pointer read back from the vtable, so two vtable hooks can't end up calling each other.
+// [Advanced] DxgiFrameClock = 1 (off by default): frames stay timed at Present, from this vtable
+// slot, where the kernel present calls never arrive (seen under Proton)
+static bool UseDxgiFrameClock()
+{
+    static const bool enabled = GetPrivateProfileIntA(INI_ADV, "DxgiFrameClock", 0, g_files.iniPath) != 0;
+    return enabled;
+}
 static void* g_presentCode[2];
 static void** g_presentVt;
 static HRESULT STDMETHODCALLTYPE h_PresentVt(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
-    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { NoteDisplay(sc); OverlayOnPresent(sc); }
+    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST))
+    {
+        if (UseDxgiFrameClock() && !g_kmtFrames)
+        {
+            InterlockedIncrement(&g_presentCalls);
+            g_lastPresentCaller = _ReturnAddress();
+            OnFrame();
+        }
+        NoteDisplay(sc);
+        OverlayOnPresent(sc);
+    }
     HRESULT hr = ((PFN_PRESENT)g_presentCode[0])(sc, sync, flags);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) CrashSeen(hr);
     if (t_inPresent == 1 && !(flags & DXGI_PRESENT_TEST)) { LatencyAfterPresent(sc); LimitFrame(); }
@@ -4926,7 +4948,17 @@ static HRESULT STDMETHODCALLTYPE h_PresentVt(IDXGISwapChain* sc, UINT sync, UINT
 }
 static HRESULT STDMETHODCALLTYPE h_Present1Vt(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* pp)
 {
-    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST)) { NoteDisplay(sc); OverlayOnPresent(sc); }
+    if (!t_inPresent++ && !(flags & DXGI_PRESENT_TEST))
+    {
+        if (UseDxgiFrameClock() && !g_kmtFrames)
+        {
+            InterlockedIncrement(&g_presentCalls);
+            g_lastPresentCaller = _ReturnAddress();
+            OnFrame();
+        }
+        NoteDisplay(sc);
+        OverlayOnPresent(sc);
+    }
     HRESULT hr = ((PFN_PRESENT1)g_presentCode[1])(sc, sync, flags, pp);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) CrashSeen(hr);
     if (t_inPresent == 1 && !(flags & DXGI_PRESENT_TEST)) { LatencyAfterPresent(sc); LimitFrame(); }
@@ -5035,9 +5067,11 @@ static void PresentHookCheck()
         // present calls instead (win32u, below DXGI) from now on.
         if (InterlockedIncrement(&g_presentRehooks) == 1)
         {
+            const bool dxgi = UseDxgiFrameClock();
             Log("FRAMES: %s's hook was overwritten by something else in the game (first bytes now %s) - "
-                "frames are timed at the kernel present call from here", i ? "Present1" : "Present", was);
-            InterlockedExchange(&g_kmtFrames, 1);
+                "frames are timed at %s from here", i ? "Present1" : "Present", was,
+                dxgi ? "Present in the swap chain's vtable (DxgiFrameClock = 1)" : "the kernel present call");
+            if (!dxgi) InterlockedExchange(&g_kmtFrames, 1);
         }
         // the in-game overlay, the frame rate cap and LowLatency run from the vtable slot from here
         // (frames stay timed at the kernel call). GLIDEPATH 0.6.2: not only for the overlay - with
@@ -5632,7 +5666,8 @@ static DWORD WINAPI QueueStatsThread(LPVOID)
                     "seen in all) - no frame lines from here; the last Present came from %s+0x%llX", pc, m,
                     (unsigned long long)(last ? (UINT_PTR)last - base : 0));
                 warned = true;
-                if (!InterlockedExchange(&g_kmtFrames, 1)) Log("FRAMES: frames are timed at the kernel present call from here");
+                if (UseDxgiFrameClock()) Log("FRAMES: frames stay timed at Present (DxgiFrameClock = 1) - none until it reaches the mod again");
+                else if (!InterlockedExchange(&g_kmtFrames, 1)) Log("FRAMES: frames are timed at the kernel present call from here");
             }
             {   // GLIDEPATH 0.7.8: the freeze report - no frame and no GPU work at all for 5 s (and again at 30 s)
                 static int still = 0;
